@@ -43,14 +43,18 @@ followed would still pass while exercising nothing: the migration's
 suite could not tell.
 
 The reversal undoes every SQLite shape change the migration list makes, not
-just version 2's. Versions 5-7 change the SQLite shape too — version 5 adds
+just version 2's. Versions 5-10 change the SQLite shape too — version 5 adds
 the tier columns, version 6 the stored-normalisation columns (and re-points
 the FTS sync at them), version 7 rebuilds ``marketplace_packages`` under a
-widened kind CHECK — so a "version 1/2/3" database that still carried those
-would be a state no real deployment can be in, and migrations 5-7's
-``ALTER TABLE`` and rebuild statements would be guard-skipped in every test
-in this file. ``_reverse_shape_after`` is the exact inverse of each of those
-changes, which is what keeps the fresh-versus-migrated comparison honest.
+widened kind CHECK, version 8 the fact row's stored-normalisation columns,
+version 9 pins the entity rowid as an INTEGER PRIMARY KEY (rebuilding
+the entity table and its three FK children), and version 10 adds the chat
+signal's session column and its window index — so a "version 1/2/3" database
+that still carried those would be a state no real deployment can be in, and
+migrations 5-10's ``ALTER TABLE`` and rebuild statements would be
+guard-skipped in every test in this file. ``_reverse_shape_after`` is the
+exact inverse of each of those changes, which is what keeps the
+fresh-versus-migrated comparison honest.
 """
 
 from __future__ import annotations
@@ -391,22 +395,84 @@ def _rebuild_marketplace_without_pipeline(conn: sqlite3.Connection) -> None:
     conn.execute(_REBUILD_MARKETPLACE_INDEX)
 
 
+def _rebuild_entity_without_entity_seq(conn: sqlite3.Connection) -> None:
+    """The inverse of v9: the entity table back to its implicit rowid.
+
+    A PRIMARY KEY column cannot be dropped, so the table is rebuilt under
+    the rename dance. ``PRAGMA legacy_alter_table`` keeps the three FK
+    children's text naming ``hot_serving_entity_index`` through both
+    renames — it is only effective outside a transaction (the helper's
+    connection is in full autocommit) and only with foreign keys off
+    (the plain ``_raw`` connection's default), the two findings that made
+    the migration itself rebuild the children instead. The copy writes
+    ``entity_seq`` back into the implicit rowid, so the FTS correspondence
+    survives the round trip; the sync triggers are dropped here and
+    recreated by the v6 reversal below (it swaps them to the raw-text
+    form anyway), which also drops the norm columns they reference.
+    """
+    conn.execute("DROP TRIGGER IF EXISTS trg_entity_fts_insert")
+    conn.execute("DROP TRIGGER IF EXISTS trg_entity_fts_delete")
+    conn.execute("DROP TRIGGER IF EXISTS trg_entity_fts_update")
+    conn.execute(
+        "CREATE TABLE hot_serving_entity_index_pre_v8 ("
+        "    id                TEXT PRIMARY KEY,"
+        "    class             TEXT NOT NULL,"
+        "    canonical_name    TEXT NOT NULL UNIQUE,"
+        "    aliases           TEXT NOT NULL DEFAULT '[]',"
+        "    importance_weight REAL NOT NULL DEFAULT 0.5,"
+        "    confidence_rating REAL NOT NULL DEFAULT 1.0,"
+        "    attributes        TEXT NOT NULL DEFAULT '{}',"
+        "    created_at        TEXT NOT NULL,"
+        "    updated_at        TEXT NOT NULL,"
+        "    canonical_name_norm TEXT,"
+        "    aliases_norm        TEXT,"
+        "    CONSTRAINT ck_entity_importance CHECK (importance_weight BETWEEN 0.0 AND 1.0),"
+        "    CONSTRAINT ck_entity_confidence CHECK (confidence_rating BETWEEN 0.0 AND 1.0),"
+        "    CONSTRAINT ck_entity_aliases_json CHECK (json_valid(aliases)),"
+        "    CONSTRAINT ck_entity_attrs_json CHECK (json_valid(attributes))"
+        ") STRICT"
+    )
+    conn.execute(
+        "INSERT INTO hot_serving_entity_index_pre_v8 ("
+        "rowid, id, class, canonical_name, aliases, importance_weight,"
+        " confidence_rating, attributes, created_at, updated_at,"
+        " canonical_name_norm, aliases_norm) "
+        "SELECT entity_seq, id, class, canonical_name, aliases, importance_weight,"
+        " confidence_rating, attributes, created_at, updated_at,"
+        " canonical_name_norm, aliases_norm FROM hot_serving_entity_index"
+    )
+    conn.execute("PRAGMA legacy_alter_table=ON")
+    conn.execute("ALTER TABLE hot_serving_entity_index RENAME TO hot_serving_entity_index_v8")
+    conn.execute(
+        "ALTER TABLE hot_serving_entity_index_pre_v8 RENAME TO hot_serving_entity_index"
+    )
+    conn.execute("PRAGMA legacy_alter_table=OFF")
+    conn.execute("DROP TABLE hot_serving_entity_index_v8")
+
+
 def _reverse_shape_after(path: Path, *, drop_arrival: bool) -> None:
     """Undo every SQLite shape change the versions above the target made.
 
-    One helper, used by all the downgrade helpers: version 9's session
-    column and its window index on the cold lake, version 8's fact norm
-    columns, version 7's marketplace rebuild, version 6's norm columns (with
-    the FTS trigger swap), version 5's tier columns, and — when
+    One helper, used by all the downgrade helpers: version 10's session
+    column and its window index on the cold lake, version 9's entity
+    rebuild (the rowid back to implicit), version 8's fact norm columns,
+    version 7's marketplace rebuild, version 6's norm columns (with the
+    FTS trigger swap), version 5's tier columns, and — when
     ``drop_arrival`` — version 2's arrival columns and the triggers that
     fill them. Each reversal is the exact inverse of the migration that
     made the change, so the databases these helpers build are states a
     real deployment could actually have been in.
     """
     conn = _raw(path)
+    # Full autocommit: the v9 reversal's PRAGMA legacy_alter_table is a
+    # silent no-op inside a transaction, and every statement here is one
+    # the shape either gains or loses — there is no partial state worth
+    # rolling back on a helper that exists to build an old shape.
+    conn.isolation_level = None
     try:
         conn.execute(f"DROP INDEX IF EXISTS {SESSION_WINDOW_INDEX}")
         conn.execute("ALTER TABLE cold_lake_signals DROP COLUMN session_id")
+        _rebuild_entity_without_entity_seq(conn)
         conn.execute(
             "ALTER TABLE hot_serving_active_facts DROP COLUMN object_value_norm"
         )
@@ -436,10 +502,10 @@ def _reverse_shape_after(path: Path, *, drop_arrival: bool) -> None:
 def _downgrade_to_v8(path: Path) -> None:
     """Turn a current database back into the version-8 state.
 
-    The inverse of version 9 alone — the session column and its window
-    index dropped, the log rewound to 8 — so a test can carry a database
-    that has chat rows but no session attribution from v8 to v9 and watch
-    the backfill fill it.
+    Every shape the versions above 8 add is reversed — version 10's session
+    column and its window index among them — and the log rewound to 8, so a
+    test can carry a database that has chat rows but no session attribution
+    from v9 to v10 and watch the backfill fill it.
     """
     _reverse_shape_after(path, drop_arrival=False)
     _rewind_versions(path, 8)
@@ -449,21 +515,24 @@ def _downgrade_to_v1(path: Path) -> None:
     """Turn a current database back into the version-1 shape.
 
     The inverse of every SQLite shape change the migration list makes,
-    version by version: the ``marketplace_packages`` rebuild of version 7 is
-    undone with the same rename/create/copy/drop dance under the narrower
-    kind CHECK, version 6's stored-normalisation columns are dropped and the
-    FTS triggers return to the raw-column sync (SQLite refuses to drop a
-    column a trigger references), version 5's tier columns are dropped, and
-    version 2's ``arrival_seq`` columns and the triggers that fill them are
-    dropped last. Then the version marker is rewound to the base version.
+    version by version: version 10's session column and its window index,
+    version 9's entity rebuild (the rowid back to implicit) and version 8's
+    fact norm columns are undone, the ``marketplace_packages`` rebuild of
+    version 7 is undone with the same
+    rename/create/copy/drop dance under the narrower kind CHECK, version 6's
+    stored-normalisation columns are dropped and the FTS triggers return to
+    the raw-column sync (SQLite refuses to drop a column a trigger
+    references), version 5's tier columns are dropped, and version 2's
+    ``arrival_seq`` columns and the triggers that fill them are dropped
+    last. Then the version marker is rewound to the base version.
 
     Version 3 is a PostgreSQL-only change (JSONB to text) and version 4
     changes the *contents* of one column rather than the shape of the
     database, so SQLite needs nothing else.
 
     Reversing **all** of the shape is the point: a "version 1" database that
-    still carried the v5-v7 columns would be a state no real deployment can
-    be in, and migrations 5-7's ``ALTER TABLE`` and rebuild statements would
+    still carried the v5-v10 columns would be a state no real deployment can
+    be in, and migrations 5-10's ``ALTER TABLE`` and rebuild statements would
     be guard-skipped in every test here — the headline fresh-versus-migrated
     shape comparison would pass even if those migrations' SQL were deleted.
     """
@@ -474,18 +543,18 @@ def _downgrade_to_v1(path: Path) -> None:
 def _downgrade_to_v2(path: Path) -> None:
     """Turn a current database back into the version-2 state.
 
-    The inverse of versions 3-8, which is what separates a version-2
+    The inverse of versions 3-10, which is what separates a version-2
     database from a current one. Version 3 changes no shape on SQLite at
     all — its columns were always text — so there is no shape to reverse
     there; version 4 changes the *contents* of one column rather than the
     shape of the database, so what is reversed is the **form** of the trace
-    id: the unhyphenated one that version 4's step rewrites. Versions 5-7
+    id: the unhyphenated one that version 4's step rewrites. Versions 5-10
     change the SQLite shape, so the same reversal ``_downgrade_to_v1`` runs
     here too, minus version 2's own ``arrival_seq`` columns — a
     version-2 database *has* those.
 
     So on SQLite a version-2 database differs from a current database in
-    its log, the form of its trace id, and the shape versions 5-8 added.
+    its log, the form of its trace id, and the shape versions 5-10 added.
     The PostgreSQL half of this is a real shape to reverse — the JSON
     columns are still ``JSONB`` there — and it is covered by
     ``tests/storage/test_postgres_migrations.py``.
@@ -498,8 +567,8 @@ def _downgrade_to_v2(path: Path) -> None:
 def _downgrade_to_v3(path: Path) -> None:
     """Turn a current database back into the version-3 state.
 
-    The inverse of versions 4-8: the run rows carry the old form of the
-    trace id again, the shape versions 5-8 added is reversed, and the log
+    The inverse of versions 4-10: the run rows carry the old form of the
+    trace id again, the shape versions 5-10 added is reversed, and the log
     stops at version 3.
     """
     _write_run_raw(path, "0123456789abcdef0123456789abcdef")
@@ -1102,8 +1171,8 @@ async def test_a_version_2_database_is_migrated_forward(tmp_path: Path) -> None:
 async def test_a_version_3_database_is_migrated_forward(tmp_path: Path) -> None:
     """The same for version 3, the other intermediate version.
 
-    The database starts genuinely v3-shaped — versions 5-7's shape is
-    reversed, so migrations 5, 6 and 7 all have real work to do behind the
+    The database starts genuinely v3-shaped — versions 5-10's shape is
+    reversed, so migrations 5 through 10 all have real work to do behind the
     version-4 step — and is carried the rest of the way: every migration,
     every version row, and the trace id rewrite.
     """
@@ -1136,8 +1205,8 @@ async def test_the_arrival_column_is_the_last_column_of_its_table(db: Database) 
     table, so a migrated table's column order matches a fresh one's only
     because every migration-added column is declared last in the schema
     file, in migration order. On ``queue_messages`` the v2 arrival column
-    is the last one added; on ``cold_lake_signals`` v9's session column
-    (#107) sits above it, because v9 appended after v2 — a column added to
+    is the last one added; on ``cold_lake_signals`` v10's session column
+    (#107) sits above it, because v10 appended after v2 — a column added to
     the file above them would leave the two orders different, and the
     fresh-versus-migrated comparison would then fail, which is what this
     test is here to explain.
@@ -1236,7 +1305,7 @@ async def test_the_migration_backfills_the_rows_that_already_existed(
 
 
 # ---------------------------------------------------------------------------
-# Version 9 — the session column on the chat signal row (#107)
+# Version 10 — the session column on the chat signal row (#107)
 # ---------------------------------------------------------------------------
 
 
@@ -1248,7 +1317,7 @@ def _insert_chat_signal_raw(
     raw_payload: str,
     channel: str = "chat.turn",
 ) -> None:
-    """Write one pre-v9 signal row behind the runtime's back."""
+    """Write one pre-v10 signal row behind the runtime's back."""
     conn = _raw(path)
     try:
         conn.execute(
@@ -1262,14 +1331,14 @@ def _insert_chat_signal_raw(
         conn.close()
 
 
-async def test_the_v9_reversal_really_removed_the_session_shape(
+async def test_the_v10_reversal_really_removed_the_session_shape(
     tmp_path: Path,
 ) -> None:
     """The reversal is a fact the suite checks, not one it assumes.
 
-    A v8 database has neither the session column nor the window index, and
-    without this check a reversal that quietly stopped reversing them would
-    leave every v9 step guard-satisfied — the ``ALTER TABLE ... ADD
+    A pre-v10 database has neither the session column nor the window index,
+    and without this check a reversal that quietly stopped reversing them
+    would leave every v10 step guard-satisfied — the ``ALTER TABLE ... ADD
     COLUMN``, the ``CREATE INDEX`` and the backfill never executed by any
     test, and the suite unable to tell.
     """
@@ -1297,10 +1366,10 @@ async def test_the_v9_reversal_really_removed_the_session_shape(
     assert SESSION_WINDOW_INDEX not in indexes
 
 
-async def test_v9_backfills_the_session_from_the_payload_and_the_external_id(
+async def test_v10_backfills_the_session_from_the_payload_and_the_external_id(
     tmp_path: Path,
 ) -> None:
-    """A v8 database with chat rows migrates so every attributable row is.
+    """A v9 database with chat rows migrates so every attributable row is.
 
     The backfill's two derivations, both pinned: the payload's
     ``session_id`` (the channel's documented contract, covering any
@@ -1393,7 +1462,7 @@ async def test_v9_backfills_the_session_from_the_payload_and_the_external_id(
 async def test_the_migration_really_adds_the_session_column_the_reversal_removed(
     tmp_path: Path,
 ) -> None:
-    """The other half of the pair: the migration puts it back (v9)."""
+    """The other half of the pair: the migration puts it back (v10)."""
     path = tmp_path / "paa.db"
     db = Database(path)
     await db.connect()

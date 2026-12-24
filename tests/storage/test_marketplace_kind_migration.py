@@ -172,11 +172,12 @@ def test_schema_version_is_seven() -> None:
     """The runner's version is derived from the migration list's last entry.
 
     The name carries the historical version this test first pinned; the
-    value is the CURRENT version — v8 landed (#95: stored normalisation on
-    the fact row), then v9 (#107: the session column on the chat signal
-    row) — so 9 is the expected number now.
+    value is the CURRENT version — v8 (stored fact normalisation, #95), v9
+    (the entity rowid pinned as an INTEGER PRIMARY KEY, #96) and v10 (#107:
+    the session column on the chat signal row) landed after this file's
+    own v7 — so 10 is the expected number now.
     """
-    assert SCHEMA_VERSION == 9
+    assert SCHEMA_VERSION == 10
 
 
 async def test_a_fresh_database_admits_the_pipeline_kind(tmp_path: Path) -> None:

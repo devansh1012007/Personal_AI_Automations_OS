@@ -199,14 +199,14 @@ def test_schema_version_is_six() -> None:
     """The runner's version is derived from the migration list's last entry.
 
     The name carries the historical version this test first pinned; the
-    value is the CURRENT version — v7 (W8, C8.6: the marketplace kind
-    vocabulary admits 'pipeline'), v8 (#95: stored normalisation on the
-    fact row), then v9 (#107: the session column on the chat signal row)
-    — so 9 is the expected number now. The test's purpose
-    (version derived from the migration list, never restated) is
-    unchanged.
+    value is the CURRENT version — after this file's own v6 came v7 (W8,
+    C8.6: the marketplace kind vocabulary), v8 (stored fact normalisation,
+    #95), v9 (the entity rowid pinned as an INTEGER PRIMARY KEY, #96) and
+    v10 (#107: the session column on the chat signal row) — so 10 is the
+    expected number now. The test's purpose (version derived from the
+    migration list, never restated) is unchanged.
     """
-    assert SCHEMA_VERSION == 9
+    assert SCHEMA_VERSION == 10
 
 
 async def test_a_fresh_database_has_the_normalised_columns(tmp_path: Path) -> None:

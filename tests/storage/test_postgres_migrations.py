@@ -506,10 +506,10 @@ async def test_the_arrival_column_numbers_the_rows_that_already_existed(
         await db.close()
 
 
-async def test_v9_backfills_the_session_column_on_the_server(
+async def test_v10_backfills_the_session_column_on_the_server(
     postgres_dsn: str,
 ) -> None:
-    """Version 9's session backfill, on the server: payload first, id next.
+    """Version 10's session backfill, on the server: payload first, id next.
 
     The SQLite half is pinned in ``test_migrations.py``; this runs the
     same migration's Python backfill against a live server's transaction —
@@ -519,9 +519,9 @@ async def test_v9_backfills_the_session_column_on_the_server(
     db = PostgresDatabase(postgres_dsn)
     await db.connect()
     await db.close()
-    # The inverse of version 9 alone — the window index and the session
+    # The inverse of version 10 alone — the window index and the session
     # column dropped, the log rewound to 8 — so the rows below are written
-    # into the shape a real v8 database had.
+    # into the pre-v10 signal shape.
     await _execute(postgres_dsn, f"DROP INDEX IF EXISTS {SESSION_WINDOW_INDEX}")
     await _execute(
         postgres_dsn, "ALTER TABLE cold_lake_signals DROP COLUMN session_id"

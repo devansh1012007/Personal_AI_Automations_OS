@@ -785,7 +785,7 @@ def from_verification(
     if approval_rows:
         decisions = "; ".join(
             f"{(row.get('approver_asserted') or {}).get('id', '?')} "
-            f"{row.get('decision', '?')}"
+            f"{row.get('decision', '?')} (asserted, not authenticated)"
             for row in approval_rows
         )
         item9 = _fact(f"{len(approval_rows)} approval(s): {decisions}", "signed")

@@ -227,6 +227,14 @@ CREATE TABLE IF NOT EXISTS hot_serving_entity_index (
     -- folded text is valid here; the fold has no constraint to check.
     canonical_name_norm TEXT,
     aliases_norm        TEXT,
+    -- PLAN:techdebt:#96 — parity-only on this substrate: no rowid join
+    -- exists here (pg_trgm indexes the table's own text columns), but the
+    -- two schemas keep the same column set. Identity, the arrival_seq
+    -- pattern: the value is the engine's own monotonic row number and is
+    -- never read on this substrate. Last in the column list because the
+    -- v9 migration ADDs it, and a fresh table must match a migrated one's
+    -- column order.
+    entity_seq        BIGINT GENERATED ALWAYS AS IDENTITY NOT NULL,
     CONSTRAINT ck_entity_importance CHECK (importance_weight BETWEEN 0.0 AND 1.0),
     CONSTRAINT ck_entity_confidence CHECK (confidence_rating BETWEEN 0.0 AND 1.0)
 );

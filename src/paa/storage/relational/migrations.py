@@ -1480,6 +1480,322 @@ def _entity_norm_backfill_step(table: str, column: str) -> MigrationStep:
     )
 
 
+def _entity_pk_rebuild_step(table: str, column: str) -> MigrationStep:
+    """The step that pins the entity rowid with an INTEGER PRIMARY KEY (#96).
+
+    The FTS join (``dialect.py``'s candidates SQL, ``e.rowid = f.rowid``)
+    and the three sync triggers all key on the entity table's rowid — and
+    an *implicit* rowid is not VACUUM-stable on a table without an INTEGER
+    PRIMARY KEY: SQLite documents that VACUUM may renumber such rowids,
+    which would silently re-point every search result at the wrong row.
+    ``entity_seq INTEGER PRIMARY KEY`` is a rowid alias, so the join and
+    trigger text stay byte-identical and the correspondence becomes a
+    guarantee instead of an engine courtesy.
+
+    SQLite cannot change a PRIMARY KEY in place, so the table is rebuilt
+    under the classic dance (rename, create, copy, drop) — with one extra
+    hazard the marketplace rebuild does not have: three child tables hold
+    FOREIGN KEY references to this table, a parent RENAME rewrites their
+    FK text to follow it, and DROP TABLE cascades through those FKs
+    (``PRAGMA foreign_keys=OFF`` is a no-op inside the migration
+    transaction and ``defer_foreign_keys`` does not prevent the cascade —
+    both verified empirically). So each child is rebuilt in the same
+    block, with its FK text naming the rebuilt parent, and the old parent
+    is dropped only after nothing references it: no cascade ever fires.
+    The copies are rowid-preserving (``INSERT ... SELECT rowid, ...``), so
+    the FTS table's contentless rows — which cannot be rebuilt from
+    themselves — stay in exact correspondence with the entity rowids the
+    triggers keep writing. ``defer_foreign_keys`` carries the facts copy
+    past its self-referencing ``superseded_by`` forward references.
+
+    One guarded block: the migration transaction is the crash-safety
+    boundary (a crash rolls the whole dance back to the pre-state, and the
+    guard on the finished effect — "the stored CREATE names entity_seq" —
+    then re-runs it whole). The rebuilt CREATE statements match the
+    ``.sql`` file's shapes exactly, so a migrated table and a fresh one
+    expose the same columns, constraints and STRICT flag.
+    The facts child's rebuild carries the fact row's stored-
+    normalisation columns (#95) along with the rest: the step runs
+    after that migration, so a v8 database hands its folds to the copy.
+    """
+    legacy = f"{table}_v7_old"
+    return MigrationStep(
+        description=f"{table} pins its rowid as {column} INTEGER PRIMARY KEY",
+        table=table,
+        column=column,
+        sqlite=EngineStep(
+            guarded=(
+                GuardedStatement(
+                    guard=(
+                        "SELECT 1 WHERE NOT EXISTS ("
+                        "  SELECT 1 FROM sqlite_master "
+                        "  WHERE type = 'table' AND name = 'hot_serving_entity_index' "
+                        "  AND sql LIKE '%entity_seq%')"
+                    ),
+                    guard_params=(),
+                    statements=(
+                        "PRAGMA defer_foreign_keys=ON",
+                        "DROP TRIGGER IF EXISTS trg_entity_fts_insert",
+                        "DROP TRIGGER IF EXISTS trg_entity_fts_delete",
+                        "DROP TRIGGER IF EXISTS trg_entity_fts_update",
+                        f"ALTER TABLE {table} RENAME TO {legacy}",
+                        (
+                            f"CREATE TABLE {table} ("
+                            "    entity_seq        INTEGER PRIMARY KEY,"
+                            "    id                TEXT NOT NULL UNIQUE,"
+                            "    class             TEXT NOT NULL,"
+                            "    canonical_name    TEXT NOT NULL UNIQUE,"
+                            "    aliases           TEXT NOT NULL DEFAULT '[]',"
+                            "    importance_weight REAL NOT NULL DEFAULT 0.5,"
+                            "    confidence_rating REAL NOT NULL DEFAULT 1.0,"
+                            "    attributes        TEXT NOT NULL DEFAULT '{}',"
+                            "    created_at        TEXT NOT NULL,"
+                            "    updated_at        TEXT NOT NULL,"
+                            "    canonical_name_norm TEXT,"
+                            "    aliases_norm        TEXT,"
+                            "    CONSTRAINT ck_entity_importance CHECK (importance_weight BETWEEN "
+                            "0.0 AND 1.0),"
+                            "    CONSTRAINT ck_entity_confidence CHECK (confidence_rating BETWEEN "
+                            "0.0 AND 1.0),"
+                            "    CONSTRAINT ck_entity_aliases_json CHECK (json_valid(aliases)),"
+                            "    CONSTRAINT ck_entity_attrs_json CHECK (json_valid(attributes))"
+                            ") STRICT"
+                        ),
+                        (
+                            f"INSERT INTO {table} ("  # noqa: S608
+                            "entity_seq, id, class, canonical_name, aliases,"
+                            " importance_weight, confidence_rating, attributes,"
+                            " created_at, updated_at, canonical_name_norm,"
+                            " aliases_norm) "
+                            f"SELECT rowid, id, class, canonical_name, aliases,"
+                            " importance_weight, confidence_rating, attributes,"
+                            " created_at, updated_at, canonical_name_norm,"
+                            f" aliases_norm FROM {legacy}"
+                        ),
+                        # -- the three FK children: their references must name
+                        # -- the rebuilt parent, so each is rebuilt in turn --
+                        "ALTER TABLE hot_serving_active_facts RENAME TO "
+                        "hot_serving_active_facts_v7_old",
+                        (
+                            "CREATE TABLE hot_serving_active_facts ("
+                            "    id                 TEXT PRIMARY KEY,"
+                            "    entity_id          TEXT NOT NULL REFERENCES "
+                            "hot_serving_entity_index(id) ON DELETE CASCADE,"
+                            "    predicate          TEXT NOT NULL,"
+                            "    object_value       TEXT NOT NULL,"
+                            "    memory_domain      TEXT NOT NULL DEFAULT 'semantic',"
+                            "    memory_scope       TEXT NOT NULL DEFAULT 'global',"
+                            "    initial_confidence REAL NOT NULL DEFAULT 1.0,"
+                            "    importance         REAL NOT NULL DEFAULT 0.5,"
+                            "    use_count          INTEGER NOT NULL DEFAULT 0,"
+                            "    source_signal_id   TEXT REFERENCES cold_lake_signals(id) "
+                            "ON DELETE SET NULL,"
+                            "    provenance         TEXT NOT NULL DEFAULT '{}',"
+                            "    embedding_status   TEXT NOT NULL DEFAULT 'pending',"
+                            "    created_at         TEXT NOT NULL,"
+                            "    last_queried_at    TEXT NOT NULL,"
+                            "    superseded_by      TEXT REFERENCES hot_serving_active_facts(id) "
+                            "ON DELETE SET NULL,"
+                            "    tier               TEXT NOT NULL DEFAULT 'T2'"
+                            "                       CONSTRAINT ck_fact_tier CHECK (tier IN ('T0',"
+                            " 'T1', 'T2', 'T3', 'T4')),"
+                            "    tier_updated_at    TEXT,"
+                        # The fact row's v8 stored-normalisation columns (#95)
+                        # ride along: this step runs after v8, and the CREATE
+                        # matches the .sql file's shape exactly.
+                            "    predicate_norm     TEXT,"
+                            "    object_value_norm  TEXT,"
+                            "    CONSTRAINT ck_fact_conf CHECK (initial_confidence BETWEEN 0.0 AND "
+                            "1.0),"
+                            "    CONSTRAINT ck_fact_imp CHECK (importance BETWEEN 0.0 AND 1.0),"
+                            "    CONSTRAINT ck_fact_embed CHECK (embedding_status IN ('pending',"
+                            " 'indexed', 'failed', 'skipped')),"
+                            "    CONSTRAINT ck_fact_prov_json CHECK (json_valid(provenance))"
+                            ") STRICT"
+                        ),
+                        (
+                            "INSERT INTO hot_serving_active_facts ("
+                            "rowid, id, entity_id, predicate, object_value,"
+                            " memory_domain, memory_scope, initial_confidence,"
+                            " importance, use_count, source_signal_id, provenance,"
+                            " embedding_status, created_at, last_queried_at,"
+                            " superseded_by, tier, tier_updated_at,"
+                            " predicate_norm, object_value_norm) "
+                            "SELECT rowid, id, entity_id, predicate, object_value,"
+                            " memory_domain, memory_scope, initial_confidence,"
+                            " importance, use_count, source_signal_id, provenance,"
+                            " embedding_status, created_at, last_queried_at,"
+                            " superseded_by, tier, tier_updated_at,"
+                            " predicate_norm, object_value_norm "
+                            "FROM hot_serving_active_facts_v7_old"
+                        ),
+                        "DROP TABLE hot_serving_active_facts_v7_old",
+                        (
+                            "CREATE INDEX IF NOT EXISTS idx_facts_entity_predicate"
+                            " ON hot_serving_active_facts(entity_id, predicate)"
+                        ),
+                        (
+                            "CREATE INDEX IF NOT EXISTS idx_facts_decay_sweep"
+                            " ON hot_serving_active_facts(memory_domain, last_queried_at ASC)"
+                            " WHERE superseded_by IS NULL"
+                        ),
+                        (
+                            "CREATE INDEX IF NOT EXISTS idx_facts_pending_embedding"
+                            " ON hot_serving_active_facts(created_at ASC)"
+                            " WHERE embedding_status = 'pending'"
+                        ),
+                        "ALTER TABLE hot_serving_relationships RENAME TO "
+                        "hot_serving_relationships_v7_old",
+                        (
+                            "CREATE TABLE hot_serving_relationships ("
+                            "    id                 TEXT PRIMARY KEY,"
+                            "    from_entity_id     TEXT NOT NULL REFERENCES "
+                            "hot_serving_entity_index(id) ON DELETE CASCADE,"
+                            "    to_entity_id       TEXT NOT NULL REFERENCES "
+                            "hot_serving_entity_index(id) ON DELETE CASCADE,"
+                            "    rel_type           TEXT NOT NULL,"
+                            "    weight             REAL NOT NULL DEFAULT 0.5,"
+                            "    confidence_decay   REAL NOT NULL DEFAULT 0.004,"
+                            "    evidence_count     INTEGER NOT NULL DEFAULT 1,"
+                            "    contradiction_score REAL NOT NULL DEFAULT 0.0,"
+                            "    source_memory_id   TEXT,"
+                            "    origin_signal_id   TEXT,"
+                            "    created_by_agent   TEXT NOT NULL DEFAULT 'memory_creator',"
+                            "    valid_from         TEXT NOT NULL,"
+                            "    valid_to           TEXT,"
+                            "    CONSTRAINT uq_relationship UNIQUE (from_entity_id, to_entity_id,"
+                            " rel_type, valid_from),"
+                            "    CONSTRAINT ck_rel_weight CHECK (weight BETWEEN 0.0 AND 1.0),"
+                            "    CONSTRAINT ck_rel_type CHECK (rel_type IN ("
+                            "        "
+                            "'DEPENDS_ON','PART_OF','DERIVED_FROM','INVOLVES','BLOCKS','CAUSES',"
+                            "        "
+                            "'SUPPORTS','CONTRADICTS','REFERS_TO','TRIGGERED_BY','SIMILAR_TO','MUTATES'"
+                            "    ))"
+                            ") STRICT"
+                        ),
+                        (
+                            "INSERT INTO hot_serving_relationships ("
+                            "rowid, id, from_entity_id, to_entity_id, rel_type,"
+                            " weight, confidence_decay, evidence_count,"
+                            " contradiction_score, source_memory_id, origin_signal_id,"
+                            " created_by_agent, valid_from, valid_to) "
+                            "SELECT rowid, id, from_entity_id, to_entity_id, rel_type,"
+                            " weight, confidence_decay, evidence_count,"
+                            " contradiction_score, source_memory_id, origin_signal_id,"
+                            " created_by_agent, valid_from, valid_to "
+                            "FROM hot_serving_relationships_v7_old"
+                        ),
+                        "DROP TABLE hot_serving_relationships_v7_old",
+                        (
+                            "CREATE INDEX IF NOT EXISTS idx_rel_from"
+                            " ON hot_serving_relationships(from_entity_id, rel_type)"
+                        ),
+                        (
+                            "CREATE INDEX IF NOT EXISTS idx_rel_to"
+                            " ON hot_serving_relationships(to_entity_id, rel_type)"
+                        ),
+                        (
+                            "CREATE INDEX IF NOT EXISTS idx_rel_live"
+                            " ON hot_serving_relationships(weight DESC)"
+                            " WHERE valid_to IS NULL"
+                        ),
+                        "ALTER TABLE hot_serving_task_workspaces_vault RENAME TO "
+                        "hot_serving_task_workspaces_vault_v7_old",
+                        (
+                            "CREATE TABLE hot_serving_task_workspaces_vault ("
+                            "    id                TEXT PRIMARY KEY,"
+                            "    task_id           TEXT NOT NULL REFERENCES "
+                            "hot_serving_entity_index(id) ON DELETE CASCADE,"
+                            "    filename          TEXT NOT NULL,"
+                            "    file_content      TEXT NOT NULL DEFAULT '',"
+                            "    checksum          TEXT NOT NULL,"
+                            "    last_mutation_by  TEXT NOT NULL,"
+                            "    revision          INTEGER NOT NULL DEFAULT 1,"
+                            "    synchronized_at   TEXT NOT NULL,"
+                            "    CONSTRAINT uq_task_file_mapping UNIQUE (task_id, filename),"
+                            "    CONSTRAINT ck_vault_mutator CHECK ("
+                            "        last_mutation_by IN "
+                            "('HUMAN_USER','SYSTEM_KERNEL','WORKER_CELL','MEMORY_CURATOR')"
+                            "    )"
+                            ") STRICT"
+                        ),
+                        (
+                            "INSERT INTO hot_serving_task_workspaces_vault ("
+                            "rowid, id, task_id, filename, file_content, checksum,"
+                            " last_mutation_by, revision, synchronized_at) "
+                            "SELECT rowid, id, task_id, filename, file_content,"
+                            " checksum, last_mutation_by, revision, synchronized_at "
+                            "FROM hot_serving_task_workspaces_vault_v7_old"
+                        ),
+                        "DROP TABLE hot_serving_task_workspaces_vault_v7_old",
+                        # The old parent is unreferenced now: dropping it takes
+                        # its stale FTS triggers and no cascade can fire.
+                        f"DROP TABLE {legacy}",
+                        (
+                            "CREATE INDEX IF NOT EXISTS idx_hot_entity_lookup"
+                            " ON hot_serving_entity_index(class)"
+                        ),
+                        (
+                            "CREATE INDEX IF NOT EXISTS idx_hot_entity_updated"
+                            " ON hot_serving_entity_index(updated_at DESC)"
+                        ),
+                        (
+                            "CREATE TRIGGER trg_entity_fts_insert "
+                            "AFTER INSERT ON hot_serving_entity_index BEGIN "
+                            "    INSERT INTO hot_serving_entity_fts(rowid, canonical_name, aliases)"
+                            "    VALUES (new.rowid, new.canonical_name_norm, new.aliases_norm);"
+                            " END"
+                        ),
+                        (
+                            "CREATE TRIGGER trg_entity_fts_delete "
+                            "AFTER DELETE ON hot_serving_entity_index BEGIN "
+                            "    INSERT INTO hot_serving_entity_fts(hot_serving_entity_fts, rowid,"
+                            " canonical_name, aliases)"
+                            "    VALUES ('delete', old.rowid, old.canonical_name_norm,"
+                            " old.aliases_norm);"
+                            " END"
+                        ),
+                        (
+                            "CREATE TRIGGER trg_entity_fts_update "
+                            "AFTER UPDATE ON hot_serving_entity_index BEGIN "
+                            "    INSERT INTO hot_serving_entity_fts(hot_serving_entity_fts, rowid,"
+                            " canonical_name, aliases)"
+                            "    VALUES ('delete', old.rowid, old.canonical_name_norm,"
+                            " old.aliases_norm);"
+                            "    INSERT INTO hot_serving_entity_fts(rowid, canonical_name, aliases)"
+                            "    VALUES (new.rowid, new.canonical_name_norm, new.aliases_norm);"
+                            " END"
+                        ),
+                    ),
+                ),
+            )
+        ),
+        postgres=EngineStep(
+            guarded=(
+                GuardedStatement(
+                    guard=(
+                        "SELECT 1 WHERE NOT EXISTS ("  # noqa: S608
+                        "  SELECT 1 FROM information_schema.columns "
+                        "  WHERE table_name = ? AND column_name = ? "
+                        f"    AND table_schema = {SCHEMA_PLACEHOLDER} "
+                        "    AND is_identity = 'YES' AND is_nullable = 'NO' "
+                        "    AND identity_generation = 'ALWAYS'"
+                        ")"
+                    ),
+                    guard_params=(table, column),
+                    schema_scoped=True,
+                    statements=(
+                        f"ALTER TABLE {SCHEMA_PLACEHOLDER}.{table} "
+                        f"ADD COLUMN {column} BIGINT "
+                        "GENERATED ALWAYS AS IDENTITY NOT NULL",
+                    ),
+                ),
+            )
+        ),
+    )
+
+
 async def _backfill_fact_norm(conn: TransactionConnection) -> None:
     """Fill the fact table's stored-normalisation columns, folding in Python.
 
@@ -1550,7 +1866,7 @@ def _fact_norm_backfill_step(table: str) -> MigrationStep:
 
 
 #: The channel whose rows carry a session identity, both in the payload and
-#: in the ``external_id`` prefix (version 9, #107). The value is the one
+#: in the ``external_id`` prefix (version 10, #107). The value is the one
 #: ``paa.chat.session.CHAT_CHANNEL`` documents; it is spelled out here rather
 #: than imported because the migration layer sits below the chat package — a
 #: storage module that imported a chat module would hand the chat package a
@@ -1558,7 +1874,7 @@ def _fact_norm_backfill_step(table: str) -> MigrationStep:
 #: contract: if the channel is ever renamed, this constant follows it.
 _SESSION_BACKFILL_CHANNEL: Final = "chat.turn"
 
-#: The index that serves the session-scoped episodic window (version 9, #107).
+#: The index that serves the session-scoped episodic window (version 10, #107).
 #: Named here for the same reason the arrival triggers are: the schema files
 #: and the migration both create it, and a database created one way and a
 #: database migrated the other way have to end up with the same index under
@@ -1567,7 +1883,7 @@ SESSION_WINDOW_INDEX: Final = "idx_cold_signals_session"
 
 
 def _session_from_row(raw_payload: Any, external_id: Any) -> str | None:
-    """The session a pre-v9 chat row names, from its payload or its id prefix.
+    """The session a pre-v10 chat row names, from its payload or its id prefix.
 
     Payload first: the channel's documented contract is that each signal's
     payload carries the session id, so any writer's row is covered, not just
@@ -1595,7 +1911,7 @@ def _session_from_row(raw_payload: Any, external_id: Any) -> str | None:
 
 
 async def _backfill_signal_session(conn: TransactionConnection) -> None:
-    """Fill the session column for chat rows written before version 9 (#107).
+    """Fill the session column for chat rows written before version 10 (#107).
 
     Only rows that name a session somewhere are touched: the channel's
     contract puts the session in the payload, the runtime's two writers also
@@ -1636,7 +1952,7 @@ async def _backfill_signal_session(conn: TransactionConnection) -> None:
 
 
 def _signal_session_column_step(table: str, column: str) -> MigrationStep:
-    """The step that adds the session column to the signal row (version 9).
+    """The step that adds the session column to the signal row (version 10).
 
     Nullable ``TEXT`` with no default and no CHECK — the same shape the
     stored-normalisation columns use (v6/v8): NULL is the "unattributed"
@@ -1686,7 +2002,7 @@ def _signal_session_column_step(table: str, column: str) -> MigrationStep:
 
 
 def _signal_session_index_step(table: str, column: str) -> MigrationStep:
-    """The step that creates the session-scoped window index (version 9).
+    """The step that creates the session-scoped window index (version 10).
 
     The guard asks the catalog for the index by name — on SQLite through
     ``sqlite_master``, on PostgreSQL through ``pg_class`` joined to
@@ -1744,7 +2060,7 @@ def _signal_session_index_step(table: str, column: str) -> MigrationStep:
 
 
 def _signal_session_backfill_step(table: str, column: str) -> MigrationStep:
-    """The Python-executed backfill for the session column (version 9).
+    """The Python-executed backfill for the session column (version 10).
 
     The guard asks about the finished effect ("no chat row is
     unattributed") — the same shape the stored-normalisation backfills
@@ -2367,6 +2683,15 @@ MIGRATIONS: tuple[Migration, ...] = (
     ),
     Migration(
         version=9,
+        description=(
+            "the entity rowid is pinned as an INTEGER PRIMARY KEY (#96)"
+        ),
+        steps=(
+            _entity_pk_rebuild_step("hot_serving_entity_index", "entity_seq"),
+        ),
+    ),
+    Migration(
+        version=10,
         description=(
             "the session column on the chat signal row, for bounded episodic "
             "recall (#107)"
