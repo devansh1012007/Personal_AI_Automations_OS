@@ -126,6 +126,22 @@ _RAIL_FACT_LIMIT: Final[int] = 12
 #: a 10k-turn resume does not have to materialise all of it to be usable.
 _RESUME_WINDOW: Final[int] = 500
 
+
+
+def _markdown_code_fence(text: str) -> str:
+    """Return a code fence longer than every backtick run in untrusted text."""
+    longest = 0
+    current = 0
+    for char in text:
+        if char == "`":
+            current += 1
+            longest = max(longest, current)
+        else:
+            current = 0
+    return "`" * max(3, longest + 1)
+
+#: The slash set — each entry is wired in :meth:`ChatApp._dispatch_slash`.
+
 @dataclass(frozen=True)
 class _CommandSpec:
     """One command row — the single source for both chat surfaces.
@@ -1281,7 +1297,14 @@ class ChatApp(App[None]):
         ]
 
     async def export_transcript(self, path_arg: str | None) -> None:
-        """/export — the transcript as markdown; the stream is the source."""
+        """/export — the transcript as markdown; the stream is the source.
+
+        Each untrusted entry is fenced as a literal text block. The fence is
+        longer than any backtick run in that entry, so transcript text cannot
+        close its own block and escape into the surrounding Markdown. Opening
+        the destination in exclusive-create mode makes the no-overwrite rule
+        atomic with respect to competing exports and existing paths.
+        """
         chat = self.chat_screen
         if chat is None or self._session_id is None:
             return
@@ -1304,14 +1327,29 @@ class ChatApp(App[None]):
             lines = [f"# paa chat transcript — session {self._session_id}", ""]
             entries = chat.stream.messages()
             for role, text in entries:
-                if role == "system":
-                    lines.append(f"*{text}*")
-                elif role == ROLE_USER:
-                    lines.append(f"**user:** {text}")
-                else:
-                    lines.append(f"**assistant:** {text}")
-                lines.append("")
-            path.write_text("\n".join(lines), encoding="utf-8")
+                fence = _markdown_code_fence(text)
+                lines.extend(
+                    [
+                        f"**{role}:**",
+                        f"{fence}text",
+                        text,
+                        fence,
+                        "",
+                    ]
+                )
+            content = "\n".join(lines)
+            try:
+                # "x" uses exclusive creation: an existing file or symlink
+                # raises FileExistsError instead of being truncated.
+                with path.open("x", encoding="utf-8") as output:
+                    output.write(content)
+            except FileExistsError:
+                self.system_line(
+                    f"export refused — {path} already exists. Choose a new path; "
+                    "nothing was overwritten."
+                )
+                self.journal.log("ui.export_refused_exists", path=str(path))
+                return
             self.system_line(f"exported {len(entries)} entries → {path}")
             self.journal.log("ui.export", path=str(path))
         except OSError as exc:

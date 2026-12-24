@@ -101,7 +101,11 @@ async def test_selection_is_recorded_and_the_manager_runs_as_composition(
     assert requested.payload["request"]["goal"] == decomposition
 
     result = await runtime.run(cid)
-    assert result.status is PipelineStatus.COMPLETED
+    # The single child is served by the host's stub runner table — nothing
+    # executed — so the aggregate is the host-only non-success word
+    # (#106), never COMPLETED: the run row this door closes for the
+    # lineage agrees (exit_code=1; pinned in the correspondence suite).
+    assert result.status is PipelineStatus.NOT_IMPLEMENTED
     children = result.metrics.get("children", [])
     assert [child["pipeline"] for child in children] == ["builtin.chat"]
 
@@ -249,7 +253,9 @@ async def test_the_composition_inherits_the_mandates_pipeline_scope(
     )
     cid = await runtime.submit(decomposition, mandate=mandate, pipeline="builtin.manager")
     result = await runtime.run(cid)
-    assert result.status is PipelineStatus.COMPLETED
+    # The in-scope delegation is still a stub child (#106): the scope held,
+    # and the aggregate is the host-only non-success word, not COMPLETED.
+    assert result.status is PipelineStatus.NOT_IMPLEMENTED
     assert [child["pipeline"] for child in result.metrics.get("children", [])] == [
         "builtin.chat"
     ]

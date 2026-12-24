@@ -121,7 +121,7 @@ beyond existence.
    with three different breach reasons, `test_matrix.py:70-118`).
 4. **Composition door**: `paa pipeline run --pipeline manager` →
    `cli/pipeline.py:680-765` → `compose.py run_composition` with
-   `default_host_runners` (`compose.py:755-779`) — traced to the stub-runner fact
+   `default_host_runners` (`compose.py:832-859`) — traced to the stub-runner fact
    (F-24-08).
 5. **Recovery/snapshotter wiring**: `runtime.py:685-690` constructs `RecoveryEngine`
    without a snapshotter → `recovery.py:988-997` logs `checkpoint_skipped`
@@ -242,7 +242,7 @@ beyond existence.
 - Confidence: confirmed
 - Category: correctness / consistency
 - Component: src/paa/pipelines/compose.py (hierarchy/delegation, SPEC 2 C8.2)
-- Location: `src/paa/pipelines/compose.py:755-779` — `default_host_runners` returns, for every runnable builtin, a runner that unconditionally returns `PipelineResult(status=COMPLETED, summary="delegation received by …")`; the docstring admits "the runner records the delegation as received and completed. Wiring the full one-shot drivers per worker is the improve-wave follow-up"; consumed by both `paa pipeline run` (`src/paa/cli/pipeline.py:655-674`) and `Runtime.run`
+- Location: `src/paa/pipelines/compose.py:832-859` — `default_host_runners` returns, for every runnable builtin, a runner that unconditionally returns `PipelineResult(status=COMPLETED, summary="delegation received by …")`; the docstring admits "the runner records the delegation as received and completed. Wiring the full one-shot drivers per worker is the improve-wave follow-up"; consumed by both `paa pipeline run` (`src/paa/cli/pipeline.py:655-674`) and `Runtime.run`
 - Root cause: C8.2 shipped the composition contract (budget halving, recursion guard, journal/replay — all real and tested with real workers in `tests/pipelines/test_compose.py`) with the default runner table left as a recorded stub.
 - Trigger: `paa pipeline run --pipeline manager --goal '{"delegations":[…]}'` on the shipped CLI.
 - Expected: A delegated child either runs or the run reports otherwise.
@@ -480,7 +480,7 @@ beyond existence.
    for a real person.
 5. **Cross-references verified with independent evidence:** effect registry v1
    implemented (ADR-0054 + tests) — confirmed; pipelines composition door stub
-   workers (agent-15 F-15-01) — confirmed at `compose.py:755-779`; workspace
+   workers (agent-15 F-15-01) — confirmed at `compose.py:832-859`; workspace
    snapshotter never wired (agent-04/21) — confirmed at `runtime.py:685-690` +
    `recovery.py:988-997`; allocator producer absent (agent-08) — confirmed
    (`allocator.py:270` sole claim site, no enqueue site); usage accounting dead-end
