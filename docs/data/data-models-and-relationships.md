@@ -191,7 +191,7 @@ The derived read model of a lineage. Fields include `phase`, `modality`,
 `tokens_consumed`, `user_corrections`, `errors`, `awaiting_reason`,
 `created_at`, `updated_at`, `unknown_events`.
 
-### `Fact` / `Entity` (`memory/facts.py:294`, `:268`)
+### `Fact` / `Entity` (`memory/facts.py:304`, `:278`)
 `Fact`: id, entity_id, predicate, object_value, domain, scope,
 `initial_confidence` (C₀), `confidence` (decayed at read time), importance,
 use_count, source_signal_id, provenance, embedding_status, created_at,

@@ -211,7 +211,7 @@ CREATE TABLE IF NOT EXISTS hot_serving_entity_index (
     -- two schemas keep the same column set. Identity, the arrival_seq
     -- pattern: the value is the engine's own monotonic row number and is
     -- never read on this substrate. Last in the column list because the
-    -- v8 migration ADDs it, and a fresh table must match a migrated one's
+    -- v9 migration ADDs it, and a fresh table must match a migrated one's
     -- column order.
     entity_seq        BIGINT GENERATED ALWAYS AS IDENTITY NOT NULL,
     CONSTRAINT ck_entity_importance CHECK (importance_weight BETWEEN 0.0 AND 1.0),
@@ -269,6 +269,15 @@ CREATE TABLE IF NOT EXISTS hot_serving_active_facts (
     tier               TEXT NOT NULL DEFAULT 'T2'
                        CONSTRAINT ck_fact_tier CHECK (tier IN ('T0', 'T1', 'T2', 'T3', 'T4')),
     tier_updated_at    TIMESTAMPTZ,
+    -- PLAN:techdebt:#95 — the stored fold for the keyword search's LIKE
+    -- arms (the ``aliases_norm`` treatment the fact row never got).
+    -- ``search_facts_by_text`` reads these columns and folds its query
+    -- with the same Python ``fold_case`` at bind time: SQLite's ``LIKE``
+    -- folds ASCII case and PostgreSQL's does not, so only a fold stored
+    -- at write time makes the two substrates ask the same question of
+    -- the same text.
+    predicate_norm     TEXT,
+    object_value_norm  TEXT,
 
     CONSTRAINT ck_fact_conf CHECK (initial_confidence BETWEEN 0.0 AND 1.0),
     CONSTRAINT ck_fact_imp CHECK (importance BETWEEN 0.0 AND 1.0),

@@ -97,6 +97,18 @@ class PipelineDeclaration:
     the honesty tier of the evidence it produces (``T1`` observed,
     ``T2`` mediated, ``T3`` contained; the in-process built-ins are
     ``in-process`` — they are not adapters over a foreign mind).
+
+    ``goal_contract`` carries the one fact the vocabulary above has no
+    section for: the grammar of the goal itself, for a pipeline whose
+    goal is not free text. It is the single source for the shape —
+    ``pipeline inspect`` renders it and both doors' parse refusals embed
+    it — because a shape stated only in docstrings and refusal strings
+    is a shape an operator cannot learn from any surface (#139). It is
+    deliberately outside ADR-0052's manifest sections: the closed
+    ``[...]`` set is an installed-package contract, and this field is
+    stated in code by the in-process declarations only, so manifest
+    parsing is untouched. ``None`` (the default) is the honest value
+    for a free-text goal: there is no grammar to state.
     """
 
     name: str
@@ -110,6 +122,10 @@ class PipelineDeclaration:
     trust: str = "builtin"
     resume: str = "journal"
     evidence_tier: str = "in-process"
+    #: The goal's grammar (shape plus a concrete example) when the goal
+    #: is not free text; ``None`` when it is. Rendered by ``pipeline
+    #: inspect`` and embedded in the doors' parse refusals — one source.
+    goal_contract: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -129,8 +145,14 @@ def builtin_context_provider(
     recalled_facts: list[dict[str, Any]],
     recent_turns: list[dict[str, Any]],
     token_ceiling: int,
+    query: str | None = None,
 ) -> Any:
-    """The default ``builtin:packet`` ref: the shipped bundle compiler."""
+    """The default ``builtin:packet`` ref: the shipped bundle compiler.
+
+    ``query`` (issue #142) is the question the turn is being answered for;
+    the compiler scores each fact's relevance against it, and a ``None``
+    query keeps the historical flat relevance.
+    """
     from paa.chat.context_bundle import build_context_bundle
 
     return build_context_bundle(
@@ -138,6 +160,7 @@ def builtin_context_provider(
         recalled_facts=recalled_facts,
         recent_turns=recent_turns,
         token_ceiling=token_ceiling,
+        query=query,
     )
 
 
@@ -426,6 +449,15 @@ def _manager_declaration() -> PipelineDeclaration:
     (``max_sub_runs = 2`` foremost: a manager may delegate twice, and
     each delegation halves into the child) — and a drift between the two
     statements is a bug in this file, pinned by the tests.
+
+    ``goal_contract`` is the manager's third restated fact: the goal is
+    the operator's decomposition as JSON, and the field carries the
+    one operator-facing statement of that grammar — shape and a
+    concrete example — that ``pipeline inspect`` renders and both
+    doors' parse refusals embed. The prose shape in
+    :class:`~paa.pipelines.compose.ManagerPipeline`'s docstring and
+    ``_delegations_of``'s field checks are the behavioural halves; this
+    field is the surface half, and they are kept one fact by the tests.
     """
     return PipelineDeclaration(
         name="builtin.manager",
@@ -435,6 +467,16 @@ def _manager_declaration() -> PipelineDeclaration:
             "the composition manager: decompose a task into delegations and "
             "run each on its worker pipeline — budget halving, recursion "
             "guard, journalled child results (layer 4)"
+        ),
+        goal_contract=(
+            # The one statement of the goal grammar — shape plus an
+            # example — that inspect and both doors' refusals render;
+            # the example's goal echoes issue #139's own repro so the
+            # operator who hit the refusal recognises theirs in it.
+            '{"delegations": [{"pipeline": ..., "goal": ..., '
+            '"input"?: ...}]} '
+            '(example: {"delegations": [{"pipeline": "builtin.chat", '
+            '"goal": "answer two questions"}]})'
         ),
         capabilities={
             "sub_run": [

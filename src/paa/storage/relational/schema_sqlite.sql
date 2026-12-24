@@ -215,7 +215,7 @@ CREATE TABLE IF NOT EXISTS hot_serving_entity_index (
     -- PRIMARY KEY. entity_seq pins it: an explicit INTEGER PRIMARY KEY is a
     -- rowid alias, so the join and trigger text stay byte-identical AND the
     -- correspondence survives VACUUM. id keeps its uniqueness as a plain
-    -- UNIQUE constraint; migration v8 rebuilds the table (and the three FK
+    -- UNIQUE constraint; migration v9 rebuilds the table (and the three FK
     -- children, whose references must follow) preserving every rowid.
     entity_seq        INTEGER PRIMARY KEY,
     id                TEXT NOT NULL UNIQUE,
@@ -309,6 +309,15 @@ CREATE TABLE IF NOT EXISTS hot_serving_active_facts (
     tier               TEXT NOT NULL DEFAULT 'T2'
                        CONSTRAINT ck_fact_tier CHECK (tier IN ('T0', 'T1', 'T2', 'T3', 'T4')),
     tier_updated_at    TEXT,
+    -- PLAN:techdebt:#95 — the stored fold for the keyword search's LIKE
+    -- arms (the ``aliases_norm`` treatment the fact row never got).
+    -- ``search_facts_by_text`` reads these columns and folds its query
+    -- with the same Python ``fold_case`` at bind time: SQLite's ``LIKE``
+    -- folds ASCII case and PostgreSQL's does not, so only a fold stored
+    -- at write time makes the two substrates ask the same question of
+    -- the same text.
+    predicate_norm     TEXT,
+    object_value_norm  TEXT,
 
     CONSTRAINT ck_fact_conf CHECK (initial_confidence BETWEEN 0.0 AND 1.0),
     CONSTRAINT ck_fact_imp CHECK (importance BETWEEN 0.0 AND 1.0),

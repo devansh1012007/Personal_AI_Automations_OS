@@ -5,7 +5,7 @@ f.rowid``) and the three sync triggers all key on the entity table's
 rowid — and an *implicit* rowid is not VACUUM-stable on a table without
 an INTEGER PRIMARY KEY: SQLite documents that VACUUM may renumber such
 rowids, which would silently re-point every search result at the wrong
-row. Migration v8 rebuilds the table with ``entity_seq INTEGER PRIMARY
+row. Migration v9 rebuilds the table with ``entity_seq INTEGER PRIMARY
 KEY`` (a rowid alias — the join and trigger text stay byte-identical) and,
 because three child tables hold FK references whose text follows a parent
 rename (and whose rows a cascading DROP would take), rebuilds those
@@ -37,7 +37,7 @@ from paa.storage.relational.postgres import PostgresDatabase
 _ENTITY = "hot_serving_entity_index"
 _STAMP = "2026-01-01T00:00:00+00:00"
 
-#: The entity columns the v7 table carried (the shape before v8): the copy
+#: The entity columns the v7 table carried (the shape before v9): the copy
 #: in the downgrade helper reads exactly these, in this order.
 _V7_ENTITY_COLUMNS = (
     "id, class, canonical_name, aliases, importance_weight, confidence_rating,"
@@ -58,7 +58,7 @@ def _raw(path: Path) -> sqlite3.Connection:
 def _downgrade_to_v7(path: Path) -> None:
     """Turn a current database back into the version-7 shape.
 
-    The inverse of v8: the entity table loses ``entity_seq`` — which means a
+    The inverse of v9: the entity table loses ``entity_seq`` — which means a
     rebuild, because a PRIMARY KEY column cannot be dropped. The rebuild uses
     ``PRAGMA legacy_alter_table`` so the children's FK text keeps naming
     ``hot_serving_entity_index`` through both renames. Two SQLite findings
@@ -347,7 +347,7 @@ async def test_the_rowid_is_pinned_and_survives_vacuum_with_the_join_intact(
 
 @pytest.mark.requires_postgres
 class TestThePostgresParityColumn:
-    """On the server substrate the column is parity-only identity (v8).
+    """On the server substrate the column is parity-only identity (v9).
 
     No rowid join exists there (pg_trgm indexes the table's own text), so
     the column's job is shape parity: an old-shape database — the column

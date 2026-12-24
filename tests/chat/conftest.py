@@ -29,6 +29,7 @@ from paa.core.types import PermissionMode
 from paa.ledger.events import LedgerEvent
 from paa.ledger.store import LedgerStore
 from paa.memory.creator import MemoryCreator
+from paa.pipelines.slots import ContextProvider
 from paa.storage.coldlake.cas import ContentAddressedStore
 from paa.storage.coldlake.signals import SignalRepository
 from paa.storage.relational.database import Database
@@ -63,6 +64,7 @@ class ChatHarness:
         turn_id: str = "facade-turn",
         *,
         settings: ChatSettings | None = None,
+        context_provider: ContextProvider | None = None,
     ) -> ChatTurnFacade:
         """A host-minted facade, for capability-level tests (fence, recall)."""
         return ChatTurnFacade(
@@ -78,6 +80,7 @@ class ChatHarness:
             permission_mode=PermissionMode.ASK,
             signals=self.signals,
             context_settings=self.context_settings,
+            context_provider=context_provider,
         )
 
 
@@ -94,6 +97,7 @@ def chat(
         creator: MemoryCreator | None = None,
         signals: SignalRepository | None = None,
         extensions: ChatExtensionSurface | None = None,
+        context_provider: ContextProvider | None = None,
     ) -> ChatHarness:
         resolved_settings = settings if settings is not None else ChatSettings()
         context_settings = ContextSettings()
@@ -113,6 +117,7 @@ def chat(
             model=model,
             signals=resolved_signals,
             extensions=extensions,
+            context_provider=context_provider,
         )
         return ChatHarness(
             service=service,

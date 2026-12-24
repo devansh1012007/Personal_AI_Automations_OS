@@ -19,12 +19,12 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
 **Key behaviors:**
 - `dotenv_value` parses `.env` **without** writing to `os.environ` — provider
   API keys are named per registry row, not stored as settings fields
-  (`config.py:1546`).
+  (`config.py:1516`).
 - `_enforce_loopback` refuses non-loopback `api_host` unless
-  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:1474`).
+  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:1454`).
 - `_propagate_home` re-roots storage paths when `home` is overridden directly
-  (`config.py:1512`).
-- `ensure_directories()` creates every directory the runtime needs (`config.py:1526`).
+  (`config.py:1482`).
+- `ensure_directories()` creates every directory the runtime needs (`config.py:1564`).
 
 **Configuration precedence:** explicit kwargs > environment (`PAA_*`) >
 `.env` file > defaults (`config.py:7`).
@@ -213,7 +213,7 @@ server) or brute-force numpy. `"auto"` degrades to numpy with a warning.
 
 **Public interface:** `get_vector_store`, `get_embedder`, `VectorStore` protocol.
 
-**Failure behavior:** Never raises in `auto` mode (`storage/vector/__init__.py:157`).
+**Failure behavior:** Never raises in `auto` mode (`storage/vector/__init__.py:141`).
 O(n) per query in numpy fallback; fine to ~100k points.
 
 ### `storage/graph/` — graph store
@@ -303,12 +303,12 @@ known bound below ([**ADR-0029**](../adr/0029-entity-resolution-parity.md)).
 **Failure behavior:** a candidate query the engine refuses → returns `[]`
 (failing closed), so the fuzzy rung answers "no match" (`facts.py`). A term
 carrying a NUL is refused before any statement is issued, on both
-substrates (`facts.py:527`); so is a term with more than `_MAX_TERM_GRAMS`
-grams (`facts.py:136`, refused at `facts.py:553`), because the count proxy's
+substrates (`facts.py:548`); so is a term with more than `_MAX_TERM_GRAMS`
+grams (`facts.py:146`, refused at `facts.py:574`), because the count proxy's
 `CASE` sum would otherwise hit SQLite's expression-depth limit and be refused
 as "expression tree is too large" — which is not a `QueryRejected` and would
 escape the ladder.
-`supersede` refuses cycles (`memory/facts.py:894`).
+`supersede` refuses cycles (`memory/facts.py:1156`).
 
 **Known bound:** the parity is exact for ASCII and **bounded** outside it.
 The candidate query folds the *column* with the engine's `lower()`
