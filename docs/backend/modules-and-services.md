@@ -213,7 +213,7 @@ server) or brute-force numpy. `"auto"` degrades to numpy with a warning.
 
 **Public interface:** `get_vector_store`, `get_embedder`, `VectorStore` protocol.
 
-**Failure behavior:** Never raises in `auto` mode (`storage/vector/__init__.py:157`).
+**Failure behavior:** Never raises in `auto` mode (`storage/vector/__init__.py:141`).
 O(n) per query in numpy fallback; fine to ~100k points.
 
 ### `storage/graph/` — graph store

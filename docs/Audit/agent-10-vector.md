@@ -116,7 +116,7 @@ Secondary scope — consumers and lifecycle paths traced (cited regions read in 
 - Confidence: confirmed
 - Category: reliability / ux
 - Component: storage.vector factory + runtime wiring
-- Location: `src/paa/storage/vector/__init__.py:143-153` (auto picks by importability only) and `:26-29` (documented fallback promise); `src/paa/runtime.py:650-656` (`ensure_rfc_collections` failure → warning, store stays wired); `src/paa/agents/context_agents.py:252-254` (per-call swallow → `[]`)
+- Location: `src/paa/storage/vector/__init__.py:133-139` (auto picks by importability only) and `:26-29` (documented fallback promise); `src/paa/runtime.py:650-656` (`ensure_rfc_collections` failure → warning, store stays wired); `src/paa/agents/context_agents.py:252-254` (per-call swallow → `[]`)
 - Root cause: `backend_vector="auto"` selects Qdrant purely on `qdrant_available()` (import probe). Boot *does* observe unreachability — `ensure_rfc_collections()` fails and logs `runtime.vector_collections_unavailable` — but nothing acts on it: no numpy fallback, no degraded flag. Every later search/upsert fails; `_semantic` swallows each into `[]`, the sink leaves rows `pending` and every drain tick logs `memory.embedding_drain_failed`.
 - Trigger: `qdrant_url` set (or embedded dir locked/corrupt) and the substrate down at boot.
 - Expected: the module's own contract — "auto … prefers Qdrant and falls back to the brute-force numpy store with a warning" (`src/paa/storage/vector/__init__.py:26-29`) — reads as an availability fallback, not an importability fallback.
@@ -144,7 +144,7 @@ Secondary scope — consumers and lifecycle paths traced (cited regions read in 
 - Confidence: likely
 - Category: correctness / determinism
 - Component: storage.vector.numpy_backend + qdrant local
-- Location: `src/paa/storage/vector/numpy_backend.py:329-333` (argpartition branch) vs `numpy_backend.py:335` (argsort branch); `tests/storage/test_vector.py:557-601` (parity suite uses distinct vectors, never ties)
+- Location: `src/paa/storage/vector/numpy_backend.py:310-314` (argpartition branch) vs `:317` (argsort branch); `tests/storage/test_vector.py:557-601` (parity suite uses distinct vectors, never ties)
 - Root cause: when `subset.size > limit`, `argpartition(-subset, limit-1)[:limit]` selects the boundary members by introselect internals, so which of several equal scores makes the cut is not row order; the `<= limit` branch uses a stable argsort that does preserve row order. Qdrant (local brute force or server HNSW) has its own unspecified tie order. Scores themselves are identical across backends (verified by the parity suite), but *membership at tie boundaries* is not.
 - Trigger: duplicate/near-identical content — common under `HashEmbedder` (identical statements produce identical vectors) and after duplicate-merge leaves duplicate vectors (F-10-01) — queried with a small `limit`.
 - Expected: invariant from SKILL.md — "Backend swap must not silently change ranking semantics"; the repo's own hot-tier fix (context_agents.py:203-215) shows the project's standard is a total order with an explicit tiebreaker.
@@ -186,7 +186,7 @@ Secondary scope — consumers and lifecycle paths traced (cited regions read in 
 - Confidence: confirmed
 - Category: consistency
 - Component: memory creator / relational schema
-- Location: `src/paa/storage/relational/schema_sqlite.sql:315` (CHECK constraint, mirrored in schema_postgres.sql:276); `src/paa/memory/creator.py:1534-1535` ("``failed`` is a terminal state"); `src/paa/memory/facts.py:1477-1481` (`mark_embedded` accepts the statuses); the only writers pass the default `'indexed'` (creator.py:1556, :1673)
+- Location: `src/paa/storage/relational/schema_sqlite.sql:333` (CHECK constraint, mirrored in schema_postgres.sql:284); `src/paa/memory/creator.py:1534-1535` ("``failed`` is a terminal state"); `src/paa/memory/facts.py:1477-1481` (`mark_embedded` accepts the statuses); the only writers pass the default `'indexed'` (creator.py:1556, :1673)
 - Root cause: the documented state machine (pending → indexed | failed | skipped) is half-implemented: failures intentionally stay `pending` (a reasonable decision, creator.py:1568-1570), leaving `failed`/`skipped` as dead enum states with no writer.
 - Trigger: an operator queries facts by `embedding_status='failed'` expecting terminal failures.
 - Expected: states that exist in the schema and `EMBEDDING_STATUSES` are reachable or removed.

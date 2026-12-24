@@ -201,7 +201,7 @@ Not reviewed (delegated to their owning agents, cited only where cross-cutting):
 - Root cause: retention was never in scope for any loop; the ledger is append-only by design (correct), but its *derived neighbours* (queue rows, signal rows) inherit the same file with no lifecycle.
 - Trigger: long-running deployment; growth rate = one row per completed task message and per processed signal.
 - Expected: a periodic maintenance step (the curator or daemon) that purges terminal queue rows past a grace period and runs `ANALYZE`/`VACUUM` on an operator cadence.
-- Actual: the DB file grows monotonically; only the partial indexes keep hot queries fast (schema_sqlite.sql:576-581), so this is size-on-disk and backup time, not query latency, until something un-indexed scans the table.
+- Actual: the DB file grows monotonically; only the partial indexes keep hot queries fast (schema_sqlite.sql:594-599), so this is size-on-disk and backup time, not query latency, until something un-indexed scans the table.
 - Impact: gradual disk growth and slower file operations; Low because the hot paths are partial-index-covered and single-user volumes are modest.
 - Recommended fix: a curator or daemon phase that deletes `status='done'` queue messages older than N days (and optionally processed signals past the lake's retention), plus an operator-invoked VACUUM command reusing `Database.vacuum()`.
 - Missing test: a retention test asserting done-message purge removes rows and keeps dispatch correct.
