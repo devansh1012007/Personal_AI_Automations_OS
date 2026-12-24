@@ -1341,19 +1341,18 @@ class TestTheRealPolicyGateVerdict:
         assert attestation[0].payload.get("reason") == "confidence 0.20 below AUTO floor 0.8"
         assert attestation[0].payload.get("risk_score") == 0.8
 
-    async def test_lockdown_gates_a_destructive_plan_it_previously_auto_approved(
+    async def test_lockdown_refuses_a_destructive_plan_it_previously_auto_approved(
         self, ledger: LedgerStore
     ) -> None:
-        """LOCKDOWN must gate ``rm -rf`` — the strictest mode must not be the
-        loosest.
+        """LOCKDOWN must not approve ``rm -rf``; the strictest mode is not the loosest.
 
-        ``_needs_gate`` had no LOCKDOWN branch: SAFE blocks the destructive
-        plan outright and ASK/AUTO gate it on the computed risk, but LOCKDOWN
-        fell through to ``return False, ""`` and the plan was approved with
-        no block and no human gate — switching from ASK to LOCKDOWN
-        *removed* the gate for destructive local work. The branch mirrors
-        AUTO's confidence floor, so the exact verdict below is the gate AUTO
-        would have produced for the same plan.
+        ``_needs_gate`` once had no LOCKDOWN branch, so a destructive plan was
+        approved with no block and no human gate. #103 derives ``FILE_DELETE``
+        from ``rm``, and LOCKDOWN does not grant it (the grant matrix gives it
+        only SANDBOX_RUN). The plan is therefore refused outright, naming the
+        permission, rather than parked for a human. That is stricter than the
+        confidence gate it used to get, and it matches what an explicitly
+        declared ``FILE_DELETE`` gets under the same mode.
         """
         orch = self._orchestrator_with_real_policy(
             ledger,
@@ -1365,14 +1364,11 @@ class TestTheRealPolicyGateVerdict:
         cid = await orch.submit(TaskRequest(goal="clean the scratch dir"))
         outcome = await orch.run(cid)
 
-        assert outcome.phase is TaskPhase.AWAITING_HUMAN
+        assert outcome.phase is TaskPhase.BLOCKED
         events = await ledger.read_correlation(cid)
-        attestation = [
-            e for e in events if e.event_type is EventType.AWAITING_HUMAN_ATTESTATION
-        ]
-        assert attestation, "the destructive plan must park for a human under LOCKDOWN"
-        assert attestation[0].payload.get("reason") == "confidence 0.20 below LOCKDOWN floor 0.8"
-        assert attestation[0].payload.get("risk_score") == 0.8
+        blocked = [e for e in events if e.event_type is EventType.POLICY_BLOCKED]
+        assert blocked, "the destructive plan must be refused under LOCKDOWN"
+        assert "FILE_DELETE" in str(blocked[0].payload.get("reason", "")), blocked[0].payload
 
 
 class TestProfileAdmission:
