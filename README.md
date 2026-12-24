@@ -304,7 +304,7 @@ This sequencing does **not** delete earlier ideas. It prevents a marketplace, al
 | Composition root + end-to-end integration | Tested | 24 |
 | Deterministic validation (AST, patch, workspace, tests) | Tested | 526 |
 | Model providers + escalation router + platform registry + usage surfacing | Tested (OpenAI/Groq/Gemini/etc. + localhost) | 394 |
-| Harness seams — ACP v1 + the thread control plane + the merge gate (`paa acp`, `paa thread`) | Tested | 311 (acp 105 + thread 206) |
+| Harness seams — ACP v1 + the thread control plane + the merge gate (`paa acp`, `paa thread`) | Tested | 323 (acp 117 + thread 206) |
 | Unified Skill Adapter (Claw Hub + Marketplace + MCP; the MCP client spawns through `SandboxSession`) | Tested | 229 |
 | Marketplace (signed packages, 5-gate installer, hub publish) | Tested | 156 |
 | Self-improvement + meta-learning (+ the `paa improve` door) | Tested | 134 (improvement 61 + improve 73) |
