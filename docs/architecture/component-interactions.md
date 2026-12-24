@@ -90,7 +90,7 @@ flowchart TD
 | `StrategicPlanner` (`agents/reasoning.py:62`) | Compiles a goal + context into ordered execution steps | `StrategicPlanner.handle()` (`reasoning.py:78`) | `ModelLike` (model adapter); `MODALITY_PROFILES` | Orchestrator (`_plan`) | Emits no events directly; returns plan dict |
 | `PolicyRiskAgent` (`agents/policy.py:141`) | Deterministic risk gate; no model consulted | `PolicyRiskAgent.handle()` (`policy.py:192`) | `Database` (policy rules), vector store + embedder (anti-goals), `PolicySettings` | Orchestrator (`_check_policy`) | Reads `hot_serving_policy_rules`; returns verdict dict |
 | `CriticReviewer` (`agents/reasoning.py:194`) | Reviews worker output; deterministic validation first, model second | `CriticReviewer.handle()` (`reasoning.py:229`) | `ModelLike`, `DeterministicValidationEngine` | Orchestrator (`_critique`) | Returns verdict (`PASS`/`FAIL_REJECT_RETRY`/`FAIL_ESCALATE`) |
-| `WorkerCell` (`agents/reasoning.py:413`) | Executes one plan step inside a sandbox | `WorkerCell.handle()` (`src/paa/agents/reasoning.py:449`) | `Sandbox` backend, `SandboxSpec` | Orchestrator (`_execute_steps`) | Runs sandboxed process; returns patch/stdout |
+| `WorkerCell` (`agents/reasoning.py:413`) | Executes one plan step inside a sandbox | `WorkerCell.handle()` (`src/paa/agents/reasoning.py:473`) | `Sandbox` backend, `SandboxSpec` | Orchestrator (`_execute_steps`) | Runs sandboxed process; returns patch/stdout |
 | `PlannerContextBuilder` / `WorkerContextBuilder` (`agents/context_agents.py:296`) | Build context packets (planner: all domains; worker: narrative blocked) | `.handle()` | `Database`, vector, graph, embedder, `BoundedContextGatherer` | Orchestrator (`_hydrate`) | Read-only fetches; no writes |
 | `BoundedContextGatherer` (`context/gatherer.py`) | Enforces hard token ceiling on context packet | `compile()` | `TokenBudget`, `CharEstimator` | Context builders | Pure computation; no persistence |
 | `EscalatingModelRouter` (`models/router.py:179`) | Local-first routing with explicit, logged escalation to frontier | `complete()` / `complete_structured()` | Local provider, optional frontier provider, `LedgerStore` | `RouterModelAdapter` (via agents) | Writes `MODEL_ESCALATED` ledger event before frontier call |
@@ -111,13 +111,13 @@ flowchart TD
 
 ```
 CLI `paa submit` (cli/main.py:137)
-  → Runtime.submit() (runtime.py:544)
+  → Runtime.submit() (runtime.py:568)
     → ChiefOrchestrator.submit() (src/paa/agents/orchestrator.py:429)
       → LedgerStore.append(TASK_REQUESTED) (ledger/store.py:145)
       → LedgerStore.append(TASK_QUEUED)
       → queue.enqueue(StreamName.ORCHESTRATOR_CORE) (src/paa/agents/orchestrator.py:384)
 CLI `paa run <id>` / daemon dispatch / API `?run=true`
-  → Runtime.run() (runtime.py:654)
+  → Runtime.run() (runtime.py:678)
     → ChiefOrchestrator.run() (src/paa/agents/orchestrator.py:582)
       → project(ledger, cid) (ledger/replay.py:596)
       → _hydrate → context builder (context_agents.py:443)
@@ -186,8 +186,8 @@ paa agent "prompt" (cli/coder.py:44)
         → ToolPermissionPolicy.evaluate() (permissions.py:220)
         → confirm callback on ASK (loop.py:231)
         → tool.run() → build_runtime_tools tool (runtime_tools.py)
-          → e.g. submit_task → Runtime.submit() (runtime.py:544)
-          → e.g. run_task → Runtime.run() (runtime.py:654)
+          → e.g. submit_task → Runtime.submit() (runtime.py:568)
+          → e.g. run_task → Runtime.run() (runtime.py:678)
         → HookRegistry.fire(POST_TOOL_USE)
 ```
 
@@ -217,10 +217,10 @@ paa agent "prompt" (cli/coder.py:44)
   (`policy.py:7`); routing/gating are pure Python.
 - **Orchestrator mediates all delegation:** Agents call `self.delegate()` which
   routes through `ChiefOrchestrator.mediate_delegation` (`agents/base.py:373`,
-  `src/paa/pipelines/builtin.py:862`); the `DelegationGraph` enforces depth/cycle/node
+  `src/paa/pipelines/builtin.py:932`); the `DelegationGraph` enforces depth/cycle/node
   bounds (`delegation.py:87`).
 - **Storage substrates degrade, never raise:** `_try_vector/_try_graph/_try_queue`
-  catch all exceptions and return `None` with a warning (`runtime.py:1289-1312`).
+  catch all exceptions and return `None` with a warning (`runtime.py:1313-1336`).
 - **Sandbox probe is bounded at 40s:** `_acquire_sandbox` uses
   `asyncio.wait_for(..., timeout=_SANDBOX_PROBE_BOUND_SECONDS)` then falls
   back to subprocess (`runtime.py:1557`).

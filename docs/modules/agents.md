@@ -50,7 +50,7 @@ model (`src/paa/agents/orchestrator.py:9`, `policy.py:7`).
   (`src/paa/pipelines/builtin.py:348`).
 - `_check_policy` (`src/paa/pipelines/builtin.py:371`) — policy agent; blocked → `POLICY_BLOCKED`/
   `SECURITY_VIOLATION`; human gate → `AWAITING_HUMAN_ATTESTATION`; else
-  `POLICY_CLEARED` (`src/paa/pipelines/builtin.py:483`).
+  `POLICY_CLEARED` (`src/paa/pipelines/builtin.py:693`).
 - `_execute_steps` (`src/paa/pipelines/builtin.py:806`) — per step: `EXECUTION_STARTED` → worker → critic
   → `EXECUTION_COMPLETED`/`VALIDATION_FAILED`; retry up to `max_step_retries`
   (default 2, `src/paa/agents/orchestrator.py:197`).
@@ -108,7 +108,7 @@ from DB (:243), anti-goals (cosine ≥0.82 or phrase match, `:270`). Risk score
 |---|---|---|---|
 | `ChiefOrchestrator` → all agents | calls `agent.run(message, ctx)` | Drive lifecycle phases | `src/paa/pipelines/builtin.py:793`, `:757`, `:444`, :884, `:849` |
 | `Agent` → `DelegationRegistry` | `delegate()` | Orchestrator owns delegation graph | `agents/base.py:373`, `src/paa/agents/orchestrator.py:577` |
-| `Reasoning agents` → `ModelLike` | `complete_structured()` | Model seam | `reasoning.py:101`, `:246`, `:353` |
+| `Reasoning agents` → `ModelLike` | `complete_structured()` | Model seam | `reasoning.py:101`, `:246`, `:313` |
 | `RouterModelAdapter` | wraps `EscalatingModelRouter` | Bridge `ModelLike` → router | `src/paa/runtime.py:148` |
 | `PolicyRiskAgent` → `Database` | `fetch_all(hot_serving_policy_rules)` | Operator rules | `policy.py:273` |
 | `Context builders` → `Database`/vector/graph | fetch facts/semantic/graph | Build context packet | `context_agents.py:144`, `:244`, `:341` |

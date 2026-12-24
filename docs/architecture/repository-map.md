@@ -118,7 +118,7 @@ responsibility and the files it contains. All paths are repository-relative.
 | `paa submit` | `cli/main.py:151` | `submit` |
 | `paa serve` | `cli/main.py:1039` | `serve` |
 | `paa doctor` | `cli/main.py:593` | `doctor` |
-| `paa recover` | `cli/main.py:575` | `recover` |
+| `paa recover` | `cli/main.py:684` | `recover` |
 | `paa ledger` | `cli/main.py:268` | `ledger` |
 | `paa gate` | `cli/main.py:548` | `gate` |
 | `paa agent` | `src/paa/cli/coder.py:107` | `register_agent` → `agent` |
@@ -127,7 +127,7 @@ responsibility and the files it contains. All paths are repository-relative.
 | `paa observe` | `src/paa/cli/observe.py:136` | `observe`: run a CLI under observation, leave a T1 bundle (SPEC 2 W7) |
 | `paa chat` | `src/paa/cli/chat.py:313` | the chat surface — TUI, or `--plain` (SPEC 2 W4) |
 | `paa mcp serve` | `src/paa/cli/mcp.py:139` | stdio MCP server (SPEC 2 W4) |
-| Programmatic runtime | `src/paa/runtime.py:1014` | `Runtime.build()` |
+| Programmatic runtime | `src/paa/runtime.py:1038` | `Runtime.build()` |
 | API factory | `src/paa/api/app.py:54` | `create_app(runtime)` |
 | Daemon | `src/paa/daemon.py:67` | `Daemon(runtime)` |
 

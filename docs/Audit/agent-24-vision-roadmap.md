@@ -105,8 +105,8 @@ beyond existence.
    table). Deepest traces: H1.2 (coder→ledger: `coder/journal.py` PROPOSED→execute→
    COMPLETED ordering, discriminator `session:call_id:kind`, chaos suite, 20/20
    drill evidence at `s1-report.md:119-138`); H1.4 (mandate: `ledger/mandate.py`
-   v1 payload + `runtime.py:312-346` submit-time stale-policy/strict-mode refusals +
-   `cli/main.py:607-623` doctor basis counts); H3.1 (attest: `attest/bundle.py`
+   v1 payload + `runtime.py:336-370` submit-time stale-policy/strict-mode refusals +
+   `cli/main.py:716-732` doctor basis counts); H3.1 (attest: `attest/bundle.py`
    format, `tests/attest/test_verify.py:171-245` one-byte-flip matrix);
    H3.6 (evals: `evals/runner.py` run_pair/run_matrix → `scoring.py` four checks →
    `tests/evals/test_matrix.py` 2×5 acceptance).
@@ -355,7 +355,7 @@ beyond existence.
 - Category: roadmap
 - Component: VISION validation & kill criteria ↔ measurement surface
 - Location: Belief table `docs/VISION.md:119-127`; validation test `docs/VISION.md:317-337`; decision gates `docs/ROADMAP.md:214-218`; metric list `docs/ROADMAP.md:220-231` (mandate coverage / recovery success / boundary coverage / attention per change / verification time)
-- Root cause: Sequencing is defensible (validation is Horizon 3's exit), but of the five metrics the roadmap says to track "from Horizon 1 onward", only mandate basis counts are implemented (`src/paa/cli/main.py:607-623`) and recovery success has a chaos suite; boundary coverage, attention per change, and verification time have no producer at all (see F-24-07/F-24-10/F-24-11).
+- Root cause: Sequencing is defensible (validation is Horizon 3's exit), but of the five metrics the roadmap says to track "from Horizon 1 onward", only mandate basis counts are implemented (`src/paa/cli/main.py:716-732`) and recovery success has a chaos suite; boundary coverage, attention per change, and verification time have no producer at all (see F-24-07/F-24-10/F-24-11).
 - Trigger: Asking what would falsify B2/B6 or trigger a kill decision.
 - Expected: Measurable instruments behind each falsifiable belief.
 - Actual: Nothing measures B1 (multi-agent neutrality), B3 (boundary coverage), B6 (attention), or B7 (staged autonomy); B2's closest instrument (the eval harness scoring "tests, not self-report") exists but has only ever scored scripted fakes (F-24-05). The validation trial (H3.9) has no start condition and its prerequisite gates G1/G2 are pending (F-24-06, F-24-10).
@@ -418,7 +418,7 @@ beyond existence.
 | H1.1 work tools | implemented+insufficiently verified | `src/paa/coder/fs_*/shell/git tools`; 188+ tests; ADR-0045 | Backend matrix (WSL2/Docker) evidence; sandbox wording fix (F-24-15) | Low |
 | H1.2 coder→ledger + kill-resume | implemented+verified | `coder/journal.py:1-33`; chaos 32 tests; drill 20/20 (`s1-report.md:119-138`) | — | — |
 | H1.3 real-model end to end | partial | Live free-model run to green tests (`s1-report.md:140-179`) | MUTATION_COMMITTED rung; cost capture; G1 decision (F-24-06) | High |
-| H1.4 mandates | implemented+insufficiently verified | `ledger/mandate.py`; `runtime.py:312-346`; doctor counts `cli/main.py:607-623` | Mid-run policy-change delivery (only submit-time refusal exists); TRIGGER/ELIGIBILITY deliberately deferred (D-1) | Low |
+| H1.4 mandates | implemented+insufficiently verified | `ledger/mandate.py`; `runtime.py:336-370`; doctor counts `cli/main.py:716-732` | Mid-run policy-change delivery (only submit-time refusal exists); TRIGGER/ELIGIBILITY deliberately deferred (D-1) | Low |
 | H1.5 async tool calls + cancellation | partial | Cancel done (`tests/coder/test_cancellation.py`; `coder/loop.py:266-308`); async delivery re-filed (SPEC 2 W5 close) | Async delivery as events; mid-run new input | Medium |
 | H1.6 lifecycle fault tests | implemented+verified | `tests/coder/test_recovery_chaos.py`; SPEC 2 W5 close disposition | — | — |
 | H1.7 doc truth | partial | `scripts/status.py` + generated block `README.md:320-323`; conventions 37 tests | ROADMAP/VISION/README status sections still stale (F-24-01/02/03); CI-gate unverified | Medium |

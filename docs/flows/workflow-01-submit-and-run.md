@@ -83,7 +83,7 @@ is durable before any work (`orchestrator.py` docstring).
 3. Blocked → `POLICY_BLOCKED` (or `SECURITY_VIOLATION` on anti-goal) → phase
    `BLOCKED` (terminal) (`src/paa/pipelines/builtin.py:418`).
 4. Human gate required → `AWAITING_HUMAN_ATTESTATION` → phase parks (`src/paa/pipelines/builtin.py:479`).
-5. Cleared → `POLICY_CLEARED` + `risk_score` → phase `EXECUTING` (`src/paa/pipelines/builtin.py:483`).
+5. Cleared → `POLICY_CLEARED` + `risk_score` → phase `EXECUTING` (`src/paa/pipelines/builtin.py:693`).
 
 ### 6. Execute steps — per step in sandbox
 

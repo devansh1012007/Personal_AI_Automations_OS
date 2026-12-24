@@ -121,7 +121,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-15-08 | Medium | correctness / resource-limits | pipelines.base / builtin / compose | src/paa/pipelines/base.py:328-343 (`RunLimits` docstring claims "the facade's bu | confirmed | not individually verified | OPEN |
 | F-16-03 | Medium | correctness / reliability | coder/session.py | src/paa/coder/session.py:215-221 (`Session.resume` → `Turn.from_json`), :54–81 ( | confirmed | CONFIRMED (agent-27) | OPEN |
 | F-16-04 | Medium | correctness / honesty (verification evid | coder/loop.py, coder/pipeline.py, coder/ | src/paa/coder/loop.py:184-198 (`is_final` ⇒ `model_finished`); src/paa/coder/pip | confirmed | CONFIRMED (agent-27) | OPEN |
-| F-17-03 | Medium | ux / consistency | cli/main.py (doctor et al.) vs serve/ini | src/paa/cli/main.py:575-576 (`doctor` calls `get_settings()` unguarded), main.py | confirmed | not individually verified | OPEN |
+| F-17-03 | Medium | ux / consistency | cli/main.py (doctor et al.) vs serve/ini | src/paa/cli/main.py:684-685 (`doctor` calls `get_settings()` unguarded), main.py | confirmed | not individually verified | OPEN |
 | F-17-04 | Medium | consistency / correctness | cli/main.py, cli/pipeline.py | src/paa/cli/main.py:172-179 (submit prints yellow `phase:` + error, raises nothi | confirmed | not individually verified | OPEN |
 | F-17-05 | Medium | correctness / operations | cli/main.py serve + daemon.py | src/paa/cli/main.py:777-821 (serve: settings → bind → build → `daemon.start()` → | confirmed | not individually verified | OPEN |
 | F-18-03 | Medium | security / ux | paa.tui.chat.screens / paa.tui.chat.cons | src/paa/tui/chat/screens.py:1044 (`await self.service.install(skill, allow_unver | confirmed | not individually verified | OPEN |
@@ -290,7 +290,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-18-21 | Low | consistency | paa.tui.runner | src/paa/tui/runner.py:872-872 (`rt = await Runtime.build(run_recovery=False)`) | confirmed | not individually verified | OPEN |
 | F-19-09 | Low | operations / log growth | src/paa/observability/runs.py; src/paa/c | src/paa/observability/runs.py:506-518 (`purge_older_than` — zero callers in src, | confirmed | not individually verified | OPEN |
 | F-19-10 | Low | performance / robustness | src/paa/observe/bundle.py; src/paa/obser | src/paa/observe/bundle.py:182-190 (`ManifestDiff.to_json` — one full `FileFacts` | confirmed | not individually verified | OPEN |
-| F-19-11 | Low | consistency | src/paa/observability/logging.py; src/pa | src/paa/runtime.py:414 (the sole `bind_correlation` call site in src); src/paa/c | confirmed | not individually verified | OPEN |
+| F-19-11 | Low | consistency | src/paa/observability/logging.py; src/pa | src/paa/runtime.py:438 (the sole `bind_correlation` call site in src); src/paa/c | confirmed | not individually verified | OPEN |
 | F-20-08 | Low | performance / ux | tui.chat.wiring / memory.facts | `src/paa/tui/chat/wiring.py:250` (`facts = await repo.query_facts(limit=200)` —  | confirmed | not individually verified | OPEN |
 | F-20-09 | Low | performance / storage growth | storage.relational.database / storage.qu | `src/paa/storage/relational/database.py:547-555` (`Database.vacuum()` exists; gr | confirmed | not individually verified | OPEN |
 | F-20-10 | Low | performance | daemon / storage.queue / storage.relatio | `src/paa/daemon.py:164-168` (`_dispatch_loop` → `_claim_and_run` every 0.5 s; `c | confirmed | not individually verified | OPEN |
@@ -335,7 +335,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-05-14 | Nit | consistency | coder/permissions.py | src/paa/coder/permissions.py:140 (`fnmatch.fnmatch(tool_name, self.tool)` — case | confirmed | not individually verified | OPEN |
 | F-06-13 | Nit | correctness | paa.sandbox.docker_backend | src/paa/sandbox/docker_backend.py:1134-1136 (`stem = f"paa-{spec.parent_task_id  | confirmed | not individually verified | OPEN |
 | F-06-14 | Nit | robustness | paa.sandbox.docker_backend | src/paa/sandbox/docker_backend.py:245-247, 570–573 (`_healthy` cached forever),  | confirmed | not individually verified | OPEN |
-| F-07-15 | Nit | ux | cli/main.py | src/paa/cli/main.py:1415-1428 (`resolve_entity(entity)` defaults `fuzzy=True`; `En | confirmed | not individually verified | OPEN |
+| F-07-15 | Nit | ux | cli/main.py | src/paa/cli/main.py:1524-1537 (`resolve_entity(entity)` defaults `fuzzy=True`; `En | confirmed | not individually verified | OPEN |
 | F-07-16 | Nit | docs | memory/creator.py | src/paa/memory/creator.py:2029 (signature) — the parameter no longer exists in src/ (removed by 4fae5947); the 1842/1712 anchors were arithmetic drift | confirmed | not individually verified | OPEN |
 | F-08-13 | Nit | docs / consistency | src/paa/context/allocator.py, src/paa/st | src/paa/context/allocator.py:53-55 ("``priority`` (task-request priority -> K, d | confirmed | not individually verified | OPEN |
 | F-08-14 | Nit | correctness / honesty | src/paa/improve/pipeline.py | src/paa/improve/pipeline.py:860-866 (`_dt_or` falls back to `datetime.now(UTC)`  | confirmed | not individually verified | OPEN |

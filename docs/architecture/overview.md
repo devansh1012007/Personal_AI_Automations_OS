@@ -93,7 +93,7 @@ Each is attempted inside `_try_vector` / `_try_graph` / `_try_queue` /
 in-process fallback with a logged warning. The runtime must boot on a laptop
 with only core dependencies installed.
 
-`src/paa/runtime.py:1289`, `:1302`, `:1312`, `:1557`.
+`src/paa/runtime.py:1313`, `:1326`, `:1336`, `:1581`.
 
 ### 3. No generative reasoning in the control path
 

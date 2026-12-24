@@ -63,7 +63,7 @@ sides of every execution. `PipelineStatus` (`:284`) is the closed terminal
 vocabulary (`completed`/`failed`/`needs_human`).
 
 ### `pipelines/builtin.py` — the in-process host
-`BuiltinPipelineFacade` (`pipelines/builtin.py:237`) grants, journals and
+`BuiltinPipelineFacade` (`pipelines/builtin.py:307`) grants, journals and
 gates for the in-process builtins; `BuiltinPlanExecuteCritique` (`:570`) is
 the reference pipeline the RFC's core loop runs.
 

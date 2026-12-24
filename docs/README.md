@@ -46,7 +46,7 @@ Primary entry points:
 * `paa submit "goal"` — submit and run one task to completion (`cli/main.py:144`)
 * `paa serve` — FastAPI API + background daemon (`cli/main.py:1039`)
 * `paa doctor` — report live backends/sandbox plus the chat model, MCP token env and TUI extra (`cli/main.py:593`)
-* `paa recover` — post-crash boot sweep (`cli/main.py:575`)
+* `paa recover` — post-crash boot sweep (`cli/main.py:684`)
 * `paa ledger <id>` — walk a task's event chain (`cli/main.py:268`)
 * `paa memory <subcommand>` — facts/search/signals/drain/world-model (`cli/main.py:1186`)
 * `paa observe -- <cmd>` — run any CLI under observation, leave the T1 evidence bundle (`src/paa/cli/observe.py:136`)

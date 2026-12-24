@@ -200,7 +200,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed
 - Category: ux / correctness
 - Component: api/app.py
-- Location: src/paa/api/app.py:234-252 (`query_facts(entity_id=entity)`, no resolution); contrast cli/main.py:1415-1428 (resolve then query); Plan1.md's success criterion "GET /memory/facts?entity=..." implies a name
+- Location: src/paa/api/app.py:234-252 (`query_facts(entity_id=entity)`, no resolution); contrast cli/main.py:1524-1537 (resolve then query); Plan1.md's success criterion "GET /memory/facts?entity=..." implies a name
 - Root cause: the query parameter is bound straight into `f.entity_id = ?`. Entity ids are UUIDs; an entity *name* matches nothing, and the route returns `[]` rather than an error.
 - Trigger: any API caller passing a name (the natural reading, and what the CLI teaches).
 - Expected: name accepted (or a 404/400 naming the mismatch).
@@ -264,7 +264,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed
 - Category: ux
 - Component: cli/main.py
-- Location: src/paa/cli/main.py:1415-1428 (`resolve_entity(entity)` defaults `fuzzy=True`; `Entity.match`/`score` are discarded; the table title echoes the user's spelling)
+- Location: src/paa/cli/main.py:1524-1537 (`resolve_entity(entity)` defaults `fuzzy=True`; `Entity.match`/`score` are discarded; the table title echoes the user's spelling)
 - Trigger: a typo'd entity name clearing the 0.34 floor.
 - Expected: the operator can tell an exact hit from a fuzzy guess (`Entity.match` exists precisely so a fuzzy resolution "does not silently look identical to an exact one", src/paa/memory/facts.py:296-301).
 - Actual: no indication; rows may belong to another entity.
