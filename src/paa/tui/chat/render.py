@@ -5,6 +5,12 @@ The TUI widgets (:mod:`paa.tui.chat.widgets`) and the plain loop
 This module is deliberately free of any Textual import so `paa chat --plain`
 works with the `[tui]` extra not installed.
 
+Display-cell truncation (issue #122) lives here for the same reason: it is
+the one measurement both surfaces truncate statements through, so the
+bound and the helper cannot drift between them the way the codepoint slice
+on the plain side did. Rich is a core dependency, so ``rich.cells`` imports
+fine on every install shape.
+
 Streaming sanitization is stateful: arbitrary provider chunk boundaries must
 not split an escape sequence into printable fragments.
 """
@@ -13,9 +19,28 @@ from __future__ import annotations
 
 from typing import Final
 
-__all__ = ["MAX_TEXT_CHARS", "AnsiSanitizer", "TerminalSanitizer", "fmt_tokens", "sanitize"]
+from rich.cells import cell_len, set_cell_size
+
+__all__ = [
+    "MAX_TEXT_CHARS",
+    "RAIL_STATEMENT_WIDTH",
+    "AnsiSanitizer",
+    "TerminalSanitizer",
+    "fmt_tokens",
+    "sanitize",
+    "truncate_cells",
+]
 
 MAX_TEXT_CHARS: Final = 100_000
+
+#: The memory rail's statement bound, in display cells. Both surfaces
+#: truncate rail statements at this number through :func:`truncate_cells` —
+#: the TUI's ``MemoryRail`` and the plain loop's rail — so a wide-glyph
+#: statement abbreviates identically on both (issue #122: the plain side
+#: used to slice by codepoints and render CJK statements at twice this
+#: bound, which is what "both surfaces abbreviate the same fact the same
+#: way" had silently stopped meaning).
+RAIL_STATEMENT_WIDTH: Final = 34
 
 
 class TerminalSanitizer:
@@ -137,3 +162,30 @@ def fmt_tokens(value: int) -> str:
     if value >= 1000:
         return f"{value / 1000:.1f}k"
     return str(value)
+
+
+def truncate_cells(value: str, width: int) -> str:
+    """Truncate at terminal-cell boundaries, reserving one cell for an ellipsis.
+
+    This is the one display-cell measurement both chat surfaces truncate
+    statements through (the rail bound :data:`RAIL_STATEMENT_WIDTH`, the
+    /memory and modal previews' 60). Rich's wcwidth-derived tables are the
+    oracle the rest of the surfaces already measure with — the TUI's row
+    bound and Rich's own wrapping — so a CJK or emoji statement (one
+    codepoint, two cells) is cut by the width it *renders at*, not the
+    characters it counts. One measurement function everywhere is the
+    single-oracle rule; two copies is how the plain side drifted.
+
+    ``width <= 0`` collapses to the empty string; a value already within
+    the bound is returned unchanged; otherwise the cut lands on a cell
+    boundary at ``width - 1`` cells and the ellipsis takes the last cell,
+    so the result never exceeds ``width`` cells. Newlines are the callers'
+    business — both rail surfaces flatten them first (:meth:`PlainChat
+    ._print_rail`, ``MemoryRail.set_consulted``) — this helper only
+    measures and cuts.
+    """
+    if width <= 0:
+        return ""
+    if cell_len(value) <= width:
+        return value
+    return set_cell_size(value, width - 1).rstrip() + "…"

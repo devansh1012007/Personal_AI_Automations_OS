@@ -6,11 +6,26 @@ displayed. Newlines and tabs are the documented passthrough set; every
 other C0 control — carriage return included — must be dropped, because a
 CR rewrites the current line and hostile text could forge a prompt or a
 system note over the streamed reply.
+
+The truncate_cells half of the module is the one display-cell truncation
+oracle both chat surfaces share (issue #122): the plain rail used to slice
+by codepoints while the TUI rail measured display cells, so the same
+CJK statement rendered at twice the bound on the plain side. The helper's
+contract is pinned here, at the shared home, so the surfaces cannot drift
+apart again — the failure mode the issue reports is exactly "two copies,
+one fixed, one not".
 """
 
 from __future__ import annotations
 
-from paa.tui.chat.render import AnsiSanitizer, sanitize
+from rich.cells import cell_len
+
+from paa.tui.chat.render import (
+    RAIL_STATEMENT_WIDTH,
+    AnsiSanitizer,
+    sanitize,
+    truncate_cells,
+)
 
 
 def test_carriage_return_is_stripped() -> None:
@@ -52,3 +67,43 @@ def test_incremental_sanitizer_discards_incomplete_escape_at_end() -> None:
     assert sanitizer.feed("safe\x1b[") == "safe"
     sanitizer.finish()
     assert sanitizer.feed("next") == "next"
+
+
+# ---------------------------------------------------------------------------
+# truncate_cells — the shared display-cell truncation (issue #122)
+# ---------------------------------------------------------------------------
+
+
+def test_truncate_cells_bounds_wide_glyphs_to_the_width_in_cells() -> None:
+    """CJK and emoji are one codepoint but two cells; the bound is cells."""
+    for source in ("界" * 30, "🙂" * 30, "a界b" * 20):
+        truncated = truncate_cells(source, 34)
+        assert cell_len(truncated) <= 34
+        assert truncated.endswith("…")
+
+
+def test_truncate_cells_preserves_text_within_the_bound() -> None:
+    """Short text is returned unchanged — no ellipsis, no padding."""
+    assert truncate_cells("short fact", 34) == "short fact"
+    assert truncate_cells("界" * 17, 34) == "界" * 17  # exactly 34 cells
+    assert truncate_cells("", 34) == ""
+
+
+def test_truncate_cells_collapses_non_positive_widths() -> None:
+    assert truncate_cells("anything", 0) == ""
+    assert truncate_cells("anything", -3) == ""
+
+
+def test_truncate_cells_bounds_the_memory_statement_preview() -> None:
+    """The /memory and modal previews are 60 cells, not 60 codepoints."""
+    assert cell_len(truncate_cells("界" * 40, 60)) <= 60
+
+
+def test_truncate_cells_leaves_newlines_to_the_callers() -> None:
+    """Both rail surfaces flatten newlines themselves; the helper only measures."""
+    assert truncate_cells("a\nb", 10) == "a\nb"
+
+
+def test_rail_statement_width_is_the_bound_both_surfaces_share() -> None:
+    """The rail's bound lives in render once — 34 cells, the TUI rail's own."""
+    assert RAIL_STATEMENT_WIDTH == 34

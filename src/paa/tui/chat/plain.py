@@ -51,7 +51,13 @@ from paa.models.registry import UnknownProviderError
 from paa.pipelines.base import PipelineStatus
 from paa.tui.chat.errors import ECHO_NOTICE, NO_SESSION_NOTE, ErrorKind, classify, microcopy
 from paa.tui.chat.journal import Journal, journal_for_home
-from paa.tui.chat.render import TerminalSanitizer, fmt_tokens, sanitize
+from paa.tui.chat.render import (
+    RAIL_STATEMENT_WIDTH,
+    TerminalSanitizer,
+    fmt_tokens,
+    sanitize,
+    truncate_cells,
+)
 from paa.tui.chat.wiring import ChatWiring
 
 if TYPE_CHECKING:
@@ -85,9 +91,12 @@ PLAIN_SLASH_COMMANDS: Final[dict[str, str]] = {
 #: Facts shown in the plain memory rail per turn (the TUI rail's own bound).
 _RAIL_FACT_LIMIT: Final[int] = 12
 
-#: Statement width the rail truncates at — the TUI rail's own bound, so both
-#: surfaces abbreviate the same fact the same way.
-_RAIL_STATEMENT_WIDTH: Final[int] = 34
+#: The rail's statement bound (display cells) is shared with the TUI rail:
+#: :data:`paa.tui.chat.render.RAIL_STATEMENT_WIDTH`, truncated through the
+#: same :func:`paa.tui.chat.render.truncate_cells` — one bound, one helper,
+#: both surfaces. It used to live here as a codepoint bound next to a
+#: parity comment the codepoint measurement had silently made false
+#: (issue #122); the shared home is what keeps the claim true.
 
 #: readline history bound, when the platform provides readline.
 _HISTORY_LINES: Final[int] = 500
@@ -461,6 +470,12 @@ class PlainChat:
         The same content the TUI's :class:`~paa.tui.chat.widgets.MemoryRail`
         renders — consulted facts with confidence and times cited, captured
         signals, the budget line — computed from the same substrate reads.
+        Statements truncate by display cells through the shared
+        :func:`paa.tui.chat.render.truncate_cells` at the shared
+        :data:`RAIL_STATEMENT_WIDTH`, so a wide-glyph statement occupies at
+        most the bound on this surface exactly as it does on the TUI's rail
+        (issue #122: the old codepoint slice let a CJK statement render at
+        twice the bound here).
         """
         facts: list[Fact] = []
         repo = FactRepository(self._wiring.db)
@@ -474,8 +489,7 @@ class PlainChat:
         lines = ["consulted  —  none served"] if not facts else ["consulted"]
         for fact in facts:
             statement = fact.statement.replace("\n", " ")
-            if len(statement) > _RAIL_STATEMENT_WIDTH:
-                statement = statement[: _RAIL_STATEMENT_WIDTH - 1] + "…"
+            statement = truncate_cells(statement, RAIL_STATEMENT_WIDTH)
             line = f"▸ {statement}  {fact.confidence:.2f}"
             if fact.use_count:
                 line += f" · cited {fact.use_count}\u00d7"
@@ -562,7 +576,7 @@ class PlainChat:
         for fact in facts[:_RAIL_FACT_LIMIT]:
             self._print_dim(
                 f"  ▸ {fact.id[:12]}  conf {fact.confidence:.2f} · "
-                f"cited {fact.use_count}\u00d7  {fact.statement[:60]}"
+                f"cited {fact.use_count}\u00d7  {truncate_cells(fact.statement, 60)}"
             )
         if len(facts) > _RAIL_FACT_LIMIT:
             self._print_dim(f"  … and {len(facts) - _RAIL_FACT_LIMIT} more (hot tables)")
