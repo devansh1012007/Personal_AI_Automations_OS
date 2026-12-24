@@ -50,7 +50,7 @@ Import-graph tooling: AST parse of all 255 files under `src/` (module-level + pa
 4. **Optional-backend degrade paths.** runtime.build -> `_try_vector/_try_graph/_try_queue` (runtime.py:1020-1052, `except Exception` degrade-never-raise) -> `get_graph_store` auto->kuzu_available()->sqlite fallback (`storage/graph/__init__.py:49-105`). Minimal-install import failures are exactly the 5 modules in the lock's tolerance table, and each entry is *verified* by a blocked-import probe (test_import_conventions.py:393-399, :1217–1236).
 5. **Foundation->memory vocabulary path.** config.py's `MemorySettings` validator -> function-local `from paa.memory.domains import MemoryDomain` (config.py:367-372, comment names the package-`__init__` cycle) vs ledger/replay.py's module-scope `from paa.memory.domains import TierPolicy` (src/paa/ledger/replay.py:28) — the latter drags the whole `paa.memory` package (creator -> agents.reasoning + storage.vector; curator -> config + ledger.store) into every replay import (F-01-02).
 6. **api/TUI shared-builder path.** `/health` handler -> function-local `from paa.tui.runner import build_panel_fields` (api/app.py:74-81); tui/runner.py imports no textual, so the edge is safe on a core install (documented trade-off inline).
-7. **Third-party dependency audit.** All 24 third-party roots imported under `src/` cross-checked against pyproject: every declared dep is used; `tiktoken` (context/budget.py:104-126) and `psutil` (sandbox/watchdog.py:105-124) are undeclared *with documented fallbacks* (trade-offs); `markdown_it` is undeclared and undocumented (F-01-03); `uvicorn` is lazily imported in the `serve` command body (cli/main.py:881).
+7. **Third-party dependency audit.** All 24 third-party roots imported under `src/` cross-checked against pyproject: every declared dep is used; `tiktoken` (context/budget.py:104-126) and `psutil` (sandbox/watchdog.py:105-124) are undeclared *with documented fallbacks* (trade-offs); `markdown_it` is undeclared and undocumented (F-01-03); `uvicorn` is lazily imported in the `serve` command body (cli/main.py:874).
 8. **Import-time side effects.** No module-level executable side effects found besides the documented `get_settings()` `lru_cache` singleton (AGENTS.md:164-165, reset discipline in tests/conftest.py) and CLI registration calls. `LedgerEvent` is a frozen pydantic model with enum-typed `event_type` (ledger/events.py:132-163) — the core vocabulary is not stringly mutated elsewhere.
 
 ## Findings
@@ -172,7 +172,7 @@ Import-graph tooling: AST parse of all 255 files under `src/` (module-level + pa
 - Confidence: confirmed
 - Category: ux
 - Component: src/paa/cli
-- Location: src/paa/cli/main.py:881 (`import uvicorn` inside `_do()`, unguarded)
+- Location: src/paa/cli/main.py:874 (`import uvicorn` inside `_do()`, unguarded)
 - Root cause: The lazy import keeps `paa --help` light (the pattern the TYPE_CHECKING_NOTES table records for other CLI commands), but the failure mode for a missing extra is an interpreter traceback instead of the repo's usual named refusal.
 - Trigger: `pip install -e .` (no extras) then `paa serve`.
 - Expected: A message naming the missing extra (the convention pyproject.toml:70-97 applies to the test side: "needs the api extra").

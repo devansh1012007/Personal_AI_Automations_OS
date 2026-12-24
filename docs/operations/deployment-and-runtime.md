@@ -44,7 +44,7 @@ Programmatic: `Runtime.build()` (`src/paa/runtime.py:1043`):
 
 CLI one-shot commands build a `Runtime`, do one thing, print, and close
 (`cli/main.py:118`). `paa serve` builds one `Runtime`, starts the `Daemon` and
-FastAPI app over it (`cli/main.py:808`).
+FastAPI app over it (`cli/main.py:801`).
 
 ## Daemon loops
 
@@ -101,7 +101,7 @@ deleted fact, re-run the creator over its persisted signal: facts carry
 and `MemoryCreator.run_batch` claims `unprocessed` signals
 (`src/paa/memory/creator.py:1442`). The operator steps are: set the affected
 signal(s) back to `unprocessed`, then `paa memory drain` (or
-`POST /memory/drain`, `src/paa/api/app.py:280`). The creator is
+`POST /memory/drain`, `src/paa/api/app.py:277`). The creator is
 deterministic and replay-stable (`src/paa/memory/creator.py:196`), so the
 fact is recreated from the same payload; contradiction and quarantine rules
 still apply on replay. Code revert restores neither the facts nor the
