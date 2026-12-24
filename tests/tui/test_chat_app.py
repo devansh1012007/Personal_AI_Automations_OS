@@ -1325,6 +1325,18 @@ async def test_utility_screen_refresh_failure_is_reported_without_killing_the_tu
         )
 
 
+def _draft_path(home: Path) -> Path:
+    return home / "ui" / "chat-draft.json"
+
+
+def _seed_draft(home: Path, payload: dict[str, Any]) -> Path:
+    """Write a draft file exactly as a previous run would have left it."""
+    path = _draft_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
 async def test_a_corrupt_draft_is_dropped_and_the_drop_is_journaled(
     paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
 ) -> None:
@@ -1348,29 +1360,6 @@ async def test_a_corrupt_draft_is_dropped_and_the_drop_is_journaled(
             event.get("event") == "ui.draft_restore_failed"
             for event in app.journal.ring
         )
-
-
-async def test_a_draft_with_foreign_field_types_is_refused(
-    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
-) -> None:
-    """A hand-edited payload with non-string fields restores nothing.
-
-    Pins the shape guards: session_id must be a string (or null), the
-    draft itself a string — an int/dict value never round-trips a UUID.
-    """
-    _seed_draft(paa_home, {"session_id": 12345, "draft": ["not", "text"]})
-    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
-    async with app.run_test():
-        await _wait_for_setup(app)
-        chat = app.chat_screen
-        assert chat is not None
-        assert chat.prompt.value == ""
-# Issue #124: the palette and the slash set are one command table. The
-# palette's slash surface must equal SLASH_COMMANDS (so Ctrl+P can discover
-# /model — the recovery move when the breaker is open), and /quit must honor
-# the same action_quit contract from both surfaces: the turn is drained by
-# the dispatch itself, not only by on_unmount teardown.
-# ---------------------------------------------------------------------------
 
 
 async def test_a_failed_save_leaves_the_previous_draft_intact(
@@ -1406,6 +1395,26 @@ async def test_a_failed_save_leaves_the_previous_draft_intact(
             event.get("event") == "ui.draft_save_failed"
             for event in app.journal.ring
         )
+
+
+async def test_a_successful_save_is_whole_parses_and_is_owner_only(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """After a save: the file parses, carries the draft and session id,
+    leaves no temp residue, and is owner-only (prompt text may carry
+    secrets — the .env rule)."""
+    path = _draft_path(paa_home)
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test():
+        await _wait_for_setup(app)
+        app._pending_draft = "unsent words"
+        app._save_draft_now()
+
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        assert payload["draft"] == "unsent words"
+        assert payload["session_id"] == str(app.session_id)
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert not list((paa_home / "ui").glob("*.tmp"))
 
 
 async def test_a_null_session_draft_does_not_restore_into_a_resumed_session(
@@ -1489,21 +1498,24 @@ async def test_a_session_draft_restores_only_into_its_own_session(
         assert chat.prompt.value == ""
 
 
-async def test_a_successful_save_is_whole_parses_and_is_owner_only(
+async def test_a_draft_with_foreign_field_types_is_refused(
     paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
 ) -> None:
-    """After a save: the file parses, carries the draft and session id,
-    leaves no temp residue, and is owner-only (prompt text may carry
-    secrets — the .env rule)."""
-    path = _draft_path(paa_home)
+    """A hand-edited payload with non-string fields restores nothing.
+
+    Pins the shape guards: session_id must be a string (or null), the
+    draft itself a string — an int/dict value never round-trips a UUID.
+    """
+    _seed_draft(paa_home, {"session_id": 12345, "draft": ["not", "text"]})
     app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
     async with app.run_test():
         await _wait_for_setup(app)
-        app._pending_draft = "unsent words"
-        app._save_draft_now()
-
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        assert payload["draft"] == "unsent words"
-        assert payload["session_id"] == str(app.session_id)
-        assert path.stat().st_mode & 0o777 == 0o600
-        assert not list((paa_home / "ui").glob("*.tmp"))
+        chat = app.chat_screen
+        assert chat is not None
+        assert chat.prompt.value == ""
+# Issue #124: the palette and the slash set are one command table. The
+# palette's slash surface must equal SLASH_COMMANDS (so Ctrl+P can discover
+# /model — the recovery move when the breaker is open), and /quit must honor
+# the same action_quit contract from both surfaces: the turn is drained by
+# the dispatch itself, not only by on_unmount teardown.
+# ---------------------------------------------------------------------------
