@@ -499,16 +499,24 @@ def _reverse_shape_after(path: Path, *, drop_arrival: bool) -> None:
         conn.close()
 
 
-def _downgrade_to_v8(path: Path) -> None:
-    """Turn a current database back into the version-8 state.
+def _downgrade_to_v9(path: Path) -> None:
+    """Turn a current database back into the version-9 state.
 
-    Every shape the versions above 8 add is reversed — version 10's session
-    column and its window index among them — and the log rewound to 8, so a
-    test can carry a database that has chat rows but no session attribution
-    from v9 to v10 and watch the backfill fill it.
+    The inverse of version 10 alone — the session column and its window
+    index dropped, the log rewound to 9 — so a test can carry a database
+    that has chat rows but no session attribution from v9 to v10 and watch
+    the backfill fill it. Everything v9 and below (the entity rowid pin,
+    the stored normalisations, the tier columns) stays: a real v9 database
+    has all of it, and rewriting the migration above v10 would blur what
+    v10 alone is responsible for.
     """
-    _reverse_shape_after(path, drop_arrival=False)
-    _rewind_versions(path, 8)
+    conn = _raw(path)
+    try:
+        conn.execute(f"DROP INDEX IF EXISTS {SESSION_WINDOW_INDEX}")
+        conn.execute("ALTER TABLE cold_lake_signals DROP COLUMN session_id")
+    finally:
+        conn.close()
+    _rewind_versions(path, 9)
 
 
 def _downgrade_to_v1(path: Path) -> None:
@@ -1346,7 +1354,7 @@ async def test_the_v10_reversal_really_removed_the_session_shape(
     db = Database(path)
     await db.connect()
     await db.close()
-    _downgrade_to_v8(path)
+    _downgrade_to_v9(path)
 
     conn = _raw(path)
     try:
@@ -1383,7 +1391,7 @@ async def test_v10_backfills_the_session_from_the_payload_and_the_external_id(
     db = Database(path)
     await db.connect()
     await db.close()
-    _downgrade_to_v8(path)
+    _downgrade_to_v9(path)
 
     session = "00000000-0000-0000-0000-0000000000aa"
     other = "00000000-0000-0000-0000-0000000000bb"

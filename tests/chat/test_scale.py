@@ -32,7 +32,10 @@ deterministic halves of the same contract.
 
 from __future__ import annotations
 
+import gc
 import json
+import statistics
+import time
 import uuid
 from typing import Any
 
@@ -271,3 +274,105 @@ class TestDeterministicTies:
         # the six highest ids ascending — the same six, the same order.
         expected_ids = sorted(text_by_id)[-6:]
         assert [t["text"] for t in first] == [text_by_id[i] for i in expected_ids]
+
+
+@pytest.mark.slow
+class TestPerTurnWallTimeStaysFlat:
+    """The runtime half: per-turn cost does not grow with session size.
+
+    The row-count guards above prove the mechanism — the reads stay
+    bounded — and this is the same claim measured as time, the shape the
+    issue itself asks for ("stable latency growth"): the last turns of a
+    long session with heavy unrelated channel traffic take no more than
+    twice the first turns'. Pre-fix, every turn re-folded the whole
+    lineage and re-scanned the whole channel, so the tail turns grew with
+    everything the session and the channel had accumulated.
+
+    Wall clocks on a shared host are the demoted half of the claim, so the
+    measurement is calibrated the way ``test_chat_startup.py`` calibrates
+    its smoke: a *control* — the same ``send`` on a fresh, tiny session
+    that never grows — is measured in both windows, and when the control
+    itself drifts by more than the bound allows, the host is too loaded
+    for a wall clock to mean anything and the test skips, leaving the
+    row-count guards above as the load-independent contract. And each
+    window opens with ``gc.collect()`` so the untimed middle's garbage is
+    not billed to the late turns — the growth axis under test is the
+    session's, not the allocator's.
+    """
+
+    #: Timed sends per window, and control sends per window. Ten samples
+    #: under a median is enough to eat a scheduling hiccup or two.
+    _TIMED = 10
+    _CONTROL = 6
+    #: The bound: the late window's median may be at most twice the early
+    #: window's. Pre-fix the late turns re-folded a 120-turn lineage and
+    #: re-scanned a channel holding 1 200 unrelated signals every turn, so
+    #: the pre-fix ratio is an order of magnitude past this, not near it.
+    _BOUND = 2
+
+    async def test_late_turns_are_not_slower_than_early_ones(self, chat) -> None:
+        turns = 120
+        noise = 1200
+        h = chat()
+        sid = await h.service.create_session()
+        noise_sid = await h.service.create_session()
+
+        async def _timed_send(target: uuid.UUID, text: str) -> float:
+            started = time.perf_counter()
+            result = await h.service.send(target, text)
+            if result.status != PipelineStatus.COMPLETED.value:
+                pytest.fail(f"turn failed: {result.error}")
+            return time.perf_counter() - started
+
+        async def _control_window() -> float:
+            """The same send on a fresh session — the drift-only baseline."""
+            control_sid = await h.service.create_session()
+            return statistics.median(
+                [
+                    await _timed_send(control_sid, f"control turn {i}")
+                    for i in range(self._CONTROL)
+                ]
+            )
+
+        gc.collect()
+        control_early = await _control_window()
+        early = [
+            await _timed_send(sid, f"early turn {i} of a growing session")
+            for i in range(self._TIMED)
+        ]
+        # Unrelated traffic lands *between* the early and late turns, so a
+        # channel-walking reader pays for it and a session-filtered one
+        # does not.
+        for i in range(noise):
+            await h.signals.record(
+                CHAT_CHANNEL,
+                {
+                    "session_id": str(noise_sid),
+                    "turn_id": f"n-{i}",
+                    "role": "user",
+                    "text": f"another session's noise {i}",
+                },
+                external_id=f"{noise_sid}:n-{i}:user",
+            )
+        # The untimed middle: the session itself grows to full size, which
+        # is the axis the per-turn fold used to pay for.
+        for i in range(self._TIMED, turns - self._TIMED):
+            await h.service.send(sid, f"middle turn {i} of a growing session")
+        gc.collect()
+        late = [
+            await _timed_send(sid, f"late turn {i} of a grown session")
+            for i in range(turns - self._TIMED, turns)
+        ]
+        control_late = await _control_window()
+
+        if control_late > self._BOUND * control_early:
+            pytest.skip(
+                f"the control itself drifted {control_early * 1000:.1f} ms -> "
+                f"{control_late * 1000:.1f} ms (> {self._BOUND}x), so the host "
+                "is too loaded for the wall-clock half to mean anything; the "
+                "row-count guards above carry the contract"
+            )
+
+        # The last turns of a 120-turn session with 1 200 unrelated signals
+        # in the channel: no slower than twice the first ten turns.
+        assert statistics.median(late) <= self._BOUND * statistics.median(early)

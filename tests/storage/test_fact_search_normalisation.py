@@ -86,7 +86,9 @@ def _downgrade_to_v7(path: Path) -> None:
     """Turn a current database back into the version-7 shape.
 
     The inverse of v8: drop the two stored-normalisation columns and rewind
-    the version log, the same dance ``test_entity_normalisation_p003.py``
+    the version log to 7 — not 8, the state a database would be in after
+    v8 — because the log at 7 is what makes the runner carry the rows
+    through v8 again. The same dance ``test_entity_normalisation_p003.py``
     performs to rebuild a v5 entity table. The columns are the *only* shape
     v8 adds, so this is a faithful old-shape database.
     """
@@ -94,11 +96,11 @@ def _downgrade_to_v7(path: Path) -> None:
     try:
         conn.execute(f"ALTER TABLE {_TABLE} DROP COLUMN {_OBJECT_NORM}")
         conn.execute(f"ALTER TABLE {_TABLE} DROP COLUMN {_PREDICATE_NORM}")
-        conn.execute("DELETE FROM schema_migrations WHERE version > 8")
+        conn.execute("DELETE FROM schema_migrations WHERE version > 7")
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) "
             "VALUES (?, ?, ?)",
-            (8, _STAMP, description_for(8)),
+            (7, _STAMP, description_for(7)),
         )
         conn.commit()
     finally:
