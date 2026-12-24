@@ -494,7 +494,13 @@ class ChatApp(App[None]):
             if chat is None:
                 return
             if self._session_id is None:
-                sid = await self._wiring.service.create_session()
+                try:
+                    sid = await self._wiring.service.create_session()
+                except Exception as exc:
+                    self.report_operation_error(
+                        exc, operation="session.create", surface="chat startup"
+                    )
+                    return
                 self._session_id = sid
                 self.journal.log("chat.session_created", session_id=str(sid))
             else:
@@ -506,11 +512,24 @@ class ChatApp(App[None]):
                 except SessionNotFoundError as exc:
                     # A bad --resume id must not brick the app: say what happened,
                     # start fresh. The microcopy names the next action.
-                    self._session_id = await self._wiring.service.create_session()
+                    try:
+                        self._session_id = await self._wiring.service.create_session()
+                    except Exception as create_exc:
+                        self.report_operation_error(
+                            create_exc,
+                            operation="session.create",
+                            surface="chat startup",
+                        )
+                        return
                     self.system_line(
                         f"could not resume — {exc.message}. Started a new session "
                         "instead; check the id with /sessions."
                     )
+                except Exception as exc:
+                    self.report_operation_error(
+                        exc, operation="session.resume", surface="chat startup"
+                    )
+                    return
 
             transcript = await self._load_transcript()
             if transcript:
@@ -652,8 +671,10 @@ class ChatApp(App[None]):
         await self._stop_turn()
         try:
             await self._wiring.service.resume_session(session_id)
-        except SessionNotFoundError as exc:
-            self._report_error(exc)
+        except Exception as exc:
+            self.report_operation_error(
+                exc, operation="session.switch", surface="sessions"
+            )
             return
         self._session_id = session_id
         self._last_result = None
@@ -671,7 +692,15 @@ class ChatApp(App[None]):
 
     async def archive_session(self, record: Any) -> None:
         """Archive = CHAT_SESSION_ENDED with the fold's own counters (service API)."""
-        await self._wiring.service.end_session(record.session_id, stopped_reason="archived")
+        try:
+            await self._wiring.service.end_session(
+                record.session_id, stopped_reason="archived"
+            )
+        except Exception as exc:
+            self.report_operation_error(
+                exc, operation="session.archive", surface="sessions"
+            )
+            return
         self.system_line(
             f"archived session {str(record.session_id)[:8]} — CHAT_SESSION_ENDED "
             "recorded; resume still works (it is a re-read)"
@@ -853,6 +882,36 @@ class ChatApp(App[None]):
                 f"{self._wiring.resilient.consecutive_failures} (circuit opens at "
                 "3) — /doctor resets it"
             )
+
+    def report_operation_error(
+        self, exc: Exception, *, operation: str, surface: str
+    ) -> str:
+        """Classify, explain, and journal a non-turn UI operation failure.
+
+        Utility-screen refreshes and session actions touch the same substrate
+        as turns. They must keep the TUI alive and give the operator the same
+        one-line, actionable error contract without mislabelling the failure
+        as a failed chat turn.
+        """
+        kind = classify(exc)
+        message = microcopy(kind, exc)
+        self.system_line(message)
+        self.notify(
+            message,
+            title=f"{surface}: operation failed",
+            timeout=5,
+            severity="error",
+            markup=False,
+        )
+        self.journal.log(
+            "chat.operation_failed",
+            operation=operation,
+            surface=surface,
+            kind=kind.value,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        return message
+
 
     def _announce(self, title: str, message: str) -> None:
         """Turn-level notification (completion, not per token).
