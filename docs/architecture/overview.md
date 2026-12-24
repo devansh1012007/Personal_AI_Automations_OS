@@ -184,7 +184,7 @@ not by prohibiting peer calls.
   `reset_settings_cache()`.
 - `api_host` is enforced loopback unless `PAA_ALLOW_NON_LOOPBACK=1`.
 
-`src/paa/config.py:1`, `:428`, `:507`, `:516`.
+`src/paa/config.py:1`, `:428`, `:517`, `:516`.
 
 ## Known deviations from the RFC (selected)
 
@@ -199,7 +199,7 @@ These are deliberate, documented, and cited in source:
 | Head projection replaces partial recovery index | ADR-0010, `ledger/store.py:48` | Partial index never shrinks |
 | `EXECUTION_COMPLETED` is per-step, not terminal | ADR-0010, `core/types.py:273` | Treating it as terminal skips remaining steps |
 | Optional router; bypassed when a target agent is named | ADR-0011, `src/paa/agents/reasoning.py:323` | Explicit user direction |
-| Peak RSS, not ∫Memory·dt | ADR-0009, `config.py:505` | The RFC's rule is dimensionally wrong |
+| Peak RSS, not ∫Memory·dt | ADR-0009, `config.py:607` | The RFC's rule is dimensionally wrong |
 | 18 memory domains over 6 mechanisms | ADR-0014, `memory/domains.py:79` | Most RFC rows differ only by label |
 
 Full ADR list that exists on disk: `0008`, `0010`, `0015`, `0019`–`0026`,

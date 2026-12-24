@@ -70,7 +70,7 @@ reproducibility (`context_agents.py` module docstring).
   for cross-machine replay determinism (`gather synthesis`).
 - `density >= density_proceed (0.85)` → proceed; `>= density_hydrate (0.40)` →
   background hydration; else `HARD_STOP_ESCALATE_TO_USER`
-  (`config.py:187`, `:245-249`).
+  (`config.py:199`, `:255-259`).
 
 ## Failure behavior
 
@@ -83,10 +83,10 @@ reproducibility (`context_agents.py` module docstring).
 ## Modification impact
 
 - Changing `token_ceiling`/`worker_token_ceiling` affects packet size
-  (`config.py:229`, `:233`).
+  (`config.py:239`, `:243`).
 - Changing `density_proceed`/`density_hydrate` changes routing behavior
-  (`config.py:246`, `:250`) with validator `density_hydrate < density_proceed`
-  (`config.py:258`).
+  (`config.py:256`, `:260`) with validator `density_hydrate < density_proceed`
+  (`config.py:268`).
 - Tests: covered via ledger suite / agents; context engine 353 tests per
   README (`tests/context/`).
 

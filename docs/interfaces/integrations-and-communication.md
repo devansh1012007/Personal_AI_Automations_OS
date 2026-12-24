@@ -80,7 +80,7 @@ the ingestion API on `127.0.0.1:8787` (`AGENTS.md:217`).
 
 S3 credentials: `s3_access_key_env` / `s3_secret_key_env` store env-var
 **names** (default `PAA_S3_ACCESS_KEY` / `PAA_S3_SECRET_KEY`), never
-values (`config.py:149`–`:131`).
+values (`config.py:151`–`:131`).
 
 ## 3. Internal (in-process) communication
 
