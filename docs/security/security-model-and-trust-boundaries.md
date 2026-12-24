@@ -104,18 +104,18 @@ short-circuits on CRITICAL or structural failure; never acts on "mostly valid"
 
 `PolicyRiskAgent` (`agents/policy.py`):
 - Permissions: every declared `required_permissions` must be granted by the
-  active `PermissionMode`; unknown permission → block (`policy.py:177`).
+  active `PermissionMode`; unknown permission → block (`policy.py:174`).
 - LOCKDOWN: network patterns and `NET_EGRESS`/`EXTERNAL_WRITE` declarations
-  blocked regardless of what the plan declares (`policy.py:197`).
+  blocked regardless of what the plan declares (`policy.py:194`).
 - SAFE: irreversible operations (`rm -rf`, `DROP TABLE`, `git push --force`,
-  …) hard-blocked (`policy.py:413`, `_IRREVERSIBLE_PATTERNS`).
+  …) hard-blocked (`policy.py:250`, `_IRREVERSIBLE_PATTERNS`).
 - Paths: forbidden write roots (`/etc`, `/usr`, `C:\Windows`, …) and `..`
-  traversal blocked (`policy.py:225`).
+  traversal blocked (`policy.py:222`).
 - Operator rules (regex) from `hot_serving_policy_rules`; malformed rules
   logged and skipped (fail open on a *single* rule, not the whole gate)
-  (`policy.py:406`).
+  (`policy.py:243`).
 - Anti-goals: cosine similarity ≥ 0.82 (vector) or phrase match (fallback)
-  blocks the task (`policy.py:425`).
+  blocks the task (`policy.py:262`).
 - Risk score [0,1] decides human-gate need; `always_gate_risk_profile=0.90`
   (`config.py:400`).
 
@@ -162,7 +162,7 @@ backend.py` `_read_capped`).
 | User ↔ API | Loopback bind enforced at startup | Yes (config.py:436) |
 | Ledger ↔ tampering | Hash chain, verify_chain | Yes (ledger/) |
 | Skill ↔ secrets | Bound SecretProxy; PERM_SECRET_READ check | Yes (skills/secrets.py) |
-| Operator ↔ policy rules | Regex rules in DB; malformed rules skipped | Yes (policy.py:397) |
+| Operator ↔ policy rules | Regex rules in DB; malformed rules skipped | Yes (policy.py:234) |
 
 ## Known limitations (not vulnerabilities — candid disclosure)
 
