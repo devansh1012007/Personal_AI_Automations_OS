@@ -1296,6 +1296,11 @@ class ChatSettings(BaseModel):
     #: on deliberately (env or ``.env``) and the save door stops refusing.
     save_model_choice: bool = False
 
+    #: ``"manual"``: sessions are named only by ``/rename``. ``"auto"``: after
+    #: the first completed turn an unnamed session is titled by the chat model
+    #: (one extra model call; with ``echo``, by the message itself).
+    session_naming: Literal["manual", "auto"] = "manual"
+
     #: Hard token ceiling for the chat context bundle (C4.3). ``None`` (the
     #: default) resolves from the context engine's existing planner ceiling
     #: (:attr:`ContextSettings.token_ceiling`) at use time, so the chat

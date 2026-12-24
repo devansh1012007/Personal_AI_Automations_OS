@@ -778,7 +778,8 @@ class SessionCard(ListItem):
             else "unknown"
         )
         body = (
-            f"▸ session {str(record.session_id)[:12]}…  [{record.status}]  {fence}\n"
+            f"▸ session {str(record.session_id)[:12]}…  [{record.status}]  {fence}"
+            f"{'  ' + sanitize(record.name) if record.name else ''}\n"
             f"  model:{record.model or 'unknown'} · turns {record.turns_proposed} "
             f"({record.turns_completed} ok{failed}{cancelled}) · "
             f"{fmt_tokens(record.tokens_consumed)} tok\n"

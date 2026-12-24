@@ -75,6 +75,7 @@ _REPLY_LABEL: Final = "assistant: "
 #: :meth:`PlainChat._dispatch_slash`; anything else is a one-line error.
 PLAIN_SLASH_COMMANDS: Final[dict[str, str]] = {
     "/new": "start a fresh session",
+    "/rename": "name this session: /rename <name>",
     "/sessions": "list sessions (resume with --session next time)",
     "/memory": "memory snapshot — the substrate's own numbers",
     "/model": "show or set the model; save persists it (opt-in)",
@@ -493,6 +494,8 @@ class PlainChat:
         )
         if command == "/new":
             self._submit_degrading(self._new_session())
+        elif command == "/rename":
+            self._submit_degrading(self._rename(argument))
         elif command == "/sessions":
             self._submit_degrading(self._show_sessions())
         elif command == "/memory":
@@ -508,6 +511,16 @@ class PlainChat:
                 f"unknown command '{command}' — not in the plain set. /help "
                 "lists what this build supports."
             )
+
+    async def _rename(self, name: str) -> None:
+        """/rename <name> — a ledger row on this session."""
+        if self._session_id is None:
+            return
+        if not name:
+            self._note("usage: /rename <name>")
+            return
+        stored = await self._wiring.service.rename_session(self._session_id, name)
+        self._note(f"session named: {stored}")
 
     async def _show_sessions(self) -> None:
         """/sessions — every session folded from the ledger, newest first."""
@@ -527,7 +540,8 @@ class PlainChat:
                 else "unknown"
             )
             self._console.print(
-                f"▸ session {str(record.session_id)[:12]}…  [{record.status}]  {fence}",
+                f"▸ session {str(record.session_id)[:12]}…  [{record.status}]  {fence}"
+                + (f"  {sanitize(record.name)}" if record.name else ""),
                 markup=False,
             )
             self._console.print(

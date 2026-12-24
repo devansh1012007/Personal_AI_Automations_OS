@@ -118,6 +118,7 @@ _RESUME_WINDOW: Final[int] = 500
 #: The slash set — each entry is wired in :meth:`ChatApp._dispatch_slash`.
 SLASH_COMMANDS: Final[dict[str, str]] = {
     "/new": "start a fresh session",
+    "/rename": "name this session: /rename <name>",
     "/sessions": "list sessions — switch, resume, archive",
     "/memory": "memory dashboard (Ctrl+M)",
     "/ledger": "this session's event chain (Ctrl+L)",
@@ -627,6 +628,17 @@ class ChatApp(App[None]):
             return
         await self.send_turn(text)
 
+    async def _rename(self, name: str) -> None:
+        """/rename <name> — a ledger row on this session."""
+        if self._session_id is None:
+            return
+        try:
+            stored = await self._wiring.service.rename_session(self._session_id, name)
+        except PaaError as exc:
+            self.system_line(f"not renamed — {exc.message}. Usage: /rename <name>")
+            return
+        self.system_line(f"session named: {stored}")
+
     async def send_turn(self, text: str) -> None:
         """Drive one turn: user block, streaming block, then the drive task."""
         chat = self.chat_screen
@@ -846,6 +858,8 @@ class ChatApp(App[None]):
         self.journal.log("ui.slash", command=command, argument=argument)
         if command == "/new":
             await self.new_session()
+        elif command == "/rename":
+            await self._rename(argument)
         elif command == "/sessions":
             self.action_show_sessions()
         elif command == "/memory":

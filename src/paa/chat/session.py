@@ -213,6 +213,16 @@ class ChatSessionRecord:
     turns_cancelled: int
     tokens_consumed: int
     state_version: int
+    name: str | None = None
+
+
+SESSION_NAME_MAX = 60
+
+
+def clean_session_name(raw: str) -> str:
+    """One printable line, bounded; empty when nothing usable remains."""
+    printable = "".join(c if c.isprintable() else " " for c in raw)
+    return " ".join(printable.split())[:SESSION_NAME_MAX].rstrip()
 
 
 def fold_session(events: Iterable[LedgerEvent]) -> ChatSessionRecord | None:
@@ -235,6 +245,7 @@ def fold_session(events: Iterable[LedgerEvent]) -> ChatSessionRecord | None:
     mandate_ref: str | None = None
     model: str | None = None
     cross_session_episodic = False
+    name: str | None = None
     status = STATUS_ACTIVE
     stopped_reason: str | None = None
     proposed = completed = failed = cancelled = 0
@@ -264,6 +275,8 @@ def fold_session(events: Iterable[LedgerEvent]) -> ChatSessionRecord | None:
         elif etype is EventType.CHAT_SESSION_ENDED:
             status = STATUS_ENDED
             stopped_reason = _safe_str(payload.get("stopped_reason"))
+        elif etype is EventType.CHAT_SESSION_NAMED:
+            name = _safe_str(payload.get("name")) or name
         elif etype is EventType.CHAT_TURN_PROPOSED:
             status = STATUS_ACTIVE
             stopped_reason = None
@@ -293,6 +306,7 @@ def fold_session(events: Iterable[LedgerEvent]) -> ChatSessionRecord | None:
         turns_cancelled=cancelled,
         tokens_consumed=tokens,
         state_version=version,
+        name=name,
     )
 
 
@@ -338,6 +352,18 @@ class ChatSessionJournal:
         )
 
     # -- session lifecycle --------------------------------------------------
+
+    async def session_named(self, *, name: str, source: str) -> LedgerEvent:
+        """Append CHAT_SESSION_NAMED. The last one wins; renames are history."""
+        payload = {
+            "v": 1,
+            "session_id": str(self._session_id),
+            "name": name,
+            "source": source,
+        }
+        return await self._append(
+            EventType.CHAT_SESSION_NAMED, payload, f"session-named:{uuid.uuid4()}"
+        )
 
     async def session_started(
         self,

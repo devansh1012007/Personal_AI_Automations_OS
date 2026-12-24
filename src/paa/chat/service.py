@@ -37,6 +37,7 @@ from paa.chat.session import (
     ChatSessionJournal,
     ChatSessionRecord,
     SessionNotFoundError,
+    clean_session_name,
     list_sessions,
     session_record,
 )
@@ -238,6 +239,41 @@ class ChatService:
         )
         return await self.resume_session(session_id)
 
+    async def rename_session(
+        self, session_id: uuid.UUID, name: str, *, source: str = "user"
+    ) -> str:
+        """Name or rename a session; returns the name as stored."""
+        cleaned = clean_session_name(name)
+        if not cleaned:
+            raise PaaError("a session name needs visible text", session_id=str(session_id))
+        await self.resume_session(session_id)
+        journal = ChatSessionJournal(self._ledger, session_id)
+        await journal.session_named(name=cleaned, source=source)
+        return cleaned
+
+    async def _auto_name(self, session_id: uuid.UUID, first_message: str) -> None:
+        """Title an unnamed session. Best effort: never costs the turn."""
+        try:
+            if (await self.resume_session(session_id)).name is not None:
+                return
+            title = first_message
+            if self._settings.model != "echo":
+                reply = await self._model.reply(
+                    "Give a title of at most six words for a conversation that starts "
+                    "with the message below. Reply with the title only.\n\n"
+                    + first_message[:500],
+                    on_delta=None,
+                )
+                title = reply.text.strip().strip("\"'").split("\n")[0]
+            if clean_session_name(title):
+                await self.rename_session(session_id, title, source="auto")
+        except Exception as exc:
+            log.warning(
+                "chat.auto_name_failed",
+                session_id=str(session_id),
+                error=type(exc).__name__,
+            )
+
     # -- turns ----------------------------------------------------------------
 
     async def send(
@@ -299,6 +335,11 @@ class ChatService:
             params={"turn_id": turn_id, "on_delta": on_delta},
         )
         result = await ChatLoop(journal).run(task, facade)
+        if (
+            self._settings.session_naming == "auto"
+            and result.status.value == PipelineStatus.COMPLETED.value
+        ):
+            await self._auto_name(session_id, text)
         return self._turn_result(turn_id, result)
 
     # -- introspection ----------------------------------------------------------
