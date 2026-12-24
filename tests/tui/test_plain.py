@@ -26,13 +26,19 @@ from typing import Any
 
 import pytest
 from dotenv import dotenv_values
+from rich.cells import cell_len
 from rich.console import Console
 
 from paa.core.errors import StorageError
 from paa.pipelines.base import PipelineStatus
 from paa.tui.chat.journal import Journal
 from paa.tui.chat.plain import PlainChat
-from paa.tui.chat.render import TerminalSanitizer, sanitize
+from paa.tui.chat.render import (
+    RAIL_STATEMENT_WIDTH,
+    TerminalSanitizer,
+    sanitize,
+    truncate_cells,
+)
 
 
 @pytest.fixture
@@ -564,3 +570,134 @@ class TestModelSave:
         assert "opt-in" in out
         assert "Nothing was written." in out
         assert "ui.model_saved" not in _events(chat)
+
+
+# ---------------------------------------------------------------------------
+# Issue #122: the rail and /memory truncate by DISPLAY CELLS — the same
+# helper (render.truncate_cells) and the same bound the TUI rail truncates
+# with. The old code measured codepoints, so a 40-codepoint CJK statement
+# (80 display cells) put 33 codepoints + "…" = 67 cells into the 34-cell
+# bound, and /memory's [:60] saw only 40 codepoints — under the bound in
+# codepoints — and served all 80 cells with no ellipsis at all.
+# ---------------------------------------------------------------------------
+
+
+class _FactRepositoryStub:
+    """FactRepository stand-in: one shared fact served for every id.
+
+    The rail path reads nothing else (``get_fact`` on the ids the turn
+    recalled); monkeypatched over ``paa.tui.chat.plain.FactRepository`` so
+    the statement truncation is under test, not the substrate read.
+    """
+
+    fact: Any = None
+
+    def __init__(self, db: Any) -> None:
+        self._db = db
+
+    async def get_fact(self, fact_id: str) -> Any:
+        return self.fact
+
+
+def _drive(loop: Any, coro: Any) -> Any:
+    """Run one coroutine on the loop thread to completion (run()'s own bridge)."""
+    return asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=10)
+
+
+def _turn_result(fact_id: str) -> SimpleNamespace:
+    """A completed-turn shape carrying one recalled fact id."""
+    return SimpleNamespace(
+        recalled_fact_ids=(fact_id,),
+        signal_ids=(),
+        bundle_tokens=0,
+        token_ceiling=0,
+    )
+
+
+def _rail_statement(loop: Any, monkeypatch: pytest.MonkeyPatch, source: str) -> str:
+    """The statement text the plain rail renders for a one-fact turn."""
+    chat = _chat(loop, _FoldingService())
+    monkeypatch.setattr(
+        _FactRepositoryStub, "fact", SimpleNamespace(statement=source, confidence=0.5, use_count=3)
+    )
+    monkeypatch.setattr("paa.tui.chat.plain.FactRepository", _FactRepositoryStub)
+    _drive(loop, chat._print_rail(_turn_result("fact-cjk")))
+    out = chat._console.file.getvalue()  # type: ignore[attr-defined]
+    fact_line = next(line for line in out.splitlines() if "▸" in line)
+    return fact_line.split("▸ ", 1)[1].split("  ", 1)[0]
+
+
+def test_print_rail_truncates_cjk_statements_by_display_cells(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #122's rail half: the statement is ≤ 34 cells, not ≤ 34 codepoints.
+
+    Pre-fix the line carried 33 CJK codepoints + "…" — 67 display cells into
+    the 34-cell bound, and a 30-codepoint CJK statement (60 cells) was not
+    even considered over the bound. The TUI renders the same statement at
+    33 cells; the parity the source comment claimed was false.
+    """
+    statement = _rail_statement(loop_thread, monkeypatch, "界" * 40)
+
+    assert cell_len(statement) <= RAIL_STATEMENT_WIDTH
+    assert statement.endswith("…")
+    # 16 CJK glyphs + the ellipsis — never the 33 the codepoint slice kept.
+    assert statement.count("界") <= 17
+
+
+class _SnapshotWiring(_FakeWiring):
+    """Fake wiring whose memory_snapshot serves one CJK-statemented fact."""
+
+    def __init__(self, facts: list[Any]) -> None:
+        super().__init__(service=None)
+        self._facts = facts
+
+    async def memory_snapshot(self) -> tuple[str, str, str, list[Any]]:
+        return ("kpis line", "funnel line", "curator line", self._facts)
+
+
+def test_show_memory_truncates_cjk_statements_by_display_cells(
+    loop_thread: Any,
+) -> None:
+    """Issue #122's /memory half: the preview is 60 cells, not 60 codepoints.
+
+    Pre-fix ``fact.statement[:60]`` measured codepoints: a 40-codepoint
+    CJK statement was under the bound and served whole — 80 display cells,
+    no ellipsis — and anything longer was hard-cut at 60 codepoints (120
+    cells). The fix keeps the one-line shape but bounds it at 59 cells +
+    the ellipsis marking the cut.
+    """
+    wiring = _SnapshotWiring(
+        [SimpleNamespace(id="f" * 20, statement="界" * 40, confidence=0.5, use_count=3)]
+    )
+    buffer = StringIO()
+    console = Console(file=buffer, width=120, markup=False, force_terminal=False)
+    chat = PlainChat(wiring, loop_thread, journal=Journal(None), console=console)
+
+    _drive(loop_thread, chat._show_memory())
+
+    out = buffer.getvalue()
+    memory_line = next(line for line in out.splitlines() if "conf " in line)
+    statement = memory_line.rsplit("\u00d7  ", 1)[1]
+    assert cell_len(statement) <= 60
+    assert statement.endswith("…")
+    # 29 CJK glyphs + the ellipsis — never the 60 codepoints the slice kept.
+    assert statement.count("界") <= 30
+
+
+def test_plain_rail_statement_matches_the_shared_truncation_of_the_tui_bound(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The parity the rail comment claims, now by construction.
+
+    For the same source statement the plain rail renders exactly
+    ``truncate_cells(source, RAIL_STATEMENT_WIDTH)`` — the same helper and
+    the same bound ``MemoryRail.set_consulted`` truncates through (the TUI
+    row is additionally cut at 32 whole-row cells, which is that surface's
+    own bound, not a plain-surface concern). The codepoint slice made this
+    false for every wide-glyph statement; ASCII happened to agree because
+    a codepoint is a cell there, which is exactly why the drift hid.
+    """
+    for source in ("x" * 40, "界" * 40):
+        statement = _rail_statement(loop_thread, monkeypatch, source)
+        assert statement == truncate_cells(source, RAIL_STATEMENT_WIDTH)
