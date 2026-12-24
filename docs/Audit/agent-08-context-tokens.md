@@ -77,7 +77,7 @@ Tests inspected: see "Tests inspected" below.
 - Trigger: Enable the allocator (ADR-0036's intended-on path), operator enqueues ≥1 item with a score in the top-N, the daemon dispatch loop drains ORCHESTRATOR_CORE.
 - Expected: The notify reaches an attention-aware consumer (controller marks the item surfaced); the dispatcher either filters by `kind` or the notify goes to a dedicated stream.
 - Actual: Two outcomes, both wrong. (a) If the correlation was synthesized (uuid5 of `item_id`, allocator.py:172-182) and has no lineage, `run(cid)` → `project()` → `replay([], initial=None)` raises ValueError; `_claim_and_run` catches, nacks, and the message dead-letters after `max_attempts` — every notify is systematically destroyed and logged as a failed task. (b) If the operator enqueued with a real correlation_id, `run(cid)` re-drives a live task lineage (resumes a resumable/failed task, re-runs pipeline stages) as a side effect of an allocation decision.
-- Impact: Enabling the allocator (the ADR-0036 rollout step) produces poisoned task messages and/or unintended task re-execution. Latent today because `AllocatorSettings.enabled` defaults to False (config.py:927) and no in-tree producer exists — but the flag's entire purpose is to turn this loop on.
+- Impact: Enabling the allocator (the ADR-0036 rollout step) produces poisoned task messages and/or unintended task re-execution. Latent today because `AllocatorSettings.enabled` defaults to False (config.py:937) and no in-tree producer exists — but the flag's entire purpose is to turn this loop on.
 - Recommended fix: Either enqueue notifies on a dedicated stream (or add `kind` discrimination to `_claim_and_run` and route non-task kinds to an attention handler), and/or omit `correlation_id` from the notify payload so the dispatcher's truthy-`cid` test fails.
 - Missing test: An integration test driving `Daemon._claim_and_run` against a queue seeded with an allocator notify payload, asserting it is not passed to `orchestrator.run`. The existing tests pin only that the enqueue lands on ORCHESTRATOR_CORE on a FakeQueue (tests/context/test_allocator_scheduling_p007b.py:178-192) — the consumer side is untested.
 
@@ -86,7 +86,7 @@ Tests inspected: see "Tests inspected" below.
 - Confidence: confirmed (math/code); production impact depends on workload language
 - Category: correctness / robustness
 - Component: src/paa/context/budget.py, src/paa/config.py
-- Location: src/paa/context/budget.py:73-97 (`CharEstimator`, `math.ceil(len(text)/4.0)`), src/paa/context/budget.py:17 (docstring: "always correct in *direction*"); src/paa/config.py:252-253 (`chars_per_token: float = Field(default=4.0, gt=0)`); src/paa/context/budget.py:117 (`TiktokenEstimator` pinned `cl100k_base`).
+- Location: src/paa/context/budget.py:73-97 (`CharEstimator`, `math.ceil(len(text)/4.0)`), src/paa/context/budget.py:17 (docstring: "always correct in *direction*"); src/paa/config.py:264 (`chars_per_token: float = Field(default=4.0, gt=0)`); src/paa/context/budget.py:117 (`TiktokenEstimator` pinned `cl100k_base`).
 - Root cause: `len()` counts code points. For English, ~4 chars/token is fair; for CJK, cl100k and Anthropic/Gemini tokenizers spend ≈1 token per character (often more), so the heuristic under-estimates by roughly 4×. Nothing in code, settings, or docs adjusts or warns per script/provider; the only "exact" estimator is OpenAI-cl100k and is never used by default (deliberately, gatherer.py:310-319).
 - Trigger: Any packet whose elements are CJK (or emoji-dense) content — e.g. a chat session in Japanese; recalled facts in Chinese.
 - Expected: "Token ceiling cannot be exceeded" (skill invariant) should hold against the provider tokenizer that will actually consume the prompt, or the docs should scope the invariant to the estimator's own accounting.
@@ -175,7 +175,7 @@ Tests inspected: see "Tests inspected" below.
 - Trigger: Any consumer picking `memory_importance_index` from `paa.context` would get different numbers than the runtime's actual ranking math.
 - Expected: One equation per RFC section, or an explicit statement of which is authoritative.
 - Actual: Two live-ish implementations of §15.12 with different behavior at high use counts; five exported "pure equations" are dead weight presented as runtime semantics.
-- Impact: Mostly drift/confusion risk; `total_memory_cost` (the one wired sibling, curator.py:489,528) and `attention_allocation_score` are fine.
+- Impact: Mostly drift/confusion risk; `total_memory_cost` (the one wired sibling, curator.py:608) and `attention_allocation_score` are fine.
 - Recommended fix: Mark the unwired equations clearly as analysis-only in the package docs; reconcile the two §15.12 forms in one direction (metrics.py cites the curator rationale; decay.py cites the clamp rationale — they cannot both be the record).
 - Missing test: A cross-module parity test (or a documented non-parity assertion) between decay.importance_index and metrics.memory_importance_index.
 

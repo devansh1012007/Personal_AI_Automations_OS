@@ -137,9 +137,9 @@ Effort: 1-1.5 days.
 
 | Location | Defect | Status |
 |---|---|---|
-| `src/paa/storage/relational/schema_sqlite.sql:244` | contentless FTS sync contract is broken on the migrate-forward path: raw-text trigrams become permanent ghost entries | - |
+| `src/paa/storage/relational/schema_sqlite.sql:271` | contentless FTS sync contract is broken on the migrate-forward path: raw-text trigrams become permanent ghost entries | - |
 
-`schema_sqlite.sql:244` - add a migration step rebuilding the contentless FTS index from
+`schema_sqlite.sql:271` - add a migration step rebuilding the contentless FTS index from
 raw text (full re-population with `(rowid, text)` inserts) so raw-text trigrams are not
 permanently missing on the migrate-forward path. Migration test compares pre/post query
 results with a fresh build. Effort: 1 day.
