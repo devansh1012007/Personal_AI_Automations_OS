@@ -986,7 +986,8 @@ async def test_run_tui_survives_a_refused_gate_command(
 
     class _RefusingOrchestrator:
         async def clear_human_gate(
-            self, cid: Any, *, approved: bool, note: str | None
+            self, cid: Any, *, approved: bool, note: str | None,
+            approver: dict[str, str] | None = None,
         ) -> Any:
             raise PaaError("task is not awaiting human attestation")
 
