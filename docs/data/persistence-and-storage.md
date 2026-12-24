@@ -84,7 +84,7 @@ Consumers: API `POST /signals` (`api/app.py:175`), daemon ingestion loop
 
 ## 3. Vector — `src/paa/storage/vector/`
 
-`get_vector_store(settings)` (`storage/vector/__init__.py:104`):
+`get_vector_store(settings)` (`storage/vector/__init__.py:108`):
 - `"auto"`: Qdrant if `qdrant-client` importable, else `NumpyVectorStore` with
   a warning. Never raises in auto mode.
 - Explicit `"qdrant_server"` without `qdrant_url` → `StorageError`.

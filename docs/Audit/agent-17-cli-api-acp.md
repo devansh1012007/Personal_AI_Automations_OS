@@ -100,7 +100,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Component: cli/main.py (doctor et al.) vs serve/init
 - Location: src/paa/cli/main.py:575-576 (`doctor` calls `get_settings()` unguarded), src/paa/cli/main.py:965-984 (`_settings_or_refuse`, the only guard) and init_wizard.py:455-460; also unguarded at chat.py:100 (`_resolved_settings`), chat.py:350 (theme door), acp.py:91 (`Runtime.build`), src/paa/cli/mcp.py:150, eval.py:176, thread.py:126, skills.py:75 (`Runtime.build`).
 - Location: src/paa/cli/main.py:575-576 (`doctor` calls `get_settings()` unguarded), src/paa/cli/main.py:965-984 (`_settings_or_refuse`, the only guard) and init_wizard.py:455-460; also unguarded at chat.py:100 (`_resolved_settings`), chat.py:322 (theme door), acp.py:91 (`Runtime.build`), src/paa/cli/mcp.py:150, eval.py:176, thread.py:126, skills.py:75 (`Runtime.build`).
-- Root cause: `Settings` raises `ValidationError` for bad `PAA_*` env/.env values (config.py:1012-1026); only two of ~25 commands convert that into the named refusal + exit 1 the validators wrote.
+- Root cause: `Settings` raises `ValidationError` for bad `PAA_*` env/.env values (config.py:1002-1016); only two of ~25 commands convert that into the named refusal + exit 1 the validators wrote.
 - Trigger: e.g. `PAA_API_HOST=0.0.0.0 paa doctor` or `PAA_POLICY__MODE=bogus paa chat`.
 - Expected: the doctor's own charter — test_doctor.py:126-140 states "the doctor's whole point is to survive a misconfigured deployment and describe it" — i.e. `invalid configuration: <field message>`, exit 1.
 - Actual: raw pydantic `ValidationError` traceback on stderr, exit 1, from the very command whose job is diagnosing misconfiguration. Same shape for chat/tui/mcp/eval/thread/skills/agent.
@@ -260,7 +260,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: security / ux
 - Component: cli/main.py + api
-- Location: src/paa/cli/main.py:765-768 (serving banner, no warning), config.py:1408-1423 (escape hatch documented for containers), docs/interfaces/api-reference.md:169-181 ("Authentication: None … by design (single-user, loopback)").
+- Location: src/paa/cli/main.py:765-768 (serving banner, no warning), config.py:1398-1413 (escape hatch documented for containers), docs/interfaces/api-reference.md:169-181 ("Authentication: None … by design (single-user, loopback)").
 - Trigger: `PAA_ALLOW_NON_LOOPBACK=1 paa serve` (the documented container topology).
 - Expected: the posture is a documented trade-off — but the one state in which the no-auth API is network-reachable deserves an explicit warning line at startup.
 - Actual: the banner prints the same "paa serving on http://…" regardless; nothing notes that every route (submit, run-to-completion, memory write via drain, ledger read) is now unauthenticated.

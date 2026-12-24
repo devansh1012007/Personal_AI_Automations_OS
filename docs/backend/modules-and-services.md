@@ -19,9 +19,9 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
 **Key behaviors:**
 - `dotenv_value` parses `.env` **without** writing to `os.environ` — provider
   API keys are named per registry row, not stored as settings fields
-  (`config.py:1584`).
+  (`config.py:1526`).
 - `_enforce_loopback` refuses non-loopback `api_host` unless
-  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:1514`).
+  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:1464`).
 - `_propagate_home` re-roots storage paths when `home` is overridden directly
   (`config.py:1492`).
 - `ensure_directories()` creates every directory the runtime needs (`config.py:1574`).
