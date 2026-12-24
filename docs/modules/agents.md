@@ -87,9 +87,9 @@ from DB (:243), anti-goals (cosine ≥0.82 or phrase match, `:270`). Risk score
 (`:123`). `DelegationRegistry` holds graphs keyed by correlation (`:140`).
 
 ### `context_agents.py` — context builders
-`PlannerContextBuilder` (`:443`) — all domains, dispatched at hydrate;
-`WorkerContextBuilder` (`:492`) — drops narrative domains, fails on vacant
-slots (`hydration_required`, `:543`) — but registered, never dispatched: the
+`PlannerContextBuilder` (`:457`) — all domains, dispatched at hydrate;
+`WorkerContextBuilder` (`:506`) — drops narrative domains, fails on vacant
+slots (`hydration_required`, `:551`) — but registered, never dispatched: the
 execute stage sends the worker only its step, so no retrieved context packet
 reaches a worker. Both use `BoundedContextGatherer` + `QueryExpander`.
 

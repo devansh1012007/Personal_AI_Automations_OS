@@ -175,9 +175,9 @@ context packet at all. Both use `BoundedContextGatherer` + `QueryExpander`.
 `QueryExpander`.
 
 **Failure behavior:** Expander failure degrades to deterministic `_KeywordExpander`
-(`context_agents.py:158`). Missing required primitives → `hydration_required`
+(`context_agents.py:172`). Missing required primitives → `hydration_required`
 failure when the builder runs, rather than dispatching an unprepared worker
-(`context_agents.py:543`).
+(`context_agents.py:557`).
 
 ## 4. Storage — `storage/`
 

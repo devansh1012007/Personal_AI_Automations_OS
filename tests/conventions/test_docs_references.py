@@ -172,6 +172,20 @@ PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
         "src/paa/marketplace/installer.py:272",
         "_gate_smoke_test",
     ),
+    # The worker-context chain the #82 honesty rework re-anchored. The two
+    # sync merges on that branch shifted ``context_agents.py`` by +14 lines
+    # and only the blank-line check caught three of the moved citations —
+    # the rest rotted silently, the exact blind spot this table exists to
+    # close (REV-82 B1/M1). Pinned here: the worker ``handle()``, the
+    # ``compile_worker_packet`` call, and the hydration guard, so the next
+    # merge that moves them fails a pin instead of shipping a lie.
+    ("docs/data/data-lifecycle.md", "context_agents.py:529", "async def handle("),
+    ("docs/modules/context.md", "context_agents.py:544", "compile_worker_packet"),
+    (
+        "docs/data/data-lifecycle.md",
+        "context_agents.py:551",
+        "if packet.vacant_slots:",
+    ),
 )
 
 
