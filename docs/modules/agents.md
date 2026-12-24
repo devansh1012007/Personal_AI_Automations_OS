@@ -87,9 +87,11 @@ from DB (:243), anti-goals (cosine ≥0.82 or phrase match, `:270`). Risk score
 (`:123`). `DelegationRegistry` holds graphs keyed by correlation (`:140`).
 
 ### `context_agents.py` — context builders
-`PlannerContextBuilder` (`:236`) — all domains; `WorkerContextBuilder` (`:287`)
-— drops narrative domains, fails on vacant slots (`hydration_required`,
-`:446`). Both use `BoundedContextGatherer` + `QueryExpander`.
+`PlannerContextBuilder` (`:443`) — all domains, dispatched at hydrate;
+`WorkerContextBuilder` (`:492`) — drops narrative domains, fails on vacant
+slots (`hydration_required`, `:543`) — but registered, never dispatched: the
+execute stage sends the worker only its step, so no retrieved context packet
+reaches a worker. Both use `BoundedContextGatherer` + `QueryExpander`.
 
 ## Inputs and outputs
 
@@ -111,7 +113,7 @@ from DB (:243), anti-goals (cosine ≥0.82 or phrase match, `:270`). Risk score
 | `Reasoning agents` → `ModelLike` | `complete_structured()` | Model seam | `reasoning.py:101`, `:246`, `:353` |
 | `RouterModelAdapter` | wraps `EscalatingModelRouter` | Bridge `ModelLike` → router | `src/paa/runtime.py:148` |
 | `PolicyRiskAgent` → `Database` | `fetch_all(hot_serving_policy_rules)` | Operator rules | `policy.py:273` |
-| `Context builders` → `Database`/vector/graph | fetch facts/semantic/graph | Build context packet | `context_agents.py:144`, `:244`, `:341` |
+| `Context builders` → `Database`/vector/graph | fetch facts/semantic/graph | Build context packet | `context_agents.py:163`, `:263`, `:412` |
 | `Runtime.build` | constructs all agents | Composition root | `runtime.py:866` |
 
 ## Runtime behavior

@@ -167,14 +167,17 @@ don't cause false cycles (`delegation.py:123`).
 ### `context_agents.py` — context builders
 **Responsibility:** `PlannerContextBuilder` (strategic context, all domains)
 and `WorkerContextBuilder` (execution context, narrative domains blocked,
-no-holes hydration). Both use `BoundedContextGatherer` + `QueryExpander`.
+no-holes hydration) — the worker builder is registered but never dispatched
+by the built-in pipeline: the worker receives its step and no retrieved
+context packet at all. Both use `BoundedContextGatherer` + `QueryExpander`.
 
 **Public interface:** `PlannerContextBuilder`, `WorkerContextBuilder`,
 `QueryExpander`.
 
 **Failure behavior:** Expander failure degrades to deterministic `_KeywordExpander`
-(`context_agents.py:123`). Missing required primitives → `hydration_required`
-failure rather than dispatching an unprepared worker (`context_agents.py:446`).
+(`context_agents.py:158`). Missing required primitives → `hydration_required`
+failure when the builder runs, rather than dispatching an unprepared worker
+(`context_agents.py:543`).
 
 ## 4. Storage — `storage/`
 

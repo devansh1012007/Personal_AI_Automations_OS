@@ -58,10 +58,10 @@ reproducibility (`context_agents.py` module docstring).
 
 | Component | Relationship | Why | Source |
 |---|---|---|---|
-| `PlannerContextBuilder` → `BoundedContextGatherer` | `compile()` | Pack planner packet | `context_agents.py:310` |
-| `WorkerContextBuilder` → `BoundedContextGatherer` | `compile_worker_packet()` | Pack worker packet | `context_agents.py:297` |
+| `PlannerContextBuilder` → `BoundedContextGatherer` | `compile()` | Pack planner packet | `context_agents.py:464` |
+| `WorkerContextBuilder` → `BoundedContextGatherer` | `compile_worker_packet()` | Pack worker packet (builder registered, never dispatched) | `context_agents.py:530` |
 | `Gatherer` → `TokenBudget` | `try_consume` | Enforce ceiling | `gatherer.py` |
-| `ChiefOrchestrator` → context builders | `handle()` | Hydrate phase | `src/paa/pipelines/builtin.py:656` |
+| `ChiefOrchestrator` → planner context builder | `handle()` | Hydrate phase (the worker builder is not dispatched) | `src/paa/pipelines/builtin.py:793` |
 
 ## Runtime behavior
 
@@ -75,7 +75,7 @@ reproducibility (`context_agents.py` module docstring).
 ## Failure behavior
 
 - Expander failure → deterministic `_KeywordExpander` fallback
-  (`context_agents.py:123`).
+  (`context_agents.py:158`).
 - Missing vector/graph → semantic/graph searches return `[]` (degrade)
   (`context_agents.py:263-267`, `:412-422`).
 - Ceiling exceeded → `AssertionError` (`gatherer.py:565`).
