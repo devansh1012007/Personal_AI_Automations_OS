@@ -80,7 +80,10 @@ class TestTasks:
             )
         )
 
-        gate = client.post(f"/tasks/{cid}/gate", json={"approved": True})
+        gate = client.post(
+            f"/tasks/{cid}/gate",
+            json={"approved": True, "approver": {"kind": "os-user", "id": "ci"}},
+        )
         correction = client.post(
             f"/tasks/{cid}/correction", json={"correction": "this is not a task"}
         )
@@ -142,9 +145,22 @@ class TestLedger:
 class TestHumanGate:
     def test_clearing_a_non_gated_task_conflicts(self, client: TestClient) -> None:
         cid = client.post("/tasks", json={"goal": "x", "run": True}).json()["correlation_id"]
-        resp = client.post(f"/tasks/{cid}/gate", json={"approved": True})
+        resp = client.post(
+            f"/tasks/{cid}/gate",
+            json={"approved": True, "approver": {"kind": "user", "id": "t"}},
+        )
         # A committed task is not awaiting attestation -> 409.
         assert resp.status_code == 409
+
+    @pytest.mark.parametrize("approver", [None, {"kind": "user", "id": "  "}])
+    def test_gate_requires_an_asserted_approver(
+        self, client: TestClient, approver: dict[str, str] | None
+    ) -> None:
+        body: dict[str, object] = {"approved": True}
+        if approver is not None:
+            body["approver"] = approver
+        resp = client.post("/tasks/00000000-0000-0000-0000-000000000000/gate", json=body)
+        assert resp.status_code == 422
 
 
 class TestSignalIngestion:

@@ -3,10 +3,10 @@
 ## Module identity
 
 - **Name:** Loop Console (SPEC 2 Wave 8, row C8.5)
-- **Path:** `src/paa/tui/chat/console.py` (the textual-free service) + `ConsoleScreen` and its modals in `src/paa/tui/chat/screens.py:963`
+- **Path:** `src/paa/tui/chat/console.py` (the textual-free service) + `ConsoleScreen` and its modals in `src/paa/tui/chat/screens.py:1051`
 - **Main responsibility:** loop management as a TUI surface — the registry panel (trust, tier, version, evidence badge), install/activate/fork, and the six-check conformance run. A view plus a thin dispatcher: no new authority, no new gate, nothing model-decided.
 - **Architectural layer:** Presentation, on the C4.4 chat kit's thin-boundary rule (the operator dashboard stays Rich; the console is a screen of the chat app, not a sibling product)
-- **Entrypoints:** `ChatApp.console_service` (`src/paa/tui/chat/app.py:407`), the Ctrl+B binding (`src/paa/tui/chat/app.py:302`), and `paa chat --console` (`src/paa/cli/chat.py:342-344`)
+- **Entrypoints:** `ChatApp.console_service` (`src/paa/tui/chat/app.py:538`), the Ctrl+B binding (`src/paa/tui/chat/app.py:428`), and `paa chat --console` (`src/paa/cli/chat.py:343-345`)
 - **Public interfaces:** `ConsoleService`, `SkillPanelRow`, `PipelineForkRow`, `render_fork_overlay` (`src/paa/tui/chat/console.py`)
 - **Other modules that depend on it:** none — it is a leaf view; the chat app constructs it lazily, so a session that never opens the console pays nothing for it.
 
@@ -39,18 +39,18 @@ No new event type and no new gate: mutations ride the extension surface's own `E
 
 ### `screens.py` — the screen and its modals
 
-`ConsoleScreen` (`src/paa/tui/chat/screens.py:963`) binds the keys: `i` inspect (the declaration read out, `src/paa/tui/chat/screens.py:1139`), `c` conformance, `f` fork, `d` install, `a` activate, `r` refresh. Its modals:
+`ConsoleScreen` (`src/paa/tui/chat/screens.py:1051`) binds the keys: `i` inspect (the declaration read out, `src/paa/tui/chat/screens.py:1227`), `c` conformance, `f` fork, `d` install, `a` activate, `r` refresh. Its modals:
 
-- `ConsoleInspectModal` (`src/paa/tui/chat/screens.py:765`) — one pipeline's declaration as text, the facts `paa pipeline inspect` prints.
-- `ConformanceModal` (`src/paa/tui/chat/screens.py:782`) — the standard's own one-page report, verdict per check.
-- `ForkNameModal` (`src/paa/tui/chat/screens.py:810`) — one input; a refused fork name is shown inside the still-open modal, so the operator fixes the name in place.
-- `InstallSourceModal` (`src/paa/tui/chat/screens.py:864`) — two stages in one modal: the source (a directory, or `personal`), then the candidate list; Enter is the operator's opt-in for unsigned local skills, the same opt-in `paa skills install --allow-unverified` asks for.
+- `ConsoleInspectModal` (`src/paa/tui/chat/screens.py:773`) — one pipeline's declaration as text, the facts `paa pipeline inspect` prints.
+- `ConformanceModal` (`src/paa/tui/chat/screens.py:790`) — the standard's own one-page report, verdict per check.
+- `ForkNameModal` (`src/paa/tui/chat/screens.py:818`) — one input; a refused fork name is shown inside the still-open modal, so the operator fixes the name in place.
+- `InstallSourceModal` (`src/paa/tui/chat/screens.py:872`) — two stages in one modal: the source (a directory, or `personal`), then the candidate list; Enter is the operator's opt-in for unsigned local skills, the same opt-in `paa skills install --allow-unverified` asks for.
 
 The one-line status area names outcomes with glyphs (✓/✗), never colour alone.
 
 ### The doors
 
-Ctrl+B and `/console` from the chat (`src/paa/tui/chat/app.py:302`), and `paa chat --console` opens the app on the console with Esc climbing back to the conversation (`src/paa/tui/chat/app.py:475`). The flag refuses the `--plain` combination rather than silently opening a surface the plain loop does not have (`src/paa/cli/chat.py:276`).
+Ctrl+B and `/console` from the chat (`src/paa/tui/chat/app.py:428`), and `paa chat --console` opens the app on the console with Esc climbing back to the conversation (`src/paa/tui/chat/app.py:602`). The flag refuses the `--plain` combination rather than silently opening a surface the plain loop does not have (`src/paa/cli/chat.py:364-368`).
 
 ## Inputs and outputs
 
@@ -84,4 +84,4 @@ Ctrl+B and `/console` from the chat (`src/paa/tui/chat/app.py:302`), and `paa ch
 - [`modules/skills.md`](skills.md) — the skill adapter and registry the extensions panel merges.
 - [`modules/marketplace.md`](marketplace.md) — the five gates and the package rows.
 - [`../adr/0052-manifest-slots-overlays-tighten-only.md`](../adr/0052-manifest-slots-overlays-tighten-only.md) — the tighten-only overlay rule the pipeline fork rides.
-- Pilot suite: `tests/tui/test_console_app.py:180` (doors), `tests/tui/test_console_app.py:245` (install through the gates), `tests/tui/test_console_app.py:405` (fork), `tests/tui/test_console_app.py:537` (conformance); service suite: `tests/tui/test_console_service.py:398` (install/activate, zero-trace refusal).
+- Pilot suite: `tests/tui/test_console_app.py:181` (doors), `tests/tui/test_console_app.py:246` (install through the gates), `tests/tui/test_console_app.py:405` (fork), `tests/tui/test_console_app.py:537` (conformance); service suite: `tests/tui/test_console_service.py:398` (install/activate, zero-trace refusal).

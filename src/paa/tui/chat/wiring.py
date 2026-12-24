@@ -346,11 +346,14 @@ def _extension_surface(runtime: Runtime) -> ChatExtensionSurface | None:
     installed skills and MCP-tool rows, policy-filtered, dispatchable
     through the ``@use-skill`` convention — so a capability installed or
     activated through this app's own Loop Console is dispatchable in the
-    chat that installed it, not only on the ACP door. The one operator
-    decision this front cannot make itself is settled conservatively:
-    ``allow_unverified=False`` — the chat front is a *consumer* of
-    installed capabilities, not an installer (the console's install flow
-    carries its own opt-in per action). A substrate without the extension
+    chat that installed it, not only on the ACP door. The chat front is a
+    *consumer* of installed capabilities, not an installer. Its
+    ``allow_unverified=False`` setting configures the extension surface's
+    PackageInstaller if that install API is used; it is not a second signature
+    check in the dispatch path. Turn dispatch separately checks active registry
+    membership and the current permission grants before invoking an adapter.
+    The Loop Console is the install door and carries explicit, per-install
+    typed consent for unverified packages. A substrate without the extension
     stack degrades to ``None``: the turn stays exactly what it always was.
     """
     try:

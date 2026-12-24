@@ -33,7 +33,7 @@ modality profile (`_context_for`, `src/paa/agents/orchestrator.py:485`).
   (`context_agents.py:377`).
 - If the result is `HARD_STOP_ESCALATE_TO_USER` (insufficient density), emits
   `AWAITING_HUMAN_ATTESTATION` and returns (`src/paa/pipelines/builtin.py:713`).
-- Otherwise emits `CONTEXT_HYDRATED` with the packet (`src/paa/pipelines/builtin.py:724`).
+- Otherwise emits `CONTEXT_HYDRATED` with the packet (`src/paa/pipelines/builtin.py:881`).
 
 Every emit re-projects (`project()`) so the next phase reads current state.
 
@@ -50,8 +50,8 @@ Every emit re-projects (`project()`) so the next phase reads current state.
   `required_permissions`, `path`, `risk_profile`, `always_human_gate`) which
   are preserved by `_normalise` (`reasoning.py:156`).
 - Validates `len(steps) <= profile.max_plan_nodes()`; raises
-  `RecursionGuardError` if exceeded (`src/paa/pipelines/builtin.py:348`).
-- Emits `PLAN_COMPILED` (`src/paa/pipelines/builtin.py:364`).
+  `RecursionGuardError` if exceeded (`src/paa/pipelines/builtin.py:434`).
+- Emits `PLAN_COMPILED` (`src/paa/pipelines/builtin.py:450`).
 
 ## Phase 4 — Policy check
 

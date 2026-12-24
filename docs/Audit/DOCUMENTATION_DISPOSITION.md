@@ -10,7 +10,7 @@ Author: agent-23 (100% of 559 markdown files triaged programmatically — link c
 | **F-23-02 (High)** ROADMAP "Where things stand" (2026-11-06, commit 4ac96db) claims "coder not ledger-integrated", "no mandates", "52K lines / 3,145 tests" — all false in the current tree (111,338 src LOC, 309 test files); README:252 still calls ROADMAP the plan of record | docs/ROADMAP.md | UPDATE: regenerate the status section from measured facts |
 | **F-24-02 (Medium)** VISION Horizon 0 still claims an "experimental ACP server" built — text referring to code that never existed pre-W7, never reconciled | docs/VISION.md | UPDATE (bundle with F-23-01) |
 | **F-23-06 (Medium)** `docs/architecture/repository-map.md` omits ~11 post-W5 subsystems (pipelines, acp, mcp, recorder, thread, effects, evals, docssite…) and carries pre-rollback-insertion line anchors | repository-map.md | UPDATE |
-| **F-23-07 (Medium)** `docs/security/` still says "Observability is untested" vs 190+ observability tests; docs/README.md:178's pointer to that staleness is itself stale | docs/security/*, docs/README.md | UPDATE |
+| **F-23-07 (Medium)** `docs/security/` still says "Observability is untested" vs 190+ observability tests; docs/README.md:179 now records observability coverage and the persisted run projection | docs/security/*, docs/README.md | UPDATE |
 | **F-23-05 (Medium)** `docs/plans/` vs `docs/plans and audits/`: w3–w5 byte-identical; w6–w9 citation-drifted; docs/README.md:146 links the **stale** "plans and audits" copy of MCP_AND_PLUGINS.md (claims DockerSandbox implements `open()`, contradicting ADR-0006) | both plan trees | MERGE + ARCHIVE the snapshot folder (never delete); fix the index link |
 
 ## ADR state
