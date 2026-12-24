@@ -255,7 +255,7 @@ _COMMANDS: Final[tuple[_CommandSpec, ...]] = (
     ),
     _CommandSpec(
         name="/help",
-        help_text="list the slash commands",
+        help_text="list the slash commands (start with // to send a literal /)",
         display="help — list the slash commands",
         slash=lambda chat, argument: chat.show_help(),
         palette=lambda chat: chat.show_help,
@@ -373,7 +373,7 @@ class ChatApp(App[None]):
     #msg-stream { width: 1fr; }
     #rail { width: 36; }
     #prompt {
-        dock: bottom; height: 1; border: none; padding: 0 1;
+        dock: bottom; height: auto; min-height: 1; max-height: 8; border: none; padding: 0 1;
         background: transparent; color: $foreground;
     }
     #prompt:focus { background: $surface; }
@@ -839,7 +839,11 @@ class ChatApp(App[None]):
     # -- turns -------------------------------------------------------------------
 
     async def handle_input(self, text: str) -> None:
-        """One submitted line: slash command or a chat turn."""
+        """One submitted message: slash command or a chat turn."""
+        if text.lstrip().startswith("//"):
+            # Escape: "//path" sends the literal message "/path" (#121).
+            await self.send_turn(text.replace("/", "", 1))
+            return
         if text.startswith("/"):
             await self._dispatch_slash(text)
             return

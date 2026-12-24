@@ -49,15 +49,15 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 
 ## Execution paths traced
 
-1. **Turn drive (TUI)**: ChatScreen.on_input_submitted (screens.py:185-201) -> ChatApp.handle_input/send_turn (src/paa/tui/chat/app.py:841-882: streaming guard, breaker guard, user+assistant blocks, `asyncio.create_task(_drive_turn)`) -> ChatService.send (service.py:243-302: resume fold, per-turn facade mint, extensions snapshot) -> ChatLoop.run (src/paa/chat/loop.py:1038-1212: PROPOSED -> recall -> episodic -> bundle -> think -> skill rounds -> remember x2 -> COMPLETED; CancelledError -> shielded CANCELLED; Exception -> turn_failed + FAILED result) -> UI finalize/system lines (src/paa/tui/chat/app.py:893-935).
-2. **Streaming sink**: src/paa/chat/loop.py:1049-1056 (collected deltas only when `settings.streaming and on_delta`) -> src/paa/tui/chat/app.py:936-962 throttled sink (~30 ms) -> MessageStream.update_streaming (widgets.py:284-292, sanitize of joined buffer) -> finalize_streaming/mark_cancelled (widgets.py:294-312, no-op when no live block).
-3. **Cancellation**: Esc (src/paa/tui/chat/app.py:413) -> task.cancel() -> src/paa/chat/loop.py:1182-1191 shielded `turn_cancelled` -> re-raise -> src/paa/tui/chat/app.py:893-905 mark_cancelled + "stopped" microcopy. Plain-mode equivalent: plain.py:272-354 (Ctrl+C cancels the concurrent future, awaits the shielded write to completion).
-4. **Persistence/continuity**: session.py fold/list (211-289, 534-573); resume transcript from cold lake (src/paa/tui/chat/app.py:673-723, channel-wide scan bounded by session matches, not rows); plain mode deliberately does not replay (plain.py:207-212).
+1. **Turn drive (TUI)**: ChatScreen.on_composer_submitted (screens.py:207-228) -> ChatApp.handle_input/send_turn (src/paa/tui/chat/app.py:697-737: streaming guard, breaker guard, user+assistant blocks, `asyncio.create_task(_drive_turn)`) -> ChatService.send (service.py:243-302: resume fold, per-turn facade mint, extensions snapshot) -> ChatLoop.run (src/paa/chat/loop.py:1038-1212: PROPOSED -> recall -> episodic -> bundle -> think -> skill rounds -> remember x2 -> COMPLETED; CancelledError -> shielded CANCELLED; Exception -> turn_failed + FAILED result) -> UI finalize/system lines (src/paa/tui/chat/app.py:739-789).
+2. **Streaming sink**: src/paa/chat/loop.py:1049-1056 (collected deltas only when `settings.streaming and on_delta`) -> src/paa/tui/chat/app.py:791-813 throttled sink (~30 ms) -> MessageStream.update_streaming (widgets.py:284-292, sanitize of joined buffer) -> finalize_streaming/mark_cancelled (widgets.py:294-312, no-op when no live block).
+3. **Cancellation**: Esc (src/paa/tui/chat/app.py:1460-1466) -> task.cancel() -> src/paa/chat/loop.py:1182-1191 shielded `turn_cancelled` -> re-raise -> src/paa/tui/chat/app.py:739-788 mark_cancelled + "stopped" microcopy. Plain-mode equivalent: plain.py:272-354 (Ctrl+C cancels the concurrent future, awaits the shielded write to completion).
+4. **Persistence/continuity**: session.py fold/list (211-289, 534-573); resume transcript from cold lake (src/paa/tui/chat/app.py:539-584, channel-wide scan bounded by session matches, not rows); plain mode deliberately does not replay (plain.py:207-212).
 5. **Memory integration call sites**: facade.recall (src/paa/chat/loop.py:625-635, MEMORY_RECALL_CONSULTED), episodic_turns fence (718-747), remember (637-716, user extracted / assistant episodic-only), _consult_semantic probes (796-825), quarantine exclusion (807-814; context_bundle.py:423-424).
 6. **Skill feedback loop**: parse_skill_directive (src/paa/chat/loop.py:275-299) -> bounded rounds (1117-1139) -> dispatch_skill (extensions.py:863-964: TOOL_CALL_PROPOSED -> USA dispatch -> TOOL_CALL_DENIED/FAILED/after) -> render_skill_result (344-363, bounded 4000 chars).
 7. **Console install/activate**: screens.py:990-1086 -> ConsoleService.install (console.py:448-465) -> ChatExtensionSurface.install (extensions.py:515-616, five gates, zero-trace refusal).
 8. **Dashboard TUI (`paa tui`)**: run_tui loop (src/paa/tui/runner.py:850-966) -> dispatch (dispatcher.py:53-186) -> _execute gate/new/drive (672-778) -> clear_human_gate (orchestrator.py:1182-1253).
-9. **Edge traces**: 10k-turn resume (bounded transcript window, widgets virtualization, full-lineage fold per send); huge paste (render bounded at 100k chars, prompt unbounded — src/paa/chat/loop.py:1075-1081); multibyte/CJK (render.py sanitize + Text.wrap display cells); rapid Enter (screens.py:185-201 clears input, sync guard in send_turn); tool output echo (sanitize at every block boundary — except plain deltas, see F-18-04).
+9. **Edge traces**: 10k-turn resume (bounded transcript window, widgets virtualization, full-lineage fold per send); huge paste (render bounded at 100k chars, prompt unbounded — src/paa/chat/loop.py:1075-1081); multibyte/CJK (render.py sanitize + Text.wrap display cells); rapid Enter (screens.py:207-228 clears input, sync guard in send_turn); tool output echo (sanitize at every block boundary — except plain deltas, see F-18-04).
 
 ## Findings
 
@@ -135,13 +135,13 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: performance
 - Component: paa.tui.chat.screens
-- Location: src/paa/tui/chat/screens.py:565-572 (`on_input_changed` -> `run_worker(self.refresh_ledger(), exclusive=True)` per keystroke), screens.py:511-548 (`refresh_ledger` = full `session_events()` read + `verify_chain()`), src/paa/ledger/store.py:536-585 (verify_chain re-reads the whole lineage and re-hashes every event), screens.py:511-548 (every event added to the DataTable, no cap)
-- Root cause: The filter is implemented as a full refresh, and the app's own comment calls the fill "cheap, local" (screens.py:565) — it is O(lineage) twice per keystroke (one read for the table, a second read + N hash recomputations inside verify_chain).
+- Location: src/paa/tui/chat/screens.py:572-579 (`on_input_changed` debounces and filters the cached snapshot), screens.py:518-550 (`refresh_ledger` reads and verifies the lineage once before storing the rows), src/paa/ledger/store.py:536-585 (`verify_chain` performs the one-time lineage verification), screens.py:518-550 (the verified rows populate the DataTable).
+- Root cause: The earlier audit snapshot predates PR #66. The current screen caches the verified rows and debounces local filtering, so keystrokes do not re-read the lineage.
 - Trigger: The skill's own edge case: a 10k-message session (~60k events incl. consults), then typing a 10-character filter.
 - Expected: Filter the already-loaded rows in memory; verify on mount/refresh key only; cap or virtualize the table.
-- Actual: Event-loop starvation on long conversations — each keystroke blocks the UI on DB reads and hashing; memory grows with the whole lineage in a DataTable.
+- Actual: The resolved implementation filters the cached rows locally; the historical per-keystroke database read and verification are no longer present.
 - Impact: The ledger screen — the "explain why" view — becomes unusable exactly on the sessions where it matters most.
-- Recommended fix: Cache events + verdict; filter client-side; recompute only on `r`.
+- Recommended fix: Already implemented by PR #66; retain the cached-snapshot and debounce behaviour.
 - Missing test: A long-lineage refresh test asserting keystrokes do not re-trigger `read_correlation`/`verify_chain` (a call-count assertion would fail immediately).
 
 ### [F-18-07] Every send re-folds the whole session lineage: O(n) per turn, O(n^2) over a conversation
@@ -221,7 +221,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: likely
 - Category: robustness / ux
 - Component: paa.tui.chat.screens / app
-- Location: src/paa/tui/chat/screens.py:193-197 (`run_worker(setup_session())`, no error guard: `create_session` can raise on a ledger outage), screens.py:221 (`run_worker(self._submit(text))` — slash-command coroutines like `show_context`/`export_transcript`/`model_command` only partially catch), screens.py:448-452 (`MemoryScreen.refresh_memory` can raise from `memory_snapshot`), screens.py:370-374 (`SessionsScreen.refresh_sessions`), src/paa/tui/chat/app.py:1139-1204 (`show_context` catches per-fact errors but not bundle failures)
+- Location: src/paa/tui/chat/screens.py:197-197 (`run_worker(setup_session())`, no error guard: `create_session` can raise on a ledger outage), screens.py:221 (`run_worker(self._submit(text))` — slash-command coroutines like `show_context`/`export_transcript`/`model_command` only partially catch), screens.py:448-452 (`MemoryScreen.refresh_memory` can raise from `memory_snapshot`), screens.py:370-374 (`SessionsScreen.refresh_sessions`), src/paa/tui/chat/app.py:1139-1204 (`show_context` catches per-fact errors but not bundle failures)
 - Root cause: `run_worker` defaults to `exit_on_error=True` in Textual, and none of the call sites pass a guard; only the turn path (src/paa/tui/chat/app.py:876-928) and console flows wrap their errors. The deliberate design (errors.py microcopy, "raw traceback never reaches the screen", src/paa/tui/chat/app.py:20-21) is enforced on the turn loop but not on the mount/slash/screen-refresh paths.
 - Trigger: Ledger/DB hiccup while opening memory/sessions screens, or a raising `/context` re-computation.
 - Expected: The named-refusal microcopy treatment used everywhere else.
@@ -244,18 +244,20 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Recommended fix: Add `mark_failed()` rendering the failure glyph in the block; use `finalize_streaming` only for completed replies.
 - Missing test: Pilot test asserting distinct rendered state for a failed turn.
 
-### [F-18-14] Exit mid-turn in the TUI: no confirmation, no cancel-then-write ordering guarantee; the turn can end as an outcome-less PROPOSED
+### [F-18-14 — superseded] Quit awaits active-turn cleanup before exiting
 - Severity: Low
 - Confidence: likely
 - Category: consistency
 - Component: paa.tui.chat.app / paa.chat.loop
-- Location: src/paa/tui/chat/app.py:1565-1568 (`action_quit` -> `self.exit()` without checking `self._turn_task`), src/paa/chat/loop.py:1182-1191 (the shielded `turn_cancelled` write runs as a detached inner task once the awaiting task is cancelled again)
-- Root cause: Quitting while streaming relies on loop shutdown to cancel the turn task; if cancellation lands during the shielded journal write, `asyncio.shield` keeps the write alive only while the loop lives. On immediate app exit the pending write can be destroyed, leaving `CHAT_TURN_PROPOSED` with no outcome (the exact state the comment at src/paa/chat/loop.py:1183-1187 tries to prevent). The recovery sweep deliberately skips chat lineages (tests/chat/test_loop.py:253-283), so the row stays outcome-less; the plain surface prints a resume hint (plain.py:194-197) but the TUI prints nothing.
+- Location: src/paa/tui/chat/app.py:1310-1313 (`action_quit` awaits `_stop_turn()` before calling `self.exit()`), src/paa/chat/loop.py:1211-1217 (the turn-cancellation path awaits the journal write before returning).
+- Root cause: Quitting while streaming relies on loop shutdown to cancel the turn task; if cancellation lands during the shielded journal write, `asyncio.shield` keeps the write alive only while the loop lives. On immediate app exit the pending write can be destroyed, leaving `CHAT_TURN_PROPOSED` with no outcome (the exact state the comment at src/paa/chat/loop.py:1106-1110 tries to prevent). The recovery sweep deliberately skips chat lineages (tests/chat/test_loop.py:253-283), so the row stays outcome-less; the plain surface prints a resume hint (plain.py:167-172) but the TUI prints nothing.
+- Location: src/paa/tui/chat/app.py:1411-1414 (`action_quit` -> `self.exit()` without checking `self._turn_task`), src/paa/chat/loop.py:1182-1191 (the shielded `turn_cancelled` write runs as a detached inner task once the awaiting task is cancelled again)
+- Root cause: Quitting while streaming relies on loop shutdown to cancel the turn task; if cancellation lands during the shielded journal write, `asyncio.shield` keeps the write alive only while the loop lives. On immediate app exit the pending write can be destroyed, leaving `CHAT_TURN_PROPOSED` with no outcome (the exact state the comment at src/paa/chat/loop.py:1183-1187 tries to prevent). The recovery sweep deliberately skips chat lineages (tests/chat/test_loop.py:253-283), so the row stays outcome-less; the plain surface prints a resume hint (plain.py:167-172) but the TUI prints nothing.
 - Trigger: Ctrl+C / /quit while a reply streams.
 - Expected: Cancel the turn, await it, then exit; surface the interrupted-turn fact on next resume.
 - Actual: Race window (small but real); no recovery instruction on the TUI path.
 - Impact: Ledger shows a turn that "crashed" when the operator left; UI/ledger mismatch until manual inspection.
-- Recommended fix: `action_quit` should cancel `_turn_task`, await it (it awaits the shielded write), then exit; optionally note unfinished turns in the resume system line.
+- Recommended fix: The current implementation already awaits active-turn cleanup before exiting; no further code change is indicated by this finding.
 - Missing test: Pilot quit-mid-turn test asserting the CANCELLED row exists after app shutdown.
 
 ### [F-18-15] Cancelled turns leave no recoverable trace in the conversation after restart, while the UI claims the partial reply is "not lost"
@@ -386,7 +388,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 
 ## Tests inspected
 
-- tests/chat/test_loop.py (419 LOC) — real end-to-end on the shipped echo seam: two-turn recall proof, ledger-before-effect ordering, payload discipline (secret never in payloads), token budget, cancel-mid-stream incl. recovery-sweep interaction (252-282), failure redaction, facade shape, streaming on/off. Strong.
+- tests/chat/test_loop.py (419 LOC) — real end-to-end on the shipped echo seam: two-turn recall proof, ledger-before-effect ordering, payload discipline (secret never in payloads), token budget, cancel-mid-stream incl. recovery-sweep interaction (253-283), failure redaction, facade shape, streaming on/off. Strong.
 - tests/chat/test_chat_events.py (612) — golden payloads, discriminator idempotency, phase inertness, tier-fold immunity, store round-trip, recovery sweep chat lineages. Strong.
 - tests/chat/test_sessions.py (484) — episodic fence refusal rows, semantic-global with provenance, resume/end/list, total fold, replay properties, journal idempotency. Strong.
 - tests/chat/test_context_bundle.py (257) + test_overlay_slot.py (104) — golden determinism, budget, quarantine exclusion, provider-slot swap. Strong.
