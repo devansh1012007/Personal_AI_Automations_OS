@@ -656,6 +656,7 @@ async def chat_conformance(tmp_path: Path) -> ConformanceReport:
             recalled_facts: list[dict[str, Any]],
             recent_turns: list[dict[str, Any]],
             token_ceiling: int,
+            query: str | None = None,
         ) -> ChatContextBundle:
             observed_ceilings.append(token_ceiling)
             return build_context_bundle(
@@ -663,6 +664,7 @@ async def chat_conformance(tmp_path: Path) -> ConformanceReport:
                 recalled_facts=recalled_facts,
                 recent_turns=recent_turns,
                 token_ceiling=token_ceiling,
+                query=query,
             )
 
         dir_four = tmp_path / "four"

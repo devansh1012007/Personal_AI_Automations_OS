@@ -120,7 +120,7 @@ Tests inspected (see §Tests inspected): tests/sandbox/ (9 files + conftest, 4,4
 - Confidence: confirmed
 - Category: security / consistency
 - Component: paa.sandbox.base
-- Location: src/paa/sandbox/base.py:347-354 (`if len(self.env) > 40 and "SYSTEMROOT" in upper and "USERPROFILE" in upper`)
+- Location: src/paa/sandbox/base.py:355-362 (`if len(self.env) > 40 and "SYSTEMROOT" in upper and "USERPROFILE" in upper`)
 - Root cause: the heuristic requires both `SYSTEMROOT` and `USERPROFILE`, which a POSIX `dict(os.environ)` copy does not contain. A >40-variable Linux env splat — the same mistake the tripwire exists to catch — passes silently into `build_child_env` (src/paa/sandbox/base.py:730 merges the allowlist last, so every secret in the copy reaches the child).
 - Trigger: a caller doing `SandboxSpec(env=dict(os.environ))` on a POSIX host. The coder bash tool is protected by its own 64-entry bound (shell_tools.py:127, 235–236); `SandboxSpec` callers without their own bound are not.
 - Expected: a platform-neutral tripwire signal (e.g. large env containing `PATH`/`HOME` with an explicit override), or the same refusal on both platforms.
@@ -148,7 +148,7 @@ Tests inspected (see §Tests inspected): tests/sandbox/ (9 files + conftest, 4,4
 - Confidence: confirmed
 - Category: consistency / docs
 - Component: paa.config.SandboxSettings
-- Location: src/paa/config.py:488-489 (declaration, docstring "Deny network egress unless the skill holds ``PERM_NET_EGRESS``"); no reader anywhere (grep over src: the only occurrence is the definition). Actual denial is carried by `SandboxSpec.allow_network=False` default (src/paa/sandbox/base.py:245) and the Docker backend's `--network none` (docker_backend.py:1047-1049).
+- Location: src/paa/config.py:608-609 (declaration, docstring "Deny network egress unless the skill holds ``PERM_NET_EGRESS``"); no reader anywhere (grep over src: the only occurrence is the definition). Actual denial is carried by `SandboxSpec.allow_network=False` default (src/paa/sandbox/base.py:245) and the Docker backend's `--network none` (docker_backend.py:928-930).
 - Trigger: an operator sets `PAA_SANDBOX__DEFAULT_DENY_NETWORK=false` expecting allow-by-default (or documents reliance on it).
 - Expected: either the setting participates in spec construction or it is removed/renamed with a docstring pointing at the real mechanism.
 - Actual: flipping it changes nothing; network denial is structural, not configured.
