@@ -251,7 +251,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: likely
 - Category: consistency
 - Component: paa.tui.chat.app / paa.chat.loop
-- Location: src/paa/tui/chat/app.py:1565-1569 (`action_quit` -> `self.exit()` without checking `self._turn_task`), src/paa/chat/loop.py:1182-1191 (the shielded `turn_cancelled` write runs as a detached inner task once the awaiting task is cancelled again)
+- Location: src/paa/tui/chat/app.py:1565-1568 (`action_quit` -> `self.exit()` without checking `self._turn_task`), src/paa/chat/loop.py:1182-1191 (the shielded `turn_cancelled` write runs as a detached inner task once the awaiting task is cancelled again)
 - Root cause: Quitting while streaming relies on loop shutdown to cancel the turn task; if cancellation lands during the shielded journal write, `asyncio.shield` keeps the write alive only while the loop lives. On immediate app exit the pending write can be destroyed, leaving `CHAT_TURN_PROPOSED` with no outcome (the exact state the comment at src/paa/chat/loop.py:1183-1187 tries to prevent). The recovery sweep deliberately skips chat lineages (tests/chat/test_loop.py:253-283), so the row stays outcome-less; the plain surface prints a resume hint (plain.py:194-197) but the TUI prints nothing.
 - Trigger: Ctrl+C / /quit while a reply streams.
 - Expected: Cancel the turn, await it, then exit; surface the interrupted-turn fact on next resume.
