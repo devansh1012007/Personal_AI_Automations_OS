@@ -5,6 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
 
 ## Unreleased
 
+### Security
+
+- The gVisor runtime for sandbox workers (`runsc`) no longer sets `--host-uds=all`. If you copied
+  `deploy/docker/daemon.json`, remove that argument from `/etc/docker/daemon.json` and restart
+  Docker. A `paa` daemon run under gVisor should use the new `runsc-uds` runtime (#84).
+
 - `paa tui`: command errors are shown in the error colour without literal `[red]` tags, and a failed
   `drive` now shows its error (#118).
 
