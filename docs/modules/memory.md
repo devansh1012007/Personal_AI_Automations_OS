@@ -53,10 +53,10 @@ stricter than the nightly curator's consolidation** (`curator.py` groups on
 `(entity, predicate, object)` alone): a cross-domain or cross-scope pair stays
 two live facts until the nightly run folds them under the broader key — not a
 system invariant. `supersede` links versions (refuses cycles)
-(`memory/facts.py:1156`). `supersession_chain` walks
-back with visited-set guard (`memory/facts.py:1218`). `query_facts` filters decayed confidence
+(`memory/facts.py:1172`). `supersession_chain` walks
+back with visited-set guard (`memory/facts.py:1234`). `query_facts` filters decayed confidence
 in Python (derived, can't push to SQL), bounded `max_scan=10_000`
-(`memory/facts.py:1240`).
+(`memory/facts.py:1256`).
 
 `resolve_entity` (`memory/facts.py:522`) is a three-rung ladder — exact → alias → fuzzy —
 and the **gate is the authority**: a Python character-trigram Jaccard
@@ -151,7 +151,7 @@ callable`.
 
 ## Runtime behavior
 
-- Decay sweep runs as the first curator phase on the daemon's 6h maintenance interval (`src/paa/memory/curator.py:263`).
+- Decay sweep runs as the first curator phase on the daemon's 6h maintenance interval (`src/paa/memory/curator.py:245`).
 - Confidence computed lazily at read time (not stored) — a two-year-old fact is
   not treated as freshly verified (`context_agents.py:236`).
 - Facts are immutable: supersede links versions; chain walkable backwards.

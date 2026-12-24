@@ -37,7 +37,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import structlog
@@ -372,7 +372,7 @@ class DockerSandbox(Sandbox):
             raise
         return proc.returncode if proc.returncode is not None else -1, stdout, err
 
-    def host_path(self, path: Path | str) -> Path:
+    def host_path(self, path: Path | str) -> PurePosixPath:
         """Translate a path this process knows into one the *host* knows.
 
         The Docker daemon resolves a bind mount's source against the host
@@ -386,6 +386,12 @@ class DockerSandbox(Sandbox):
         :attr:`SandboxSettings.host_path_pairs` wins. No map means the paths
         are the same, which is the correct answer when the runtime is not
         containerised.
+
+        The answer is a :class:`PurePosixPath` because the daemon's contract
+        is POSIX: a bind-mount source is a Linux path even when the CLI that
+        hands it over runs on Windows or macOS, where a concrete ``Path``
+        would render with the *host's* separators (backslashes on Windows) and
+        the daemon would be handed a mount it cannot resolve.
 
         A malformed map raises :class:`SandboxError` rather than quietly
         skipping the entry. Quietly skipping it is the *worse* failure: the
@@ -420,8 +426,8 @@ class DockerSandbox(Sandbox):
                 best_host = host
                 best_suffix = suffix
         if best_inside is None:
-            return Path(raw)
-        return Path(best_host + best_suffix)
+            return PurePosixPath(raw)
+        return PurePosixPath(best_host + best_suffix)
 
     @property
     def name(self) -> str:
@@ -964,25 +970,36 @@ class DockerSandbox(Sandbox):
         # the path the runtime knows it by. HOME and TMPDIR have to name the
         # container's path or they point at a directory that does not exist
         # there, and a tool that writes to "its home" writes nowhere.
-        for key, value in sorted(
+        child_env = dict(
             build_child_env(
                 spec,
                 workspace=_CONTAINER_WORKSPACE,
                 # P2-3: the operator's cross-process recursion ceiling.
                 recursion_ceiling=self._settings.absolute_recursion_ceiling,
-            ).items()
-        ):
-            if key in _WINDOWS_ONLY_ENV_KEYS:
-                continue  # Windows-only bootstrap keys are meaningless in Linux
-            if key == "PATH" and _is_windows_path_value(value):
-                # The Windows bootstrap env's PATH names Windows directories
-                # (drive letters, backslashes) — unusable in a Linux container
-                # and a leak of the host toolchain's shape. PATH cannot join
-                # the strip set above: a Linux container needs one, so the
-                # Windows-shaped value is *remapped*. A PATH the caller
-                # allowlisted deliberately (``spec.env``) is not
-                # Windows-shaped and passes through untouched.
-                value = _CONTAINER_DEFAULT_PATH
+            )
+        )
+        for key in _WINDOWS_ONLY_ENV_KEYS:
+            # Windows-only bootstrap keys are meaningless in Linux.
+            child_env.pop(key, None)
+        if "PATH" in child_env and _is_windows_path_value(child_env["PATH"]):
+            # The Windows bootstrap env's PATH names Windows directories
+            # (drive letters, backslashes) — unusable in a Linux container
+            # and a leak of the host toolchain's shape. PATH cannot join
+            # the strip set above: a Linux container needs one, so the
+            # Windows-shaped value is *remapped*. A PATH the caller
+            # allowlisted deliberately (``spec.env``) is not
+            # Windows-shaped and passes through untouched.
+            child_env["PATH"] = _CONTAINER_DEFAULT_PATH
+        # A Windows host's ``build_child_env`` takes the Windows branch, which
+        # points TEMP/TMP at the workspace instead of HOME/TMPDIR (the scratch
+        # convention of a Windows child) — and the strip above removed them.
+        # The container is Linux, so a Windows host must not leave it without
+        # a home or a scratch directory: restore both, naming the *container's*
+        # workspace. On a POSIX host these keys are already present and the
+        # ``setdefault`` is a no-op.
+        child_env.setdefault("HOME", str(_CONTAINER_WORKSPACE))
+        child_env.setdefault("TMPDIR", str(_CONTAINER_WORKSPACE))
+        for key, value in sorted(child_env.items()):
             args += ["--env", f"{key}={value}"]
 
         return args

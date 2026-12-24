@@ -53,7 +53,7 @@ is durable before any work (`orchestrator.py` docstring).
    - `BoundedContextGatherer.compile()` packs within `token_ceiling` (1500).
 4. If `routing_directive == HARD_STOP_ESCALATE_TO_USER` → emit
    `AWAITING_HUMAN_ATTESTATION` (parks; `src/paa/pipelines/builtin.py:713`), return.
-5. Emit `CONTEXT_HYDRATED` with `context_packet` (`src/paa/pipelines/builtin.py:724`).
+5. Emit `CONTEXT_HYDRATED` with `context_packet` (`src/paa/pipelines/builtin.py:881`).
 
 ### 4. Plan — compile execution steps
 
@@ -68,8 +68,8 @@ is durable before any work (`orchestrator.py` docstring).
    - `_normalise()` preserves passthrough keys (`command`, `required_permissions`,
      `path`, `risk_profile`, ...) — security requirement (`:156`).
    - Validate `len(steps) <= max_plan_nodes()`; else `RecursionGuardError`
-     (`src/paa/pipelines/builtin.py:348`).
-4. Emit `PLAN_COMPILED` with `execution_steps` + `step_requirements` (`src/paa/pipelines/builtin.py:364`).
+     (`src/paa/pipelines/builtin.py:434`).
+4. Emit `PLAN_COMPILED` with `execution_steps` + `step_requirements` (`src/paa/pipelines/builtin.py:450`).
 
 ### 5. Policy — deterministic risk gate
 

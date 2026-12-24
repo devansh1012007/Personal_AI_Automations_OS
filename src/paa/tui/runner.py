@@ -50,6 +50,7 @@ from rich.markup import escape
 from rich.text import Text
 
 from paa import __version__
+from paa.core.approver import asserted_approver
 from paa.core.types import ComplexityModality, CorrelationId, EventType
 from paa.improvement.reflection import reflection_health
 from paa.ledger.replay import TaskPhase
@@ -757,7 +758,10 @@ async def _execute(rt: Any, result: CommandResult, drive: _DriveSlot) -> Command
             # rationale rides clear_human_gate into the ledger record.
             note: str | None = args.get("note")
             state = await rt.orchestrator.clear_human_gate(
-                _parse_correlation_id(cid_raw), approved=approved, note=note
+                _parse_correlation_id(cid_raw),
+                approved=approved,
+                note=note,
+                approver=asserted_approver(),
             )
             return CommandOutput(f"gate cleared: {state.phase.value}")
         case CommandKind.QUIT:
