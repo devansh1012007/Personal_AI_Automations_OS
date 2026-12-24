@@ -150,7 +150,7 @@ PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
         "class PlannerContextBuilder",
     ),
     ("docs/architecture/component-interactions.md", "reasoning.py:89", "class StrategicPlanner"),
-    ("docs/architecture/component-interactions.md", "policy.py:256", "async def handle("),
+    ("docs/architecture/component-interactions.md", "policy.py:419", "async def handle("),
     # The doors the module docs name.
     ("docs/modules/daemon.md", "runtime.py:1002", "async def boot_recovery"),
     ("docs/modules/ledger.md", "runtime.py:1043", "async def build("),
