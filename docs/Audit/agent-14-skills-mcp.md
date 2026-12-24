@@ -73,10 +73,10 @@ Docs read: `docs/MCP_AND_PLUGINS.md` (structure + sections on policy/secrets/iso
 - Confidence: confirmed
 - Category: security / docs
 - Component: skills (usa, contracts) + config
-- Location: src/paa/config.py:482-484; src/paa/skills/contracts.py:578-580; src/paa/skills/usa.py:168-259 (no risk_profile read); only consumer of the setting is src/paa/agents/policy.py:397 (plan steps, not skills)
+- Location: src/paa/config.py:494; src/paa/skills/contracts.py:578-580; src/paa/skills/usa.py:168-259 (no risk_profile read); only consumer of the setting is src/paa/agents/policy.py:397 (plan steps, not skills)
 - Root cause: `PolicySettings.always_gate_risk_profile` is documented as "Skills at or above this risk profile always demand a human gate, regardless of mode", and `SkillContract.risk_profile`'s docstring says it is "Compared against :attr:`~paa.config.PolicySettings.always_gate_risk_profile`". No code path performs that comparison. `UnifiedSkillAdapter.dispatch` reads only `mode.granted` (usa.py:179); the MCP server's ceiling is non-trivial only under LOCKDOWN (src/paa/mcp/server.py:802-812); the McpServerAdapter gate is subset-of-grants only (src/paa/skills/adapters/mcp.py:588-600, 818).
 - Trigger: install/run any skill whose contract declares `risk_profile: 1.0` (self-declared, or the hardcoded 0.5 for every MCP tool, src/paa/skills/adapters/mcp.py:718) under the default ASK mode.
-- Expected: a dispatch at or above the gate threshold stops for a human, per config.py:482-484 and the contract docstring.
+- Expected: a dispatch at or above the gate threshold stops for a human, per config.py:494 and the contract docstring.
 - Actual: the value feeds only context/metrics weighting and the planner's plan-step gate (agents/policy.py:397, which scores model-authored plan fields, not skill contracts). Skill dispatch never gates.
 - Impact: the "belt-and-braces over the permission matrix" control advertised in config and contract is a dead letter; combined with ASK granting everything except SCHEMA_MIGRATE (core/types.py:818-819) and `requires_human_gate_for_mutations` having zero consumers (core/types.py:547-550, grep-verified), ASK behaves identically to AUTO for every skill and MCP-server tool. The mode a user selects for caution does not gate the surfaces this audit owns.
 - Recommended fix: implement the comparison in `UnifiedSkillAdapter.dispatch` (and in `MCPServer._require_grants`) against a mode-independent floor; or delete/re-word the config comment and contract docstring so the docs stop claiming a control that is not wired.
