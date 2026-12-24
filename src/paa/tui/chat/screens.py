@@ -641,6 +641,15 @@ class LedgerScreen(Screen[None]):
 
     async def _filter_after_pause(self) -> None:
         await asyncio.sleep(0.18)
+        if not self.is_running:
+            # The debounce can outlive the screen. Teardown closes this
+            # screen's message pump BEFORE its children detach and its
+            # workers are cancelled, so a sleep that lands inside that
+            # window would render into a half-unmounted DOM — the badge
+            # query below raised NoMatches, the worker died, and the app
+            # exited on WorkerFailed (#125). A closed pump means there is
+            # nothing left to render into; the pending filter is moot.
+            return
         self._render_filtered_events()
 
 
