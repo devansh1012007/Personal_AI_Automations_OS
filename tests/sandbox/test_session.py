@@ -48,24 +48,33 @@ CANARY_VALUE = "super-secret-api-key-do-not-leak"
 #: A duplex child: reads lines, echoes them. The smallest child whose *whole
 #: point* is that the pipes stay open — a one-shot ``print`` would pass every
 #: duplex test by accident.
+#:
+#: The protocol is deliberately **bytes** (``sys.stdin.buffer`` /
+#: ``sys.stdout.buffer``): a text-mode child on Windows emits ``\r\n``, and the
+#: byte-exact line assertions below would then be comparing against a
+#: platform-dependent frame. Writing through the binary layer keeps the line
+#: protocol byte-identical on every host (#80's platform matrix).
 _ECHO_CHILD = (
     "import sys\n"
-    "for line in sys.stdin:\n"
-    "    sys.stdout.write('echo:' + line)\n"
-    "    sys.stdout.flush()\n"
+    "for line in sys.stdin.buffer:\n"
+    "    sys.stdout.buffer.write(b'echo:' + line)\n"
+    "    sys.stdout.buffer.flush()\n"
 )
 
 #: A duplex child whose tree has a grandchild that would outlive it: the root
 #: spawns a sleeper, announces the pid (the handshake that proves the tree is
-#: really up), then echoes like ``_ECHO_CHILD``.
+#: really up), then echoes like ``_ECHO_CHILD``. Same bytes rule as
+#: ``_ECHO_CHILD`` — the announcement and the echo must not grow a ``\r`` on
+#: Windows.
 _TREE_ECHO_CHILD = (
     "import subprocess, sys\n"
     "grandchild = subprocess.Popen(\n"
     "    [sys.executable, '-c', 'import time; time.sleep(120)'])\n"
-    "print('grandchild', grandchild.pid, flush=True)\n"
-    "for line in sys.stdin:\n"
-    "    sys.stdout.write('echo:' + line)\n"
-    "    sys.stdout.flush()\n"
+    "sys.stdout.buffer.write(b'grandchild %d\\n' % grandchild.pid)\n"
+    "sys.stdout.buffer.flush()\n"
+    "for line in sys.stdin.buffer:\n"
+    "    sys.stdout.buffer.write(b'echo:' + line)\n"
+    "    sys.stdout.buffer.flush()\n"
 )
 
 #: A child that allocates far past the ceiling the test hands it: the
@@ -74,7 +83,7 @@ _TREE_ECHO_CHILD = (
 _MEMORY_CHILD = (
     "import sys, time\n"
     "blob = bytearray(96 * 1024 * 1024)\n"
-    "print('allocated', flush=True)\n"
+    "sys.stdout.buffer.write(b'allocated\\n')\n"
     "time.sleep(60)\n"
 )
 
@@ -91,16 +100,21 @@ _SAMPLER_AVAILABLE = sample_rss_mb(os.getpid())[2] is not SamplerSource.UNAVAILA
 _TREE_SLEEP_CHILD = (
     "import subprocess, sys, time\n"
     "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
-    "print('ready', flush=True)\n"
+    "sys.stdout.buffer.write(b'ready\\n')\n"
+    "sys.stdout.buffer.flush()\n"
     "time.sleep(120)\n"
 )
 
-#: Prints what it can and cannot see of its environment.
+#: Prints what it can and cannot see of its environment. Bytes, for the same
+#: platform-stability reason as ``_ECHO_CHILD`` (``\r`` would poison the
+#: allowlist comparison below).
 _ENV_CHILD = (
-    "import os\n"
-    "print(os.environ.get('PAA_TEST_HOST_SECRET', '<ABSENT>'))\n"
-    "print(os.environ.get('PAA_SESSION_ALLOWED', '<ABSENT>'))\n"
-    "print('|'.join(sorted(os.environ)))\n"
+    "import os, sys\n"
+    "out = sys.stdout.buffer\n"
+    "out.write(os.environ.get('PAA_TEST_HOST_SECRET', '<ABSENT>').encode() + b'\\n')\n"
+    "out.write(os.environ.get('PAA_SESSION_ALLOWED', '<ABSENT>').encode() + b'\\n')\n"
+    "out.write('|'.join(sorted(os.environ)).encode() + b'\\n')\n"
+    "out.flush()\n"
 )
 
 #: A one-shot whose grandchild outlives it *holding both pipes*: the root
@@ -153,11 +167,21 @@ class LineReader:
                 raise AssertionError("child closed stdout before the expected line")
             self._buffer += chunk
         line, _, self._buffer = self._buffer.partition(b"\n")
-        return line
+        # Belt and braces for the byte-exact asserts: a child that still
+        # prints text-mode on Windows emits ``\r\n``, and the trailing
+        # ``\r`` is frame noise, not content. The children in this file
+        # write bytes; this keeps the reader honest if a future one forgets.
+        return line.rstrip(b"\r")
 
 
 def _pid_is_gone(pid: int) -> bool:
-    """Whether ``pid`` no longer exists — signal 0 is the existence probe."""
+    """Whether ``pid`` no longer exists — signal 0 is the existence probe.
+
+    POSIX-only: on Windows ``os.kill(pid, 0)`` is not an existence probe
+    (it raises ``WinError 87`` and, with a real signal value, terminates the
+    target). The tests that use it are therefore Windows-skipped rather than
+    the probe being faked cross-platform.
+    """
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -170,9 +194,8 @@ def _pid_is_gone(pid: int) -> bool:
 def _pgid_is_gone(pgid: int) -> bool:
     """Whether the process group has no members left.
 
-    The group id is only reusable once *every* member is gone, so a probe
-    that fails proves the whole tree died; a probe that succeeds means a
-    member — maybe one that was meant to die — is still there.
+    POSIX-only by construction (``os.killpg`` has no Windows counterpart at
+    all), which is why every caller below is Windows-skipped.
     """
     try:
         os.killpg(pgid, 0)
@@ -262,6 +285,11 @@ async def _close_regardless(session: SandboxSession) -> None:
 
 
 class TestDuplexEcho:
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="_assert_died_by_kill pins the POSIX signal exit status; the "
+        "Windows teardown's positive exit codes are pinned by test_win32.py",
+    )
     async def test_lines_written_are_echoed_back_under_the_resource_envelope(
         self, tmp_path: Path
     ) -> None:
@@ -472,6 +500,11 @@ class TestCloseLabelsAKilledSession:
 
 class TestKillNineMidStream:
     @pytest.mark.slow
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="POSIX-only machinery: signal.SIGKILL, os.killpg and the "
+        "os.kill(pid, 0) existence probe do not exist on Windows",
+    )
     async def test_kill_nine_reaps_the_tree_and_close_is_a_no_op(
         self, tmp_path: Path
     ) -> None:
@@ -522,6 +555,11 @@ class TestKillNineMidStream:
 
 class TestCloseCancels:
     @pytest.mark.slow
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="_wait_until_tree_gone probes os.killpg (no Windows counterpart) "
+        "and the result asserts the POSIX signal exit status",
+    )
     async def test_close_returns_promptly_and_kills_the_tree(
         self, tmp_path: Path
     ) -> None:
@@ -554,6 +592,11 @@ class TestCloseCancels:
 
 class TestWallClockDeadline:
     @pytest.mark.slow
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="_wait_until_tree_gone probes os.killpg (no Windows counterpart) "
+        "and the result asserts the POSIX signal exit status",
+    )
     async def test_an_idle_session_tree_times_out(self, tmp_path: Path) -> None:
         """``timeout_seconds`` on a session is a lifetime budget.
 
@@ -593,6 +636,14 @@ class TestMemoryCeiling:
         reason="no RSS sampler tier works on this host, so the session's "
         "memory ceiling is honestly not enforced (see SamplerSource "
         "tiers) and a breach-kill test would hang waiting for it",
+    )
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="the Windows job object enforces the memory cap at VirtualAlloc "
+        "time, so the breaching child dies of MemoryError before it can "
+        "announce itself — the watchdog-kill contract this pins is the "
+        "POSIX sampler's, and the job-object's own semantics need a "
+        "Windows-native test instead",
     )
     async def test_a_breaching_child_is_killed_by_the_envelope_not_the_clock(
         self, tmp_path: Path
@@ -813,6 +864,12 @@ class TestRunWithin:
             )
 
     @pytest.mark.slow
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="the liveness probe below is os.kill(pid, 0) — a POSIX-only "
+        "existence probe (WinError 87 on Windows); the job-object "
+        "containment this asserts is pinned by test_win32.py",
+    )
     async def test_a_grandchild_holding_the_pipes_does_not_delay_or_escape_the_envelope(
         self, tmp_path: Path
     ) -> None:
@@ -946,9 +1003,12 @@ class TestRunIsStillASessionWrapper:
         result = await sandbox.run(
             session_spec(
                 tmp_path,
+                # Bytes for the byte-exact stdout assert below: a text-mode
+                # child on Windows emits \r\n, and the expected transcript
+                # ("read \ndone\n") is the POSIX frame this contract pins.
                 "import sys\n"
-                "print('read', sys.stdin.read(16))\n"
-                "print('done')\n",
+                "sys.stdout.buffer.write(b'read ' + sys.stdin.buffer.read(16)"
+                " + b'\\ndone\\n')\n",
             )
         )
         assert result.exit_code == 0
@@ -992,8 +1052,10 @@ class TestRunIsStillASessionWrapper:
 
 
 # ---------------------------------------------------------------------------
-# Windows-only behaviour follows the existing skip pattern (tests/sandbox/
-# test_win32.py): nothing here is Windows-gated because every assertion runs
-# on the POSIX session path this host exercises; the Windows branches in the
-# backend (Job Object, taskkill) are pinned by test_win32.py instead.
+# Windows behaviour follows the existing split (tests/sandbox/test_win32.py):
+# the tests above that pin the POSIX session path — signal exit statuses,
+# killpg probes, SIGKILL teardown — are Windows-skipped, because the Windows
+# branches of the backend (Job Object, taskkill) are pinned by test_win32.py
+# instead. The portable contracts (line protocol, env allowlist, honest
+# refusals, the one-shot wrapper) run on every platform the matrix covers.
 # ---------------------------------------------------------------------------
