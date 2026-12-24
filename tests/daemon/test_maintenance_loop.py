@@ -91,10 +91,22 @@ async def _weak_plus_strong_edges(rt: Runtime) -> None:
 
 
 async def _duplicates(rt: Runtime) -> None:
+    """Two identical fact rows, written past the repository's write path.
+
+    ``add_fact`` collapses an exact duplicate at write time (issue #141), so
+    the rows the curator's consolidation phase exists to merge are seeded raw
+    — the shape a legacy install or a cross-backend import leaves behind.
+    """
     repo = FactRepository(rt.db)
     eid = await repo.upsert_entity("project", "DupEntity")
-    await repo.add_fact(eid, "status", "active", confidence=0.9)
-    await repo.add_fact(eid, "status", "active", confidence=0.7)
+    stamp = to_iso(utc_now())
+    for confidence in (0.9, 0.7):
+        await rt.db.execute(
+            "INSERT INTO hot_serving_active_facts "
+            "(id, entity_id, predicate, object_value, initial_confidence, "
+            " created_at, last_queried_at) VALUES (?,?,?,?,?,?,?)",
+            (str(uuid.uuid4()), eid, "status", "active", confidence, stamp, stamp),
+        )
 
 
 async def _orphan(rt: Runtime) -> None:
