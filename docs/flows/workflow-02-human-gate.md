@@ -16,7 +16,7 @@ Two gate points in the built-in pipeline's `run()`:
 
 2. **Policy check** (`src/paa/pipelines/builtin.py:371`): if `PolicyRiskAgent` returns
    `requires_human_gate` (e.g. SUPERVISED mode + mutating step, risk ≥ 0.5 in
-   ASK, `always_gate_risk_profile ≥ 0.90`, `policy.py:486`), emit
+   ASK, `always_gate_risk_profile ≥ 0.90`, `policy.py:318`), emit
    `AWAITING_HUMAN_ATTESTATION` with `{reason, ...}` and return (`src/paa/pipelines/builtin.py:479`).
 
 3. **Post-execution** (`src/paa/pipelines/builtin.py:636`): after `_execute_steps`, if

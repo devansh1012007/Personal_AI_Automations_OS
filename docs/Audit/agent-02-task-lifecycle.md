@@ -186,7 +186,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: correctness
 - Component: agents/policy
-- Location: src/paa/agents/policy.py:211 (`self._rule_cache: … | None = None`), 267–278 (`_load_rules` caches on first read; no TTL, no invalidation)
+- Location: src/paa/agents/policy.py:208 (`self._rule_cache: … | None = None`), 267–278 (`_load_rules` caches on first read; no TTL, no invalidation)
 - Root cause: `hot_serving_policy_rules` rows are read once per process and cached for the process lifetime. The orchestrator is a long-lived daemon (daemon.py claims tasks continuously), so operator-authored block rules added or tightened after boot are invisible to the gate until restart.
 - Trigger: operator inserts a block rule while the daemon is running; next task with the banned pattern.
 - Expected: the security gate sees the current rule table (or an explicitly bounded staleness).

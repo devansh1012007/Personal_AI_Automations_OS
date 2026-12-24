@@ -214,7 +214,7 @@ Secondary scope — consumers and lifecycle paths traced (cited regions read in 
 - Confidence: confirmed
 - Category: ux
 - Component: storage.vector.embeddings / agents.policy
-- Location: `src/paa/storage/vector/embeddings.py:420-432` (impact text covers only `context.relevance_floor`); `src/paa/agents/policy.py:479-486` + `src/paa/config.py:392` (`anti_goal_threshold = 0.82`, applied to hash vectors when the store exists but the embedder is the fallback)
+- Location: `src/paa/storage/vector/embeddings.py:420-432` (impact text covers only `context.relevance_floor`); `src/paa/agents/policy.py:311-318` + `src/paa/config.py:392` (`anti_goal_threshold = 0.82`, applied to hash vectors when the store exists but the embedder is the fallback)
 - Root cause: under the hash embedder the anti-goal semantic check silently becomes lexical-overlap matching against a threshold calibrated for a sentence model; the fallback warning's impact statement does not mention it (unlike the relevance_floor, which it does cover).
 - Trigger: base-image deployment with anti-goals configured.
 - Expected: the "read this before shipping on it" discipline (src/paa/storage/vector/embeddings.py:281-301) applied consistently to every cosine-threshold consumer.

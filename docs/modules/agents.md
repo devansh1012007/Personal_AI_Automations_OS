@@ -75,8 +75,8 @@ recovery.
 
 ### `policy.py` — PolicyRiskAgent
 Deterministic risk gate, **no model consulted** (`policy.py:7`). Checks:
-permissions (:218), LOCKDOWN network (`:205`), irreversible ops under SAFE
-(`:511`, `_IRREVERSIBLE_PATTERNS` at `:43`), paths (`:428`), operator rules
+permissions (:218), LOCKDOWN network (`:202`), irreversible ops under SAFE
+(`:343`, `_IRREVERSIBLE_PATTERNS` at `:43`), paths (`:428`), operator rules
 from DB (:243), anti-goals (cosine ≥0.82 or phrase match, `:270`). Risk score
 [0,1]; `_needs_gate()` (`:318`) decides human-gate need by mode.
 
@@ -110,7 +110,7 @@ from DB (:243), anti-goals (cosine ≥0.82 or phrase match, `:270`). Risk score
 | `Agent` → `DelegationRegistry` | `delegate()` | Orchestrator owns delegation graph | `agents/base.py:373`, `src/paa/agents/orchestrator.py:577` |
 | `Reasoning agents` → `ModelLike` | `complete_structured()` | Model seam | `reasoning.py:101`, `:246`, `:353` |
 | `RouterModelAdapter` | wraps `EscalatingModelRouter` | Bridge `ModelLike` → router | `src/paa/runtime.py:148` |
-| `PolicyRiskAgent` → `Database` | `fetch_all(hot_serving_policy_rules)` | Operator rules | `policy.py:436` |
+| `PolicyRiskAgent` → `Database` | `fetch_all(hot_serving_policy_rules)` | Operator rules | `policy.py:273` |
 | `Context builders` → `Database`/vector/graph | fetch facts/semantic/graph | Build context packet | `context_agents.py:144`, `:244`, `:341` |
 | `Runtime.build` | constructs all agents | Composition root | `runtime.py:866` |
 
