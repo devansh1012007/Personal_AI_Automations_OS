@@ -147,6 +147,30 @@ class CriticValidatorAdapter:
         for check in getattr(report, "checks", []):
             if not check.passed:
                 findings.append(check.to_payload())
+        if not report.passed and not findings:
+            # The refusal was the absence: no check ran and failed, so there
+            # is no failing-check payload to forward — but the engine's skip
+            # reasons are the operator's diagnostic for exactly this verdict
+            # ("a gate that checked nothing has not passed anything",
+            # engine.py's honest-artifact rule), and dropping them here made
+            # the one refusal whose reason lives in the skips reach the critic
+            # — and the ledger — as ``findings=[]``: a rejection with no
+            # recorded cause. Synthesising one finding keeps the refusal's
+            # own accounting; the check payload shape matches the failed
+            # checks' ``to_payload()`` so consumers see one vocabulary.
+            skips = [
+                f"{check.name}: {check.skip_reason}"
+                for check in getattr(report, "checks", [])
+                if check.skipped and check.skip_reason
+            ]
+            reason = "; ".join(skips)
+            findings.append(
+                {
+                    "check": "artifact",
+                    "message": "no checks ran — the artifact enabled none"
+                    + (f" ({reason})" if reason else ""),
+                }
+            )
         return _ValidationVerdict(passed=bool(report.passed), findings=findings)
 
 

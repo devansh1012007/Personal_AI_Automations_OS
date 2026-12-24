@@ -151,6 +151,151 @@ class TestTheExtraction:
         assert failed[0].attempt == 0
 
 
+class TestRejectionReasonRecording:
+    """Issue #205: a rejection the ledger cannot explain is a silent failure.
+
+    The critic answers ``{"verdict", "findings", "source"}`` but the pipeline
+    used to narrow that to the verdict string at the ``_critique`` boundary and
+    splice the *worker's* error into ``VALIDATION_FAILED`` — a worker that
+    succeeded has no error, so the payload fell back to a literal
+    ``{"verdict": "FAIL_REJECT_RETRY"}`` that is not the critic's answer and
+    names nothing. The ledger is the transcript by design (there is no other
+    session record for pipeline stage calls), so these tests pin the
+    verdict/findings/source contract on both rejection events.
+    """
+
+    @staticmethod
+    async def _rejections(ledger: LedgerStore, cid: uuid.UUID) -> tuple[list[Any], list[Any]]:
+        events = await ledger.read_correlation(cid)
+        critiques = [e for e in events if e.event_type is EventType.CRITIQUE_CONCLUDED]
+        failures = [e for e in events if e.event_type is EventType.VALIDATION_FAILED]
+        return critiques, failures
+
+    async def test_critique_concluded_carries_findings_and_source(
+        self, ledger: LedgerStore
+    ) -> None:
+        orch = _orchestrator(
+            ledger,
+            critic=_FakeAgent(
+                AgentRole.CRITIC,
+                {
+                    "verdict": "FAIL_REJECT_RETRY",
+                    "findings": [{"rule": "ast", "message": "os.system"}],
+                    "source": "hybrid",
+                },
+            ),
+        )
+        cid = await orch.submit(TaskRequest(goal="critic says no"))
+        await orch.run(cid)
+
+        critiques, _ = await self._rejections(ledger, cid)
+        assert len(critiques) == 3
+        for event in critiques:
+            assert event.payload["verdict"] == "FAIL_REJECT_RETRY"
+            assert event.payload["source"] == "hybrid"
+            assert event.payload["findings"] == [{"rule": "ast", "message": "os.system"}]
+
+    async def test_validation_failed_carries_the_critics_reason(
+        self, ledger: LedgerStore
+    ) -> None:
+        """The worker succeeded, so its error is empty; the critic's verdict,
+        findings and source must be the reason the ledger records, not the
+        hardcoded fallback shape ``{"attempt", "step_index", "verdict"}``."""
+        orch = _orchestrator(
+            ledger,
+            critic=_FakeAgent(
+                AgentRole.CRITIC,
+                {
+                    "verdict": "FAIL_REJECT_RETRY",
+                    "findings": [{"rule": "ast", "message": "os.system"}],
+                    "source": "hybrid",
+                },
+            ),
+        )
+        cid = await orch.submit(TaskRequest(goal="critic says no"))
+        await orch.run(cid)
+
+        _, failures = await self._rejections(ledger, cid)
+        assert len(failures) == 3
+        assert [e.payload["attempt"] for e in failures] == [0, 1, 2]
+        for event in failures:
+            assert event.payload["verdict"] == "FAIL_REJECT_RETRY"
+            assert event.payload["source"] == "hybrid"
+            assert event.payload["findings"] == [{"rule": "ast", "message": "os.system"}]
+            # the literal-only fallback shape must not come back on this branch
+            assert set(event.payload) >= {"step_index", "attempt", "verdict", "findings", "source"}
+
+    async def test_an_escalation_verdict_is_recorded_verbatim(
+        self, ledger: LedgerStore
+    ) -> None:
+        """A ``FAIL_ESCALATE`` answer must survive the boundary; the old
+        fallback recorded every non-PASS rejection as ``FAIL_REJECT_RETRY``."""
+        orch = _orchestrator(
+            ledger,
+            critic=_FakeAgent(
+                AgentRole.CRITIC, {"verdict": "FAIL_ESCALATE", "findings": [], "source": "hybrid"}
+            ),
+        )
+        cid = await orch.submit(TaskRequest(goal="critic escalates"))
+        await orch.run(cid)
+
+        critiques, failures = await self._rejections(ledger, cid)
+        assert len(failures) == 3
+        for event in critiques + failures:
+            assert event.payload["verdict"] == "FAIL_ESCALATE"
+
+    async def test_a_worker_failure_still_records_the_workers_own_error(
+        self, ledger: LedgerStore
+    ) -> None:
+        """The other branch of the same emit: a worker that failed has its
+        error payload spliced verbatim — unchanged by the reason-threading."""
+
+        class _FailingWorker(_FakeAgent):
+            async def handle(
+                self, message: AgentMessage, ctx: AgentContext
+            ) -> AgentResult[Any]:
+                return AgentResult.failure("sandbox step 0 failed (exit=1)")
+
+        orch = _orchestrator(
+            ledger,
+            worker=_FailingWorker(AgentRole.WORKER, None),
+            critic=_FakeAgent(AgentRole.CRITIC, {"verdict": "PASS", "findings": []}),
+        )
+        cid = await orch.submit(TaskRequest(goal="worker explodes"))
+        outcome = await orch.run(cid)
+
+        assert outcome.phase is TaskPhase.FAILED
+        _, failures = await self._rejections(ledger, cid)
+        assert len(failures) == 3
+        for event in failures:
+            assert event.payload["message"] == "sandbox step 0 failed (exit=1)"
+
+    async def test_findings_are_bounded_and_json_safe(self, ledger: LedgerStore) -> None:
+        """A model may return an unbounded, non-JSON-safe findings list; the
+        ledger payload must stay small enough to remain an inline row (the
+        8 KiB blob threshold) and canonical-JSON-serialisable at all."""
+        from paa.ledger.events import canonical_json
+
+        hostile = [{"rule": f"r{i}", "message": "x" * 400} for i in range(500)]
+        hostile.append({"rule": "opaque", "message": object()})
+        orch = _orchestrator(
+            ledger,
+            critic=_FakeAgent(
+                AgentRole.CRITIC,
+                {"verdict": "FAIL_REJECT_RETRY", "findings": hostile, "source": "hybrid"},
+            ),
+        )
+        cid = await orch.submit(TaskRequest(goal="hostile critic"))
+        await orch.run(cid)
+
+        critiques, failures = await self._rejections(ledger, cid)
+        assert critiques and failures
+        for event in critiques + failures:
+            findings = event.payload["findings"]
+            assert len(findings) <= 10
+            assert len(canonical_json(event.payload)) < 8192
+
+
 class TestTheFacade:
     async def test_the_host_mints_the_builtin_facade(self, ledger: LedgerStore) -> None:
         orch = _orchestrator(ledger)

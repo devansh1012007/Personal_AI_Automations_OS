@@ -349,12 +349,36 @@ class CriticReviewer(Agent):
         return ok
 
     def _prompt(self, payload: dict[str, Any]) -> str:
-        return (
-            "Review this execution output against the step it was meant to satisfy.\n"
-            "Deterministic checks have already PASSED; look for semantic problems only.\n\n"
-            f"STEP: {payload.get('step_index')}\n"
-            f"OUTPUT:\n{json.dumps(payload.get('output', {}), indent=2)[:4000]}\n"
-        )
+        """Render the review prompt, including the step the output must satisfy.
+
+        The prompt used to name only ``STEP: {step_index}`` — a number —
+        while instructing the model to review the output "against the step it
+        was meant to satisfy": a reviewer given the intent as an index
+        cannot compare output to intent at all. The pipeline now threads the
+        step dict into the message payload, so its action and command are
+        rendered here (bounded: a long command is a hint, not the review's
+        subject, and the prompt already caps the output side).
+        """
+        step = payload.get("step") or {}
+        action = str(step.get("action") or "")[:300]
+        command = step.get("command")
+        if isinstance(command, (list, tuple)):
+            rendered = " ".join(str(part) for part in command)
+        elif command is None:
+            rendered = ""
+        else:
+            rendered = str(command)
+        lines = [
+            "Review this execution output against the step it was meant to satisfy.",
+            "Deterministic checks have already PASSED; look for semantic problems only.",
+            "",
+            f"STEP {payload.get('step_index')}: {action}".rstrip(),
+        ]
+        if rendered:
+            lines.append(f"COMMAND: {rendered[:300]}")
+        lines.append("")
+        lines.append(f"OUTPUT:\n{json.dumps(payload.get('output', {}), indent=2)[:4000]}")
+        return "\n".join(lines)
 
 
 _REVIEW_SCHEMA: dict[str, Any] = {

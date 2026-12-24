@@ -405,6 +405,91 @@ class TestSchemaValidationIntegrity:
             await rt.close()
 
 
+class TestRejectionReasonIntegrity:
+    """Issue #205's repro class, through the real composition root.
+
+    A plan step that writes a file and prints nothing is refused by the
+    honest empty-artifact rule ("a gate that checked nothing has not passed
+    anything") — deliberately, and unchanged here. What #205 reported is that
+    the refusal left no reason anywhere: the ledger recorded a bare
+    ``FAIL_REJECT_RETRY`` per attempt while the file stood on disk. The
+    refusal's accounting (the engine's skip reasons) must now survive every
+    boundary between the engine and the ledger.
+    """
+
+    async def test_a_silent_mutating_step_records_its_refusal_reason(
+        self, build_runtime: Any, tmp_path: Any
+    ) -> None:
+        import json
+        from pathlib import Path
+
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        model = ScriptedModel(
+            steps=[
+                {
+                    "index": 0,
+                    "action": "create api-marker.txt containing 'api works'",
+                    "agent": "worker",
+                    "mutates": True,
+                    # stdout-less on purpose: the whole point of the repro is
+                    # a step whose side effect is the file, not the print.
+                    "command": [
+                        "python3",
+                        "-c",
+                        "open('api-marker.txt', 'w').write('api works')",
+                    ],
+                }
+            ]
+        )
+        rt = await build_runtime(model=model)
+        try:
+            cid = await rt.submit(
+                "Create a file named api-marker.txt containing exactly "
+                "'api works' in the workspace root.",
+                workspace_path=str(workspace),
+            )
+            # The goal names a dotted artifact, so the keyword expander
+            # makes it a required slot the empty memory cannot fill — the
+            # same context-density park the issue's repro hit. Approve it,
+            # exactly as the reporter's flow did, then drive to terminal.
+            first = await rt.run(cid)
+            assert first.phase is TaskPhase.AWAITING_HUMAN
+            await rt.orchestrator.clear_human_gate(cid, approved=True)
+            outcome = await rt.run(cid)
+
+            # The honest-artifact rule still refuses (Stage 2's policy
+            # question is deliberately open); the phase documents the
+            # not-fixed half of the issue honestly.
+            assert outcome.phase is TaskPhase.FAILED
+
+            events = await rt.ledger.read_correlation(cid)
+            failures = [
+                e for e in events if e.event_type is EventType.VALIDATION_FAILED
+            ]
+            critiques = [
+                e for e in events if e.event_type is EventType.CRITIQUE_CONCLUDED
+            ]
+            assert len(failures) == 3, "expected the three-attempt budget"
+            assert len(critiques) == 3
+            for event in failures + critiques:
+                assert event.payload["verdict"] == "FAIL_REJECT_RETRY"
+                assert event.payload["source"] == "deterministic"
+                assert event.payload["findings"], "the rejection carried no reason"
+                blob = json.dumps(event.payload["findings"])
+                assert "no checks ran" in blob
+            for event in failures:
+                assert event.payload["step_index"] == 0
+                blob = json.dumps(event.payload["findings"])
+                assert "artifact contains no patch" in blob
+
+            # The side effect the issue complained about: correct on disk.
+            marker = Path(workspace) / "api-marker.txt"
+            assert marker.read_text() == "api works"
+        finally:
+            await rt.close()
+
+
 class TestZeroNetworkPosture:
     """DoD 4: the stack runs without egress. Proven as posture, not packet
     capture — the deep escalation test lives in tests/models."""
