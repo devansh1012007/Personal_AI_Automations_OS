@@ -39,7 +39,9 @@ import asyncio
 import json
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from inspect import isawaitable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
@@ -122,22 +124,157 @@ _RAIL_FACT_LIMIT: Final[int] = 12
 #: a 10k-turn resume does not have to materialise all of it to be usable.
 _RESUME_WINDOW: Final[int] = 500
 
-#: The slash set — each entry is wired in :meth:`ChatApp._dispatch_slash`.
+@dataclass(frozen=True)
+class _CommandSpec:
+    """One command row — the single source for both chat surfaces.
+
+    ``name``/``help_text`` build the public slash set and the /help
+    listing; ``display`` is the palette's first column; ``slash`` is the
+    dispatcher's ``(chat, argument)`` handler (async handlers return a
+    coroutine, sync ones return ``None``); ``palette`` builds the
+    palette's callable — argument-less by design, because the palette
+    cannot type one.
+    """
+
+    name: str
+    help_text: str
+    display: str
+    slash: Callable[[ChatApp, str], Any]
+    palette: Callable[[ChatApp], Callable[[], Any]]
+
+
+def _palette_model(chat: ChatApp) -> Callable[[], Any]:
+    """Ctrl+P's /model: the bare form (nothing to mis-type) with the prompt
+    focused, so the operator types ``/model <name>`` right there."""
+
+    def run() -> None:
+        chat.run_worker(chat.model_command(""), exclusive=True)
+        chat.back_to_chat()
+
+    return run
+
+
+#: The command table (issue #124) — one row per slash command; the palette
+#: and the slash set are both derived from it, so the two surfaces cannot
+#: drift apart again. The palette used to miss ``/model``, ``/help`` and
+#: ``/fork`` while its docstring claimed "the palette's whole surface".
+_COMMANDS: Final[tuple[_CommandSpec, ...]] = (
+    _CommandSpec(
+        name="/new",
+        help_text="start a fresh session",
+        display="new session",
+        slash=lambda chat, argument: chat.new_session(),
+        palette=lambda chat: lambda: chat.run_worker(
+            chat.new_session(), exclusive=True
+        ),
+    ),
+    _CommandSpec(
+        name="/sessions",
+        help_text="list sessions — switch, resume, archive",
+        display="sessions — list, switch, archive",
+        slash=lambda chat, argument: chat.action_show_sessions(),
+        palette=lambda chat: chat.action_show_sessions,
+    ),
+    _CommandSpec(
+        name="/memory",
+        help_text="memory dashboard (Ctrl+M)",
+        display="memory dashboard",
+        slash=lambda chat, argument: chat.action_show_memory(),
+        palette=lambda chat: chat.action_show_memory,
+    ),
+    _CommandSpec(
+        name="/ledger",
+        help_text="this session's event chain (Ctrl+L)",
+        display="ledger — this session's event chain",
+        slash=lambda chat, argument: chat.action_show_ledger(),
+        palette=lambda chat: chat.action_show_ledger,
+    ),
+    _CommandSpec(
+        name="/policy",
+        help_text="grants and the denial log (Ctrl+K)",
+        display="policy — grants and denials",
+        slash=lambda chat, argument: chat.action_show_policy(),
+        palette=lambda chat: chat.action_show_policy,
+    ),
+    _CommandSpec(
+        name="/console",
+        help_text="the Loop Console — registry, install, fork, conformance (Ctrl+B)",
+        display="loops console — registry, install, fork, conformance",
+        slash=lambda chat, argument: chat.action_show_console(),
+        palette=lambda chat: chat.action_show_console,
+    ),
+    _CommandSpec(
+        name="/context",
+        help_text="the assembled context packet, verbatim",
+        display="context packet — verbatim",
+        slash=lambda chat, argument: chat.show_context(),
+        palette=lambda chat: lambda: chat.run_worker(
+            chat.show_context(), exclusive=True
+        ),
+    ),
+    _CommandSpec(
+        name="/compact",
+        help_text="toggle compact density",
+        display="toggle compact density",
+        slash=lambda chat, argument: chat.toggle_compact(),
+        palette=lambda chat: chat.toggle_compact,
+    ),
+    _CommandSpec(
+        name="/fork",
+        help_text="branch a session from a turn (not yet in this build)",
+        display="fork — not yet in this build",
+        slash=lambda chat, argument: chat.fork_notice(),
+        palette=lambda chat: chat.fork_notice,
+    ),
+    _CommandSpec(
+        name="/export",
+        help_text="write the transcript to a markdown file",
+        display="export transcript",
+        slash=lambda chat, argument: chat.export_transcript(argument or None),
+        palette=lambda chat: lambda: chat.run_worker(
+            chat.export_transcript(None), exclusive=True
+        ),
+    ),
+    _CommandSpec(
+        name="/model",
+        help_text="show or set the model; save persists it (opt-in)",
+        display="model — show, or set via /model <name>",
+        slash=lambda chat, argument: chat.model_command(argument),
+        palette=_palette_model,
+    ),
+    _CommandSpec(
+        name="/doctor",
+        help_text="chat-surface checks",
+        display="doctor — surface checks",
+        slash=lambda chat, argument: chat.show_doctor(),
+        palette=lambda chat: lambda: chat.run_worker(
+            chat.show_doctor(), exclusive=True
+        ),
+    ),
+    _CommandSpec(
+        name="/help",
+        help_text="list the slash commands",
+        display="help — list the slash commands",
+        slash=lambda chat, argument: chat.show_help(),
+        palette=lambda chat: chat.show_help,
+    ),
+    _CommandSpec(
+        name="/quit",
+        help_text="leave paa chat",
+        display="quit",
+        slash=lambda chat, argument: chat.action_quit(),
+        palette=lambda chat: chat.action_quit,
+    ),
+)
+
+#: The slash set — the table's (name, help) pairs; each entry is wired
+#: through :meth:`ChatApp._dispatch_slash`.
 SLASH_COMMANDS: Final[dict[str, str]] = {
-    "/new": "start a fresh session",
-    "/sessions": "list sessions — switch, resume, archive",
-    "/memory": "memory dashboard (Ctrl+M)",
-    "/ledger": "this session's event chain (Ctrl+L)",
-    "/policy": "grants and the denial log (Ctrl+K)",
-    "/console": "the Loop Console — registry, install, fork, conformance (Ctrl+B)",
-    "/context": "the assembled context packet, verbatim",
-    "/compact": "toggle compact density",
-    "/fork": "branch a session from a turn (not yet in this build)",
-    "/export": "write the transcript to a markdown file",
-    "/model": "show or set the model; save persists it (opt-in)",
-    "/doctor": "chat-surface checks",
-    "/help": "list the slash commands",
-    "/quit": "leave paa chat",
+    spec.name: spec.help_text for spec in _COMMANDS
+}
+
+_COMMANDS_BY_NAME: Final[dict[str, _CommandSpec]] = {
+    spec.name: spec for spec in _COMMANDS
 }
 
 
@@ -181,46 +318,17 @@ def _context_query(
 def _palette_actions(chat: ChatApp) -> list[tuple[str, str, Callable[[], Any]]]:
     """(display, help, callable) triples — the palette's whole surface.
 
-    The palette invokes entries through ``call_later``, which awaits coroutine
-    callables, so ``/quit`` may be the app's async ``action_quit`` directly.
-    The turn-driving entries stay synchronous closures and hand their async
-    work to :meth:`run_worker` from inside.
+    Every slash command in the table plus the two function keys; because
+    both surfaces derive from :data:`_COMMANDS`, they cannot drift apart
+    (issue #124). The palette invokes entries through ``call_later``,
+    which awaits coroutine callables, so ``/quit`` may be the app's async
+    ``action_quit`` directly. The turn-driving entries stay synchronous
+    closures and hand their async work to :meth:`run_worker` from inside.
     """
-    return [
-        ("sessions — list, switch, archive", "/sessions", chat.action_show_sessions),
-        ("memory dashboard", "/memory", chat.action_show_memory),
-        ("ledger — this session's event chain", "/ledger", chat.action_show_ledger),
-        ("policy — grants and denials", "/policy", chat.action_show_policy),
-        (
-            "loops console — registry, install, fork, conformance",
-            "/console",
-            chat.action_show_console,
-        ),
-        (
-            "new session",
-            "/new",
-            lambda: chat.run_worker(chat.new_session(), exclusive=True),
-        ),
-        (
-            "context packet — verbatim",
-            "/context",
-            lambda: chat.run_worker(chat.show_context(), exclusive=True),
-        ),
-        ("toggle compact density", "/compact", chat.toggle_compact),
-        (
-            "export transcript",
-            "/export",
-            lambda: chat.run_worker(chat.export_transcript(None), exclusive=True),
-        ),
-        (
-            "doctor — surface checks",
-            "/doctor",
-            lambda: chat.run_worker(chat.show_doctor(), exclusive=True),
-        ),
-        ("toggle high-contrast theme", "F2", chat.action_toggle_theme),
-        ("log drawer", "F12", chat.show_log_drawer),
-        ("quit", "/quit", chat.action_quit),
-    ]
+    triples = [(spec.display, spec.name, spec.palette(chat)) for spec in _COMMANDS]
+    triples.append(("toggle high-contrast theme", "F2", chat.action_toggle_theme))
+    triples.append(("log drawer", "F12", chat.show_log_drawer))
+    return triples
 
 
 class ChatCommandProvider(Provider):
@@ -991,46 +1099,33 @@ class ChatApp(App[None]):
         command = parts[0].lower()
         argument = parts[1].strip() if len(parts) > 1 else ""
         self.journal.log("ui.slash", command=command, argument=argument)
-        if command == "/new":
-            await self.new_session()
-        elif command == "/sessions":
-            self.action_show_sessions()
-        elif command == "/memory":
-            self.action_show_memory()
-        elif command == "/ledger":
-            self.action_show_ledger()
-        elif command == "/policy":
-            self.action_show_policy()
-        elif command == "/console":
-            self.action_show_console()
-        elif command == "/context":
-            await self.show_context()
-        elif command == "/compact":
-            self.toggle_compact()
-        elif command == "/fork":
-            self.system_line(
-                "fork — not yet in this build: the chat service has no fork API "
-                "(sessions are ledger lineages; forking needs a lineage-copy "
-                "primitive). Next: /new starts a fresh session."
-            )
-        elif command == "/export":
-            await self.export_transcript(argument or None)
-        elif command == "/model":
-            await self.model_command(argument)
-        elif command == "/doctor":
-            await self.show_doctor()
-        elif command == "/help":
-            lines = [
-                f"{name}  —  {help_text}" for name, help_text in SLASH_COMMANDS.items()
-            ]
-            self.system_line("commands:\n" + "\n".join(lines))
-        elif command == "/quit":
-            self.exit()
-        else:
+        spec = _COMMANDS_BY_NAME.get(command)
+        if spec is None:
             self.system_line(
                 f"unknown command '{command}' — not in the slash set. Type /help "
                 "to list what this build supports."
             )
+            return
+        # Both /quit surfaces share action_quit's contract (drain the active
+        # turn before exit) because the table routes them to one handler.
+        result = spec.slash(self, argument)
+        if isawaitable(result):
+            await result
+
+    def show_help(self) -> None:
+        """/help — the whole slash set, once each, from the shared table."""
+        lines = [
+            f"{name}  —  {help_text}" for name, help_text in SLASH_COMMANDS.items()
+        ]
+        self.system_line("commands:\n" + "\n".join(lines))
+
+    def fork_notice(self) -> None:
+        """/fork — honest notice: this build has no fork primitive yet."""
+        self.system_line(
+            "fork — not yet in this build: the chat service has no fork API "
+            "(sessions are ledger lineages; forking needs a lineage-copy "
+            "primitive). Next: /new starts a fresh session."
+        )
 
     def toggle_compact(self) -> None:
         """/compact — density toggle for power users."""

@@ -38,7 +38,7 @@ from paa.memory.creator import MemoryCreator
 from paa.storage.coldlake.cas import ContentAddressedStore
 from paa.storage.coldlake.signals import SignalRepository
 from paa.storage.relational.database import Database
-from paa.tui.chat.app import SLASH_COMMANDS, ChatApp, _context_query
+from paa.tui.chat.app import SLASH_COMMANDS, ChatApp, _context_query, _palette_actions
 from paa.tui.chat.errors import (
     ECHO_NOTICE,
     NEW_DURING_SETUP_NOTE,
@@ -945,6 +945,138 @@ async def test_escape_clears_the_pending_indicator(
             for role, text in chat.stream.messages()
             if role == "system"
         )
+
+
+# ---------------------------------------------------------------------------
+# Issue #124: the palette and the slash set are one command table. The
+# palette's slash surface must equal SLASH_COMMANDS (so Ctrl+P can discover
+# /model — the recovery move when the breaker is open), and /quit must honor
+# the same action_quit contract from both surfaces: the turn is drained by
+# the dispatch itself, not only by on_unmount teardown.
+# ---------------------------------------------------------------------------
+
+
+def _palette_entry(app: ChatApp, name: str) -> tuple[str, str, Any]:
+    """The palette triple whose help column names ``name`` (e.g. "/model")."""
+    for entry in _palette_actions(app):
+        if entry[1] == name:
+            return entry
+    raise AssertionError(f"{name} is missing from the command palette")
+
+
+def _palette_slash_names(app: ChatApp) -> set[str]:
+    return {
+        help_text for _display, help_text, _action in _palette_actions(app)
+        if help_text.startswith("/")
+    }
+
+
+async def test_palette_covers_the_whole_slash_set(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """The recurrence lock: palette slash surface == SLASH_COMMANDS, exactly.
+
+    The palette's help column spells the slash command, and the two key
+    bindings (F2/F12) do not start with "/", so the set filter is exact.
+    """
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    assert _palette_slash_names(app) == set(SLASH_COMMANDS)
+
+
+async def test_palette_lists_model_help_and_fork(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """The three commands the issue names are palette entries with actions."""
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+
+    model_display, _model_name, model_action = _palette_entry(app, "/model")
+    assert callable(model_action)
+    # The palette cannot take an argument: the label says how to set one.
+    assert "/model <name>" in model_display
+
+    _help_display, _help_name, help_action = _palette_entry(app, "/help")
+    assert help_action == app.show_help  # same renderer as the slash path
+
+    fork_display, _fork_name, fork_action = _palette_entry(app, "/fork")
+    assert callable(fork_action)
+    assert "not yet" in fork_display  # the palette stays honest about /fork
+
+    _quit_display, _quit_name, quit_action = _palette_entry(app, "/quit")
+    assert quit_action == app.action_quit  # both surfaces, one contract
+
+
+async def test_slash_quit_drains_the_active_turn_before_exit(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """Slash /quit runs action_quit: the turn is drained by the dispatch.
+
+    On the old path ``self.exit()`` only *schedules* shutdown — the parked
+    turn is still running when ``_dispatch_slash`` returns, and only the
+    later on_unmount teardown drains it. The assertion is taken before any
+    further pilot pause so it fails on that deferred-drain path.
+    """
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test():
+        await _wait_for_setup(app)
+        started = asyncio.Event()
+
+        async def parked_turn() -> None:
+            started.set()
+            await asyncio.Event().wait()
+
+        task = asyncio.create_task(parked_turn())
+        app._turn_task = task
+        await started.wait()
+
+        await app._dispatch_slash("/quit")
+        assert task.done()
+        assert task.cancelled()
+
+
+async def test_palette_model_entry_shows_the_model_and_hands_back_the_prompt(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """Ctrl+P's /model runs the bare form (no argument to mis-type) and
+    focuses the prompt so the operator types ``/model <name>`` there."""
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        chat.stream.focus()
+        await pilot.pause()
+        assert not chat.prompt.has_focus
+
+        _display, _name, action = _palette_entry(app, "/model")
+        action()
+        await pilot.pause()
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if any("model: echo" in note for note in _system_messages(chat)):
+                break
+        assert any(
+            "model: echo" in note and "/model <name>" in note
+            for note in _system_messages(chat)
+        )
+        assert chat.prompt.has_focus
+
+
+async def test_slash_help_lists_the_whole_slash_set(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """/help renders the shared table: every slash command, once each."""
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        await app._dispatch_slash("/help")
+        await pilot.pause()
+        chat = app.chat_screen
+        assert chat is not None
+        notes = "\n".join(_system_messages(chat))
+        assert notes.count("commands:") == 1
+        for name in SLASH_COMMANDS:
+            assert name in notes
 
 
 # ---------------------------------------------------------------------------

@@ -308,7 +308,7 @@ grams (`facts.py:146`, refused at `facts.py:574`), because the count proxy's
 `CASE` sum would otherwise hit SQLite's expression-depth limit and be refused
 as "expression tree is too large" — which is not a `QueryRejected` and would
 escape the ladder.
-`supersede` refuses cycles (`memory/facts.py:1156`).
+`supersede` refuses cycles (`memory/facts.py:1172`).
 
 **Known bound:** the parity is exact for ASCII and **bounded** outside it.
 The candidate query folds the *column* with the engine's `lower()`
