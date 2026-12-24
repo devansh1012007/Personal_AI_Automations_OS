@@ -766,12 +766,15 @@ class TestDefaultHostRunners:
     async def test_the_stub_marks_itself_so_a_delegation_is_never_mistaken_for_work(
         self, ledger: LedgerStore
     ) -> None:
-        """The v1 runner records the delegation — and says so, plainly.
+        """The v1 runner records the delegation — and never as success.
 
-        The stub executes nothing: its result carries ``metrics["stub"]``
-        and a summary that says "recorded, not executed", so the
-        aggregate, the per-child lines and the journalled row are never
-        indistinguishable from real child work.
+        The stub executes nothing: its result carries the host-only
+        ``not_implemented`` status (#106), ``metrics["stub"]`` and a
+        summary that says "recorded, not executed", so the aggregate, the
+        per-child lines and the journalled row are never indistinguishable
+        from real child work — the status word itself is a non-success, so
+        every door that reads it (the CLI exit code, the run row) refuses
+        to call the composition green.
         """
         from paa.pipelines.compose import default_host_runners
 
@@ -784,8 +787,12 @@ class TestDefaultHostRunners:
             runners=default_host_runners(registry),
             registry=registry,
         )
+        # A stub-only composition is never COMPLETED (#106's acceptance).
+        assert result.status is PipelineStatus.NOT_IMPLEMENTED
+        assert result.metrics["not_implemented"] == 1
+        assert result.metrics["completed"] == 0
         child = result.metrics["children"][0]
-        assert child["status"] == "completed"
+        assert child["status"] == "not_implemented"
         assert child["summary"].startswith(
             "delegation recorded, not executed (stub runner)"
         )
@@ -798,9 +805,98 @@ class TestDefaultHostRunners:
             if e.event_type.value == "PIPELINE_CALL_COMPLETED"
         ]
         served = json.loads(completed[0].payload["result_json"])
+        assert served["status"] == "not_implemented"
         assert served["metrics"]["stub"] is True
         assert served["metrics"]["worker"] == "builtin.chat"
         assert "not executed" in served["summary"]
+
+    async def test_a_stub_child_keeps_a_mixed_composition_off_green(
+        self, ledger: LedgerStore
+    ) -> None:
+        """One real green worker cannot mask one recorded-not-executed child.
+
+        A mixed composition — a scripted worker that genuinely completes
+        beside a host-minted stub — aggregates to ``not_implemented``: the
+        executed child's success is real and counted, but the composition
+        did not do all of its work, so the aggregate names the gap and no
+        door (CLI exit, run row) may read it as green.
+        """
+        from paa.pipelines.compose import default_host_runners
+
+        registry = PipelineRegistry(local_dir=None)
+        runners = default_host_runners(registry)
+        chat = ScriptedWorker("real chat work")
+        runners["builtin.chat"] = chat
+        _, result = await run_composition(
+            ledger,
+            _task(
+                {
+                    "delegations": [
+                        {"pipeline": "builtin.chat", "goal": "greet"},
+                        {"pipeline": "coder.tool-loop", "goal": "fix"},
+                    ]
+                }
+            ),
+            runners=runners,
+            registry=registry,
+        )
+        assert result.status is PipelineStatus.NOT_IMPLEMENTED
+        assert result.metrics["completed"] == 1
+        assert result.metrics["not_implemented"] == 1
+        statuses = {c["pipeline"]: c["status"] for c in result.metrics["children"]}
+        assert statuses == {
+            "builtin.chat": "completed",
+            "coder.tool-loop": "not_implemented",
+        }
+        assert chat.executions == 1  # the real worker really ran
+
+    async def test_real_outcomes_outrank_the_stub_word_in_the_aggregate(
+        self, ledger: LedgerStore
+    ) -> None:
+        """``needs_human`` > ``failed`` > ``not_implemented`` > ``completed``.
+
+        A parked child outranks a recorded one (the operator's gate is the
+        strongest need), and a failed child outranks it too (a real
+        failure is the actionable signal; the stub word is the known
+        structural gap) — but any stub child outranks ``completed``: a
+        composition that recorded a delegation without executing it is
+        never a success (#106).
+        """
+        from paa.pipelines.compose import default_host_runners
+
+        registry = PipelineRegistry(local_dir=None)
+        stub = default_host_runners(registry)["builtin.chat"]
+
+        async def run_mixed(worker: ScriptedWorker) -> PipelineResult:
+            _, result = await run_composition(
+                ledger,
+                _task(
+                    {
+                        "delegations": [
+                            {"pipeline": "builtin.chat", "goal": "greet"},
+                            {"pipeline": "coder.tool-loop", "goal": "fix"},
+                        ]
+                    }
+                ),
+                runners={"builtin.chat": stub, "coder.tool-loop": worker},
+                registry=registry,
+            )
+            return result
+
+        parked = await run_mixed(ScriptedWorker("parked", needs_human=True))
+        assert parked.status is PipelineStatus.NEEDS_HUMAN
+        assert parked.metrics["needs_human"] == 1
+        assert parked.metrics["not_implemented"] == 1
+
+        failed = await run_mixed(ScriptedWorker("boom", fail=True))
+        assert failed.status is PipelineStatus.FAILED
+        assert failed.metrics["failed"] == 1
+        assert failed.metrics["not_implemented"] == 1
+
+        green = await run_mixed(ScriptedWorker("done"))
+        assert green.status is PipelineStatus.NOT_IMPLEMENTED
+        assert green.metrics["completed"] == 1
+        assert green.metrics["not_implemented"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -898,6 +994,47 @@ class TestReplay:
             if e.event_type.value.startswith("PIPELINE_CALL_")
         ]
         assert len(call_rows) == 2 * len(fold_after_first)
+
+    async def test_replay_serves_a_recorded_stub_result_without_reexecution(
+        self, ledger: LedgerStore
+    ) -> None:
+        """A re-run of a stub-decomposition lineage is served, not re-run.
+
+        The recorded child result carries the host-only ``not_implemented``
+        status (#106); the re-run must serve exactly that word — the
+        replay fold resolves it rather than degrading it — and the runner
+        table handed the re-run is never called: a runner that would
+        explode proves the serve path by not exploding.
+        """
+        from paa.pipelines.compose import default_host_runners
+
+        registry = PipelineRegistry(local_dir=None)
+        request = {"delegations": [{"pipeline": "builtin.chat", "goal": "greet"}]}
+        run_id, first = await run_composition(
+            ledger,
+            _task(request),
+            runners=default_host_runners(registry),
+            registry=registry,
+        )
+        assert first.status is PipelineStatus.NOT_IMPLEMENTED
+
+        async def exploding(run: ChildRun) -> PipelineResult:
+            raise AssertionError("the replay must serve, never re-execute")
+
+        replay_task = PipelineTask(correlation_id=run_id, session_id=None, goal="compose")
+        replay_task.request.update(request)
+        _, second = await run_composition(
+            ledger,
+            replay_task,
+            runners={"builtin.chat": exploding},
+            registry=registry,
+            replay=await ReplayView.load(ledger, run_id),
+        )
+        assert second.status is PipelineStatus.NOT_IMPLEMENTED
+        assert second.metrics == first.metrics
+        child = second.metrics["children"][0]
+        assert child["status"] == "not_implemented"
+        assert child["summary"].startswith("delegation recorded, not executed")
 
     async def test_changed_call_diverges_the_run(self, ledger: LedgerStore) -> None:
         runner = _Runner()
