@@ -25,7 +25,11 @@ Every iteration:
 The dashboard is a stable snapshot while the operator is typing. It is
 redrawn after each command, never concurrently with a blocking stdin read;
 this avoids moving the prompt or appending repeated dashboard copies to the
-terminal scrollback. The loop ends on ``q``/``:quit``, on EOF (Ctrl-D), or on Ctrl+C at the prompt.
+terminal scrollback. On a terminal the redraw is in place: after a first
+full-screen clear, each later render erases only the rows the previous one
+occupied, so the command output printed below the dashboard survives every
+refresh instead of being wiped a beat later (issue #211). The loop ends on
+``q``/``:quit``, on EOF (Ctrl-D), or on Ctrl+C at the prompt.
 
 Side effects produce a message (``output = await _execute(...)``); display
 results are :class:`rich.console.Group` panels returned from a helper. Both get
@@ -45,8 +49,12 @@ from collections.abc import Callable
 from typing import Any, NamedTuple
 
 import structlog
-from rich.console import Console
-from rich.markup import escape
+from rich.console import Console, Group, RenderableType
+from rich.control import Control
+
+# ControlType is *defined* in rich.segment (rich.control re-imports it);
+# mypy's strict no-implicit-reexport only accepts the defining module.
+from rich.segment import ControlType
 from rich.text import Text
 
 from paa import __version__
@@ -617,6 +625,26 @@ def _install_interrupt_handler(
     return _uninstall_loop_handler
 
 
+def _erase_rows(console: Console, first_row: int, rows: int) -> None:
+    """Erase ``rows`` screen lines starting at ``first_row``, in place.
+
+    Every line is addressed absolutely (CUP to column 0 of the row) and
+    erased with EL2 (erase entire line), so bytes outside ``[first_row,
+    first_row + rows)`` never change. That region discipline is what keeps
+    both halves of issue #211 honest: a full ED2 (``console.clear()``) erases
+    the command output below the dashboard ~0.25 s after it was printed,
+    while no erase at all lets every redraw append another dashboard copy
+    (the pre-d665f26df append). The erase ends by parking the cursor at
+    ``first_row`` so the print that follows rewrites the erased region.
+    EL2 rides rich's :class:`~rich.control.Control`, which is a no-op on a
+    dumb terminal; the callers hold the ``console.is_terminal`` guard that
+    keeps every erase off a piped stream.
+    """
+    for row in range(first_row, first_row + rows):
+        console.control(Control.move_to(0, row), Control((ControlType.ERASE_IN_LINE, 2)))
+    console.control(Control.move_to(0, first_row))
+
+
 class _DriveSlot:
     """The one in-flight DRIVE task the loop owns (issue #119).
 
@@ -879,6 +907,42 @@ async def run_tui(
     # The loop-owned DRIVE task (issue #119) — see _DriveSlot.
     drive = _DriveSlot()
     quit_requested = False
+    # Rows the previous dashboard render occupied (None until the first
+    # frame). The in-place redraw erases exactly this band so the prompt row
+    # and the command output below it survive the refresh (#211); the first
+    # frame takes the full-screen clear instead, as before d665f26df's fix.
+    band_rows: int | None = None
+    # Rows the current command's output spans below the prompt row, and
+    # whether the previous command's output still sits there — the next
+    # output print retires it first, so the region shows exactly the newest
+    # command's output, with no stale tail from a shorter predecessor.
+    output_rows = 0
+    output_fresh = True
+
+    def emit_output(renderable: RenderableType) -> None:
+        """Print one command's output below the prompt row, in place.
+
+        The loop prints command results between redraws; on a terminal the
+        first output of a command first erases the previous command's output
+        rows (``_erase_rows`` — never a screen clear) and parks the cursor one
+        row below the dashboard band, where the read thread drew the prompt.
+        The output printed there then survives every dashboard refresh — the
+        erases of later frames never reach past the band — until the *next*
+        command's output replaces it, which is exactly the "recent command
+        output stays reachable" half of issue #211. On a non-terminal console
+        (piped logs, CI) this is a plain append: the ``is_terminal`` guard
+        keeps cursor and erase codes out of that stream. ``output_rows`` is
+        measured with ``render_lines``, which counts soft-wrapped rows, so the
+        retirement erase spans precisely what was printed.
+        """
+        nonlocal output_rows, output_fresh
+        if console.is_terminal and band_rows is not None:
+            if output_fresh:
+                _erase_rows(console, band_rows + 1, output_rows)
+                output_rows = 0
+                output_fresh = False
+            output_rows += len(console.render_lines(renderable))
+        console.print(renderable)
 
     def on_interrupt() -> None:
         """First Ctrl+C mid-drive cancels the run; at the prompt it quits.
@@ -924,20 +988,45 @@ async def run_tui(
                 tasks_error="; ".join(task_errors[:3]) or None,
             )
             if console.is_terminal:
-                # Clear only between completed reads. Never write over an active
-                # input() prompt or make every dashboard snapshot scroll forever.
-                console.clear()
-            console.print(render_dashboard(snapshot, active))
+                if band_rows is None:
+                    # First frame: reset the whole screen — whatever is on it
+                    # predates this session. Clearing only between completed
+                    # reads (never over an active input() prompt, never letting
+                    # snapshots scroll forever) is the d665f26df contract.
+                    console.clear()
+                else:
+                    # Redraw in place (#211): erase exactly the rows the
+                    # previous renderable occupied, before the next one is
+                    # built and printed. The prompt row and the command output
+                    # below the band survive the refresh, and no stale
+                    # dashboard copy scrolls anywhere.
+                    _erase_rows(console, 0, band_rows)
+            renderable: RenderableType = render_dashboard(snapshot, active)
             if drive.busy():
                 # Heartbeat while a drive is in flight (issue #119): one
                 # bounded progress line per redraw, in the render slot only
                 # — the read that follows owns the terminal, and nothing is
-                # printed under an active prompt.
+                # printed under an active prompt. It rides the same
+                # renderable (not a separate print) so the in-place erase
+                # above retires it together with the dashboard instead of
+                # leaving one stale heartbeat line per refresh.
                 muted = active.colour("dashboard.muted")
-                console.print(
-                    f"[{muted}]driving {drive.cid or 'a task'}… "
-                    f"(cancel or Ctrl+C aborts)[/{muted}]"
+                renderable = Group(
+                    renderable,
+                    Text(
+                        f"driving {drive.cid or 'a task'}… "
+                        "(cancel or Ctrl+C aborts)",
+                        style=muted,
+                    ),
                 )
+            console.print(renderable)
+            if console.is_terminal:
+                # Rows the print just occupied — rich soft-wraps to the
+                # console width and render_lines counts the wrapped rows,
+                # so this is the true screen height of the render: exactly
+                # what the next frame erases and what survives measurement
+                # pins.
+                band_rows = len(console.render_lines(renderable))
 
             if quit_requested:
                 # The flag's single polling point (issue #119, R-W2-001):
@@ -977,12 +1066,17 @@ async def run_tui(
                 break
             raw = current_read.result()
             read_task = None
+            # A completed read starts a new command turn: whatever it prints
+            # below the prompt row replaces the previous turn's output region
+            # (emit_output retires it first) — REFRESH and other silent
+            # commands print nothing, so their predecessor's output stays.
+            output_fresh = True
             if drive.task is not None and drive.task.done():
                 # Echo the drive outcome now that the read has completed —
                 # whether it finished mid-read or together with the line.
                 reaped = _reap_drive(drive)
                 if reaped is not None:
-                    console.print(Text(reaped.text, style=active.colour(reaped.style)))
+                    emit_output(Text(reaped.text, style=active.colour(reaped.style)))
             if raw is None:
                 break
 
@@ -990,30 +1084,32 @@ async def run_tui(
                 result = dispatch(raw, snapshot)
             except ValueError as exc:
                 error = active.colour("dashboard.error")
-                # The message embeds the operator's raw token ("unknown
-                # command: …"), so escape() keeps a literal "[/red]" from
-                # parsing as markup and raising MarkupError out of the loop.
-                console.print(f"[{error}]{escape(str(exc))}[/{error}]")
+                # A Text carries the operator's raw token ("unknown
+                # command: …") without markup parsing, so a literal
+                # "[/red]" can never raise MarkupError out of the loop —
+                # the Text form of the old escaped-markup print.
+                emit_output(Text(str(exc), style=error))
                 await asyncio.sleep(INLINE_PAUSE_SECONDS)
                 continue
 
             try:
                 output = await _execute(rt, result, drive)
                 if output:
-                    console.print(Text(output.text, style=active.colour(output.style)))
+                    emit_output(Text(output.text, style=active.colour(output.style)))
 
                 for panel in await _display_panels(rt, result, active):
-                    console.print(panel)
+                    emit_output(panel)
             except Exception as exc:
                 # A refusing new/drive/gate raises here (a double-approve
                 # hits "task is not awaiting human attestation", a LOCKDOWN
                 # submit refuses the implicit mandate, a drive of a foreign
-                # pipeline refuses loudly) — print the escaped refusal and
-                # keep the loop alive, the same shape as the dispatch-error
-                # path and the CLI's PaaError handling. A QUIT that somehow
-                # raised re-prompts instead of exiting: the safe direction.
+                # pipeline refuses loudly) — print the refusal and keep the
+                # loop alive, the same shape as the dispatch-error path and
+                # the CLI's PaaError handling. A Text carries the raw message
+                # with no markup parsing. A QUIT that somehow raised
+                # re-prompts instead of exiting: the safe direction.
                 error = active.colour("dashboard.error")
-                console.print(f"[{error}]{escape(str(exc))}[/{error}]")
+                emit_output(Text(str(exc), style=error))
                 await asyncio.sleep(INLINE_PAUSE_SECONDS)
                 continue
 
