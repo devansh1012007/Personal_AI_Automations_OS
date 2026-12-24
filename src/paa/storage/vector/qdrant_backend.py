@@ -6,14 +6,13 @@ default here is qdrant-client's *local* mode — ``QdrantClient(path=...)`` — 
 runs the same index in-process against a directory. The collection definitions,
 HNSW parameters and query semantics are the RFC's; only the deployment topology
 differs. Setting ``StorageSettings.qdrant_url`` switches to a real server with
-no other change at the call site — with one documented limit: the
-settings-driven factory connects **unauthenticated**, because
-``StorageSettings`` carries no API-key field (``paa/config.py`` is outside
-this module's seam). A server that requires authentication is still usable,
-but only by constructing the store directly —
-``QdrantVectorStore(url=..., api_key=...)`` — and handing it to the wiring
-yourself; through configuration alone, an auth-requiring server fails every
-request with an auth error.
+no other change at the call site. An authenticated server works through
+configuration too (issue #94): the key's *value* is read from the
+environment variable named by ``StorageSettings.qdrant_api_key_env``
+(default ``PAA_QDRANT_API_KEY``, from the environment or the CWD ``.env``)
+and the client timeout from ``qdrant_timeout_seconds`` — the settings carry
+the variable's name, never the secret, the same indirection S3 credentials
+and the model keys use.
 
 What local mode costs you, honestly
 -----------------------------------
@@ -49,6 +48,7 @@ is stable across processes and restarts.
 from __future__ import annotations
 
 import asyncio
+import os
 import uuid
 import warnings
 from collections.abc import Iterable, Sequence
@@ -77,7 +77,7 @@ from paa.storage.vector.store import (
 if TYPE_CHECKING:
     from paa.config import Settings, StorageSettings
 
-__all__ = ["QdrantVectorStore", "qdrant_available"]
+__all__ = ["QdrantVectorStore", "qdrant_api_key_from_settings", "qdrant_available"]
 
 log = structlog.get_logger(__name__)
 
@@ -121,6 +121,23 @@ def _encode_id(raw: str) -> str:
         return str(uuid.UUID(raw))
     except ValueError:
         return str(uuid.uuid5(_ID_NAMESPACE, raw))
+
+
+def qdrant_api_key_from_settings(storage: StorageSettings) -> str | None:
+    """The server-mode API key: the *value* of the variable the settings name.
+
+    The settings carry the variable's NAME (``qdrant_api_key_env``) — never
+    the key itself — so config, the ledger and any dump of either stay
+    places a secret cannot live. The value is read here, at construction,
+    from the environment or the CWD ``.env`` — the same route the model
+    layer's keys take. ``None`` is the unauthenticated path, not an error:
+    a keyless server is a server that works.
+    """
+    from paa.config import dotenv_value
+
+    return os.environ.get(storage.qdrant_api_key_env) or dotenv_value(
+        storage.qdrant_api_key_env
+    )
 
 
 class QdrantVectorStore(VectorStore):
@@ -623,13 +640,19 @@ class QdrantVectorStore(VectorStore):
     def from_settings(cls, settings: Settings | StorageSettings) -> QdrantVectorStore:
         """Build from config, preferring a configured server over embedded mode.
 
-        The server path connects **unauthenticated**: ``StorageSettings``
-        carries no API-key field, so a server that requires authentication
-        cannot be selected from configuration. For that deployment, construct
-        the store directly — ``QdrantVectorStore(url=..., api_key=...)`` —
-        and hand it to the wiring yourself (see the module docstring).
+        The server path authenticates: the key comes from the environment
+        variable named by ``qdrant_api_key_env``, the timeout from
+        ``qdrant_timeout_seconds``. Embedded mode has no server to
+        authenticate to, so it reads no key at all — a configured key must
+        not sit in an object that never uses it.
         """
         storage = resolve_storage_settings(settings)
         if storage.qdrant_url:
-            return cls(url=storage.qdrant_url)
-        return cls(path=storage.qdrant_path)
+            return cls(
+                url=storage.qdrant_url,
+                api_key=qdrant_api_key_from_settings(storage),
+                timeout_seconds=storage.qdrant_timeout_seconds,
+            )
+        return cls(
+            path=storage.qdrant_path, timeout_seconds=storage.qdrant_timeout_seconds
+        )
