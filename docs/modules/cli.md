@@ -80,7 +80,7 @@ the asking half of the boundary (`typer.prompt`/`typer.confirm`); the default
 run is non-interactive and idempotent — a re-run reports what is already set
 and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 1 a step refused (named), 2 usage. The door is registered at the end of
-`cli/main.py:2266` with a lazy import, so no cited line above it moves.
+`cli/main.py:2371` with a lazy import, so no cited line above it moves.
 
 ## Runtime behavior
 
