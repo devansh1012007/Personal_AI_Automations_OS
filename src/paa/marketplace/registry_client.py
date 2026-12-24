@@ -74,6 +74,7 @@ import structlog
 
 from paa.core.errors import PaaError
 from paa.marketplace.package import PackageError, SkillPackage
+from paa.skills.contracts import SEMVER_PATTERN
 
 __all__ = [
     "HttpRegistry",
@@ -363,6 +364,71 @@ class MarketplaceRegistry(abc.ABC):
     async def publish(self, package: SkillPackage) -> None: ...
 
 
+#: The SemVer grammar the unpinned fetch orders candidates by — the same
+#: compiled pattern the skill contracts, the skills marketplace adapter
+#: (:func:`paa.skills.adapters.marketplace._semver_key`) and the chat
+#: extensions (:func:`paa.chat.extensions._staged_version_key`) already
+#: resolve version precedence with, so the local registry's "latest" is the
+#: repo's one canonical notion of "newer", not a second one invented here.
+_SEMVER_RE = re.compile(SEMVER_PATTERN)
+
+
+def _latest_key(version: str) -> tuple[int, int, int, int, tuple[tuple[int, int, str], ...], str]:
+    """SemVer precedence key for the unpinned fetch's "latest" pick.
+
+    The audit ledger once recorded the unpinned fetch's ordering as
+    WONTFIX with the rationale that "a semver latest needs a grammar the
+    open ``_VERSION_RE`` does not define" (findings-ledger row 423) — and
+    the grammar already exists: the skill contracts' ``SEMVER_PATTERN``,
+    written with this exact use named in its own comment ("marketplace
+    upgrades compare versions, so '1.0' or 'v1.2.3' must be rejected
+    rather than sorted unpredictably"). This key is that grammar applied
+    to the registry, with the same precedence the two existing keys
+    implement: core components compare numerically; a release outranks
+    every prerelease of the same core (flag ``1`` vs ``0``); prerelease
+    identifiers compare in order, numeric identifiers numerically and
+    below non-numeric ones (semver.org rules 9-11).
+
+    The registry's publishable version grammar (``_VERSION_RE``) is still
+    deliberately *open* — ``"1.0"`` and ``"abc"`` publish — so a total
+    order over it needs a bottom tier, exactly as ``_semver_key`` and
+    ``_staged_version_key`` each already provide: a version that does not
+    parse as SemVer sorts below every one that does, deterministically
+    tie-broken by the original string. The trailing string also
+    tie-breaks equal-precedence build metadata (``1.0.0+b1`` vs
+    ``1.0.0+b2``), which semver.org rule 10 says has *no* defined order —
+    so two consecutive unpinned fetches over the same directory always
+    pick the same file instead of a coin flip between the two.
+    """
+    match = _SEMVER_RE.fullmatch(version)
+    if match is None:
+        return (-1, -1, -1, 0, (), version)
+    major, minor, patch = (int(match.group(i)) for i in (1, 2, 3))
+    prerelease = match.group(4)
+    if prerelease is None:
+        return (major, minor, patch, 1, (), version)
+    identifiers = tuple(
+        (0, int(token), "") if token.isdigit() else (1, 0, token)
+        for token in prerelease.split(".")
+    )
+    return (major, minor, patch, 0, identifiers, version)
+
+
+def _file_version(filename: str, package_name: str) -> str:
+    """The version slice of a ``{package_name}-{version}.paapkg`` filename.
+
+    ``publish`` writes exactly ``{m.package_name}-{m.version}.paapkg``, so
+    under the glob ``{package_name}-*.paapkg`` the characters between the
+    leading ``{package_name}-`` and the trailing ``.paapkg`` are the
+    version the *file* claims to hold. The manifest inside is what the
+    *archive* claims, and the unpinned fetch refuses to serve a file
+    whose two claims disagree — the same identity rule the pinned path
+    enforces between request and archive, applied one step earlier
+    between filename and archive.
+    """
+    return filename[len(package_name) + 1 : -len(".paapkg")]
+
+
 class LocalDirectoryRegistry(MarketplaceRegistry):
     """A marketplace backed by a local directory of ``.paapkg`` files."""
 
@@ -486,13 +552,18 @@ class LocalDirectoryRegistry(MarketplaceRegistry):
         version pin was a *suffix* match (a request for ``1.0`` was answered
         with ``11.0``) and a request without one was a lexicographic pick
         over every file the glob touched (a request for ``demo`` was answered
-        with the package ``demo-extra``). The directory is pinned per request
+        with the package ``demo-extra``; a directory holding both ``1.9.0``
+        and ``1.10.0`` was answered with ``1.9.0``, because as strings
+        ``"1.9.0" > "1.10.0"``). The directory is pinned per request
         instead: an exact version resolves the one file
         ``{package_name}-{version}.paapkg``, a request without one resolves
-        the greatest file whose manifest really is the asked-for package, and
-        every archive about to be served is checked against the request — a
-        manifest that disagrees with what was asked for is an error, never a
-        silent substitute.
+        the *newest* version the directory holds for the package — ordered by
+        real version precedence (``_latest_key``, the skill contracts'
+        SemVer grammar), not by filename string order — among files whose
+        manifest really is the asked-for package at the version their own
+        filename names, and every archive about to be served is checked
+        against the request — a manifest that disagrees with what was asked
+        for is an error, never a silent substitute.
 
         The request's identity is validated before it reaches a glob, a path
         join or any filename arithmetic: the shape is the manifest's own
@@ -527,21 +598,62 @@ class LocalDirectoryRegistry(MarketplaceRegistry):
         return package
 
     def _fetch_latest(self, package_name: str) -> SkillPackage:
-        """The greatest file the directory holds *for this package*.
+        """The newest version the directory holds *for this package*.
 
         A glob of ``{package_name}-*`` also matches other packages whose
         names extend it (``demo-*`` matches ``demo-extra-*``), and a
         filename cannot tell the two apart — only the manifest inside can.
-        Candidates are therefore taken greatest-first and the first one
-        whose manifest really is the asked-for package wins; the rest are
-        somebody else's files, not this request's answer.
+        Candidates are therefore taken newest-first and the first one whose
+        manifest really is the asked-for package — at the version its own
+        filename names — wins; the rest are somebody else's files (or
+        somebody's lie about a version), not this request's answer.
+
+        "Newest" is version precedence, not filename string order:
+        candidates are ordered by ``_latest_key`` of the version slice of
+        each filename — the skill contracts' SemVer grammar (numeric core,
+        a release above its own prereleases, numeric prerelease
+        identifiers below non-numeric ones), with every unparseable
+        version below that and tie-broken by its string, so the open
+        ``_VERSION_RE`` publishable grammar keeps a *total* order. The old
+        walk sorted ``Path`` objects, whose ordering is byte-wise string
+        comparison, and served ``1.9.0`` to a directory holding both it and
+        ``1.10.0`` — the audit ledger's row 423, recorded WONTFIX on the
+        belief that a semver ordering "needs a grammar the open
+        ``_VERSION_RE`` does not define"; this is that grammar, reopened.
+
+        The manifest check is the lying-filename guard: a file whose
+        manifest names the asked-for package but *not* the version its
+        filename claims is skipped (and logged, facts only, exactly as the
+        pinned path logs an identity mismatch) — the walk continues to the
+        next candidate rather than serving the lie.
         """
-        for candidate in sorted(self._dir.glob(f"{package_name}-*.paapkg"), reverse=True):
+        candidates: list[tuple[str, Path]] = [
+            (_file_version(candidate.name, package_name), candidate)
+            for candidate in self._dir.glob(f"{package_name}-*.paapkg")
+        ]
+        candidates.sort(key=lambda pair: _latest_key(pair[0]), reverse=True)
+        for file_version, candidate in candidates:
             if not self._is_inside_registry(candidate.resolve()):
                 continue
             package = SkillPackage.load(candidate)
-            if package.manifest.package_name == package_name:
-                return package
+            m = package.manifest
+            if m.package_name != package_name:
+                # Somebody else's file the glob could not tell apart — not
+                # this request's answer, and not news worth a log line.
+                continue
+            if m.version != file_version:
+                # A file lying about its version: the manifest inside is the
+                # archive's claim, the filename is the directory's, and they
+                # disagree. Facts only — what the archive claims to be is
+                # data, and it does not reach the log.
+                log.warning(
+                    "marketplace.fetch_identity_mismatch",
+                    file=candidate.name,
+                    package=package_name,
+                    version=file_version,
+                )
+                continue
+            return package
         raise self._missing(package_name, None)
 
     def _is_inside_registry(self, resolved: Path) -> bool:

@@ -42,7 +42,11 @@ from typing import Any
 import pytest
 
 from paa.agents.base import AgentContext, AgentMessage, MessageType
-from paa.agents.context_agents import PlannerContextBuilder, WorkerContextBuilder
+from paa.agents.context_agents import (
+    PlannerContextBuilder,
+    WorkerContextBuilder,
+    _KeywordExpander,
+)
 from paa.config import ContextSettings
 from paa.context.gatherer import BoundedContextGatherer, ContextElement, ContextPacket
 from paa.core.types import ComplexityModality, PermissionMode
@@ -409,14 +413,19 @@ class TestTheWorkerBuilderAsksForTheWorkerCeiling:
         assert gatherer.requested_ceiling == 1000
 
 
-def _planner_msg(goal: str) -> AgentMessage:
+def _planner_msg(goal: str, required_slots: Sequence[str] | None = None) -> AgentMessage:
+    payload: dict[str, Any] = {"goal": goal}
+    if required_slots is not None:
+        # A declared-slot list is the caller's own honesty contract
+        # (ADR-0034); tests pass it to exercise the gate's other input.
+        payload["required_slots"] = list(required_slots)
     return AgentMessage(
         task_id=uuid.uuid4(),
         correlation_id=uuid.uuid4(),
         sender="orchestrator",
         recipient="context_builder_planner",
         intent=MessageType.CONTEXT_REQUEST,
-        payload={"goal": goal},
+        payload=payload,
     )
 
 
@@ -973,3 +982,162 @@ class TestTheWorkerBuilderWiringDisclosure:
         assert not any(
             "context_builder" in manifest_id for manifest_id in shipped_registry().ids()
         )
+
+
+class TestAGoalThatNamesItsOwnArtifactsIsNotGated:
+    """Issue #207's exact goals, at the level the gate actually decides.
+
+    The runtime wires no AI expander — ``_KeywordExpander`` is the query
+    expansion every task gets — and it promoted any goal token carrying
+    ``.``, ``/`` or ``_`` to a *required memory slot*, while the tokenizer
+    glued a sentence's final period onto its last word. A slot resolves only
+    by predicate equality (a fact whose predicate column equals the slot
+    string), and fact predicates are snake_case relation names, never
+    filenames, so ``hello.txt`` and ``root.`` were permanent vacancies
+    (audit F-08-09): density 0/2, and the gate parked the task on
+    ``AWAITING_HUMAN_ATTESTATION`` — reporting the goal's own words as the
+    missing context a human had to attest.
+
+    Reversal: on the unfixed expander both goal tests fail with
+    ``routing_directive == "HARD_STOP_ESCALATE_TO_USER"`` and the exact
+    ``vacant_slots`` the issue reported (``["hello.txt", "root."]`` and
+    ``["api-marker.txt", "root."]``). The declared-slot test passes both
+    before and after the fix: only *inferred* file-like slots go; a slot the
+    caller declares is ADR-0034's honest-declaration channel and still gates.
+    """
+
+    async def test_the_hello_txt_goal_reaches_the_planner(
+        self, builder: PlannerContextBuilder
+    ) -> None:
+        """The issue's first goal, verbatim, on an empty store."""
+        result = await builder.handle(
+            _planner_msg(
+                "Write a file named hello.txt containing the word hello "
+                "in the workspace root."
+            ),
+            _worker_ctx(),
+        )
+
+        assert result.ok, result
+        assert result.value is not None
+        assert result.value["routing_directive"] == "PROCEED_TO_PLANNER"
+        assert result.value["vacant_slots"] == []
+        assert result.value["density"] == 1.0
+
+    async def test_the_api_marker_txt_goal_reaches_the_planner(
+        self, builder: PlannerContextBuilder
+    ) -> None:
+        """The issue's second goal, verbatim — same explicit, same result."""
+        result = await builder.handle(
+            _planner_msg(
+                "Create a file named api-marker.txt containing exactly "
+                "'api works' in the workspace root."
+            ),
+            _worker_ctx(),
+        )
+
+        assert result.ok, result
+        assert result.value is not None
+        assert result.value["routing_directive"] == "PROCEED_TO_PLANNER"
+        assert result.value["vacant_slots"] == []
+        assert result.value["density"] == 1.0
+
+    async def test_declared_slots_still_gate_on_an_empty_store(
+        self, builder: PlannerContextBuilder
+    ) -> None:
+        """A slot the *caller* declared keeps gating exactly as before.
+
+        The fix removes only the *inferred* slots for file-like tokens; the
+        declared channel is the one ADR-0034 describes ("callers declare
+        slots honestly"), and this pins that the gate still fires — with
+        the declared slot named in ``vacant_slots`` — when a caller asks
+        memory for something the store cannot fill. The goal is chosen with
+        no file-like or snake_case tokens so it is inert on both sides of
+        the fix and the assertion is about the declared channel alone.
+        """
+        result = await builder.handle(
+            _planner_msg("write the report", required_slots=["api_key"]),
+            _worker_ctx(),
+        )
+
+        assert result.ok, result
+        assert result.value is not None
+        assert result.value["routing_directive"] == "HARD_STOP_ESCALATE_TO_USER"
+        assert result.value["vacant_slots"] == ["api_key"]
+        assert result.value["density"] == 0.0
+
+
+class TestTheKeywordExpanderKeepsWordsAndSlotsApart:
+    """Unit-level pins on the deterministic expander — issue #207's engine.
+
+    Two contracts are pinned here. First, a term is a word: the tokenizer's
+    character class includes ``.`` and ``-``, so a sentence's trailing
+    punctuation used to glue onto its last word (``"root."`` the token),
+    and it is stripped at the source. Second, a required *slot* is
+    inferred only for snake_case identifier-shaped tokens: a slot is
+    resolved by predicate equality and fact predicates are snake_case
+    relation names (``api_key``), so a filename token — the goal naming an
+    artifact it will *create*, not context the memory owes it — is a
+    permanent vacancy (audit F-08-09) and now stays a search term.
+    """
+
+    async def test_sentence_punctuation_never_rides_a_token(self) -> None:
+        """The token that produced the issue's ``"root."`` vacant slot."""
+        terms, slots = await _KeywordExpander().expand(
+            "Write a file named hello.txt in the workspace root."
+        )
+
+        assert "root." not in terms
+        assert "root." not in slots
+        assert "root" in terms
+
+    async def test_a_filename_only_goal_infers_no_slots(self) -> None:
+        """The goal's own artifacts are search terms, not missing context."""
+        terms, slots = await _KeywordExpander().expand(
+            "Create a file named api-marker.txt containing exactly 'api works'."
+        )
+
+        assert slots == []
+        assert "api-marker.txt" in terms
+
+    async def test_a_snake_case_identifier_still_infers_a_slot(self) -> None:
+        """The one shape a fact predicate can resolve keeps the channel.
+
+        This is the regression lock against over-correcting into "infer
+        nothing at all": a goal like "use the api_key from the config" names
+        a predicate-shaped relation, a stored fact whose predicate is
+        ``api_key`` can still resolve the slot, and the gate still has the
+        thin-context signal that inference carries.
+        """
+        _, slots = await _KeywordExpander().expand("use the api_key from the config")
+
+        assert "api_key" in slots
+
+    async def test_a_goal_without_a_final_period_tokenizes_the_same_word(self) -> None:
+        """No trailing period means nothing to strip — the term is the word."""
+        terms, slots = await _KeywordExpander().expand("keep it in the workspace root")
+
+        assert "root" in terms
+        assert not any(token.endswith(".") for token in [*terms, *slots])
+
+    async def test_a_comma_never_becomes_part_of_a_token(self) -> None:
+        """The class never contained ``,``, so "root," always was "root"."""
+        terms, _ = await _KeywordExpander().expand("store it under root, then verify")
+
+        assert "root" in terms
+        assert "root," not in terms
+
+    async def test_like_metacharacters_stay_out_of_the_hot_tier_s_terms(self) -> None:
+        """``%`` never tokenizes; an ``_``-shaped token still becomes a slot.
+
+        These are the edges the hot tier's literal-search contract cares
+        about: ``%`` is not in the tokenizer's class so it can never reach
+        ``like_pattern``, while an underscore-bearing token does — and is
+        the one shape that keeps inferring a slot.
+        """
+        terms, slots = await _KeywordExpander().expand(
+            "charge 100% of limit; see _underscore_"
+        )
+
+        assert not any("%" in token for token in terms)
+        assert "_underscore_" in slots

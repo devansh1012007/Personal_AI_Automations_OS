@@ -63,7 +63,8 @@ class FakeOrchestrator:
         )()
 
     async def clear_human_gate(
-        self, cid: CorrelationId, *, approved: bool, note: str | None
+        self, cid: CorrelationId, *, approved: bool, note: str | None,
+        approver: dict[str, str] | None = None,
     ):
         proj = FakeProject()
         proj.phase = TaskPhase.EXECUTING
@@ -207,7 +208,8 @@ async def test_gate_note_rides_clear_human_gate_into_the_record() -> None:
             self.calls: list[dict[str, Any]] = []
 
         async def clear_human_gate(  # type: ignore[override]
-            self, cid: Any, *, approved: bool, note: str | None
+            self, cid: Any, *, approved: bool, note: str | None,
+            approver: dict[str, str] | None = None,
         ) -> Any:
             self.calls.append({"cid": cid, "approved": approved, "note": note})
             return await super().clear_human_gate(cid, approved=approved, note=note)

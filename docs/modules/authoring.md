@@ -54,7 +54,7 @@ facade moves rather than pinned to yesterday's range.
    through the closed contract and drive the entrypoint against the result
    shape the host reads.
 3. **Install** — the door that makes the pipeline runnable:
-   `paa pipeline install <dir> --allow-unverified` (`src/paa/cli/main.py:1767`)
+   `paa pipeline install <dir> --allow-unverified` (`src/paa/cli/main.py:1866`)
    drives the five gates, the six-check conformance standard and the
    capability review, and stages the bytes under
    `PAA_HOME/pipelines/installed/<name>/<version>/` where the registry row
@@ -87,7 +87,7 @@ and this branch drives one of the two:
 
 | protocol | surface | what a pipeline must answer | methods | errors | status vocabulary |
 |---|---|---|---|---|---|
-| `paa-pipeline/1` — **this branch** (`feat/authoring`) | the sandboxed entrypoint contract (`pipelines/sandboxed.py:74`) | one-shot: `python pipeline.py --paa-args <args.json>`; the args file holds `{"goal", "params"}` (the install-time smoke probe holds `{}`); one JSON result object on stdout | none over a wire — the args file *is* the initialize, the run is the process, cancel is the host's containment clock and process-tree kill | the child never speaks JSON-RPC errors: no JSON, an unknown status or a non-zero exit is FAILED by rule, never a parse error the child chooses | `completed` / `failed` / `needs_human` (`_RESULT_STATUSES`, `pipelines/sandboxed.py:100`) |
+| `paa-pipeline/1` — **this branch** (`feat/authoring`) | the sandboxed entrypoint contract (`pipelines/sandboxed.py:74`) | one-shot: `python pipeline.py --paa-args <args.json>`; the args file holds `{"goal", "params"}` (the install-time smoke probe holds `{}`); one JSON result object on stdout | none over a wire — the args file *is* the initialize, the run is the process, cancel is the host's containment clock and process-tree kill | the child never speaks JSON-RPC errors: no JSON, an unknown status or a non-zero exit is FAILED by rule, never a parse error the child chooses | `completed` / `failed` / `needs_human` (`_RESULT_STATUSES`, `pipelines/sandboxed.py:137`) — the frozen three and only the three: the host's `not_implemented` (#106) is host-minted and a child emitting it folds to FAILED like any unknown word |
 | `paa-pipeline/1` — **the RPC transport's row** (W9-C9.3, `feat/rpc`) | NDJSON JSON-RPC 2.0 on the child's stdin/stdout, UTF-8, one message per line (spec §5) | a long-lived child speaking the full method table: `pipeline.initialize` (reply `{ok, name, version}`), `pipeline.run` (return the final result), `pipeline.cancel` (stop within the grace period), `pipeline.shutdown` | the four above (spec `:287`–`:294`) | the `-32001`–`-32008` table below, over the wire | the same three, plus `artifacts` in the final result (spec `:307`) |
 
 **The error codes** (spec `:320`; the classes are this branch's, the codes

@@ -70,7 +70,7 @@ reproducibility (`context_agents.py` module docstring).
   for cross-machine replay determinism (`gather synthesis`).
 - `density >= density_proceed (0.85)` → proceed; `>= density_hydrate (0.40)` →
   background hydration; else `HARD_STOP_ESCALATE_TO_USER`
-  (`config.py:197`, `:245-249`).
+  (`config.py:256`, `:260`).
 
 ## Failure behavior
 

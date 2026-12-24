@@ -107,10 +107,24 @@ class _KeywordExpander:
 
     async def expand(self, goal: str) -> tuple[list[str], list[str]]:
         words = re.findall(r"[a-zA-Z_][\w\-.]{2,}", goal.lower())
-        terms = [w for w in dict.fromkeys(words) if w not in _STOPWORDS]
-        # Anything that looks like a path or dotted identifier is very likely a
-        # concrete artifact the task needs, so it becomes a required slot.
-        slots = [t for t in terms if "." in t or "/" in t or "_" in t]
+        # "." and "-" sit inside the character class above, so a sentence's
+        # trailing punctuation glues onto its last word ("workspace root."
+        # tokenizes as "root."). A term is a word, not the sentence's
+        # punctuation, so the trailing run is stripped at the source —
+        # otherwise the goal's own period becomes a search term and, worse,
+        # a reported vacant slot.
+        terms = [w for w in dict.fromkeys(w.rstrip(".-") for w in words) if w not in _STOPWORDS]
+        # A required slot is resolved by *predicate equality* — a fact whose
+        # predicate column is exactly the slot string — and fact predicates
+        # are snake_case relation names ("api_key", "status"), never
+        # filenames or dotted paths. Inferring slots from "."- or "/"-shaped
+        # tokens therefore manufactured vacancies memory could never fill,
+        # and a goal that named its own file parked on the density gate for
+        # context that was in the goal all along (issue #207, audit
+        # F-08-09). File-like tokens stay search terms; a snake_case
+        # identifier is the one shape a predicate can actually resolve, so
+        # it alone infers a slot.
+        slots = [t for t in terms if "_" in t]
         return terms[:12], slots[:6]
 
 
