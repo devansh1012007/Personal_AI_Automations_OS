@@ -34,6 +34,7 @@ from textual.widgets import (
     ListView,
     RichLog,
     Static,
+    TextArea,
 )
 from textual.widgets.data_table import CellDoesNotExist
 
@@ -41,6 +42,7 @@ from paa.chat.loop import CHAT_CAPABILITIES
 from paa.core.errors import PaaError
 from paa.pipelines.conformance import ConformanceReport, render_reports
 from paa.pipelines.registry import RegisteredPipeline
+from paa.tui.chat.composer import Composer
 from paa.tui.chat.console import (
     PERSONAL_SOURCE_WORD,
     ConsoleService,
@@ -55,7 +57,7 @@ from paa.tui.chat.widgets import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from paa.chat.extensions import DiscoveredSkill
     from paa.chat.session import ChatSessionRecord
@@ -64,6 +66,7 @@ if TYPE_CHECKING:
     from paa.tui.chat.app import ChatApp
 
 __all__ = [
+    "ActivateSkillModal",
     "ChatScreen",
     "ConformanceModal",
     "ConsoleInspectModal",
@@ -90,6 +93,26 @@ def _chat_app(screen: Screen[None]) -> ChatApp:
     """The screen's app, narrowed to :class:`ChatApp` (the only host here)."""
     return cast("ChatApp", screen.app)
 
+
+async def _guard_screen_operation(
+    screen: Screen[None],
+    operation: str,
+    action: Callable[[], Awaitable[Any]],
+) -> Any | None:
+    """Keep substrate failures on-screen instead of letting a worker kill the TUI."""
+    try:
+        return await action()
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        app = _chat_app(screen)
+        note = app.report_operation_error(
+            exc, operation=operation, surface=type(screen).__name__
+        )
+        status = getattr(screen, "_status", None)
+        if callable(status):
+            status(note, ok=False)
+        return None
 
 _EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -150,7 +173,7 @@ class ChatScreen(Screen[None]):
         with Horizontal(id="chat-body"):
             yield MessageStream(id="msg-stream")
             yield MemoryRail(id="rail")
-        yield Input(id="prompt", placeholder="message — or / for commands")
+        yield Composer(id="prompt", placeholder="message — or / for commands (Ctrl+J: new line)")
         yield Footer(show_command_palette=True)
 
     @property
@@ -166,8 +189,8 @@ class ChatScreen(Screen[None]):
         return self.query_one("#chat-header", ChatHeader)
 
     @property
-    def prompt(self) -> Input:
-        return self.query_one("#prompt", Input)
+    def prompt(self) -> Composer:
+        return self.query_one("#prompt", Composer)
 
     def on_mount(self) -> None:
         """Kick session setup and apply the initial terminal-width layout."""
@@ -182,7 +205,7 @@ class ChatScreen(Screen[None]):
         self.rail.styles.width = 28 if width < 120 else 36
         self.rail.styles.display = "none" if width < 96 else "block"
 
-    def on_input_submitted(self, event: Input.Submitted) -> None:
+    def on_composer_submitted(self, event: Composer.Submitted) -> None:
         """Enter on the prompt: slash command or one chat turn.
 
         Empty and slash lines clear at once (a slash command is dispatched,
@@ -190,13 +213,18 @@ class ChatScreen(Screen[None]):
         clears it only once the app accepted the turn, so a refusal — the
         setup window, 'already streaming', breaker open — keeps the message
         in the prompt and in the crash-safety draft instead of destroying
-        it before anyone saw it.
+        it before anyone saw it. ``//`` is a literal slash, so it is a turn.
         """
         event.stop()
-        text = event.value.strip()
-        if not text or text.startswith("/"):
-            event.input.value = ""
-            if not text:
+        # Keep the indentation of pasted code; trim only surrounding blank space.
+        text = event.value.strip("\n").rstrip()
+        stripped = text.lstrip()
+        command = stripped.startswith("/") and not stripped.startswith("//")
+        if command:
+            text = stripped
+        if not stripped or command:
+            event.composer.value = ""
+            if not stripped:
                 return
         self.run_worker(self._submit(text), exclusive=False)
 
@@ -218,9 +246,9 @@ class ChatScreen(Screen[None]):
         if user_blocks_after > user_blocks_before:
             self.prompt.value = ""
 
-    def on_input_changed(self, event: Input.Changed) -> None:
+    def on_text_area_changed(self, event: TextArea.Changed) -> None:
         """Debounced draft journaling (spec §3.2 crash-safety, 250 ms)."""
-        _chat_app(self).note_draft(event.value)
+        _chat_app(self).note_draft(event.text_area.text)
 
 
 class _PaaModal(ModalScreen[None]):
@@ -348,6 +376,10 @@ class SessionsScreen(Screen[None]):
         self.query_one("#session-list", ListView).focus()
 
     async def refresh_sessions(self) -> None:
+        """Guard substrate-backed screen refreshes against uncaught failures."""
+        await _guard_screen_operation(self, "sessions.refresh", self._refresh_sessions)
+
+    async def _refresh_sessions(self) -> None:
         """Fold every session from the ledger and render one card each."""
         listing = self.query_one("#session-list", ListView)
         await listing.clear()
@@ -422,6 +454,10 @@ class MemoryScreen(Screen[None]):
         await self.refresh_memory()
 
     async def refresh_memory(self) -> None:
+        """Guard substrate-backed screen refreshes against uncaught failures."""
+        await _guard_screen_operation(self, "memory.refresh", self._refresh_memory)
+
+    async def _refresh_memory(self) -> None:
         """Pull the real numbers from the substrate — never invented ones."""
         table = self.query_one("#fact-table", DataTable)
         kpis, funnel, curator, facts = await _chat_app(self).memory_snapshot()
@@ -509,6 +545,10 @@ class LedgerScreen(Screen[None]):
         self.query_one("#ledger-filter", Input).focus()
 
     async def refresh_ledger(self) -> None:
+        """Guard substrate-backed screen refreshes against uncaught failures."""
+        await _guard_screen_operation(self, "ledger.refresh", self._refresh_ledger)
+
+    async def _refresh_ledger(self) -> None:
         """Read and verify once; typing filters this cached snapshot only."""
         app = _chat_app(self)
         if app.session_id_or_none is None:
@@ -596,6 +636,10 @@ class PolicyScreen(Screen[None]):
         await self.refresh_policy()
 
     async def refresh_policy(self) -> None:
+        """Guard substrate-backed screen refreshes against uncaught failures."""
+        await _guard_screen_operation(self, "policy.refresh", self._refresh_policy)
+
+    async def _refresh_policy(self) -> None:
         app = _chat_app(self)
         if app.session_id_or_none is None:
             # Same pre-setup race the Ledger screen guards: the screen is
@@ -794,12 +838,7 @@ class ForkNameModal(_PaaModal):
 
 
 class InstallSourceModal(_PaaModal):
-    """Discover skills, inspect their trust metadata, then explicitly install.
-
-    The first Enter on a candidate displays the source contract, declared
-    permissions, invocation and signature state. A second Enter on that
-    same candidate is the explicit opt-in passed to the five-gate installer.
-    """
+    """Discover skills, review trust metadata, then type an exact install consent."""
 
     SCREEN_NAME: Final[str] = "install-source"
 
@@ -807,12 +846,13 @@ class InstallSourceModal(_PaaModal):
         self,
         *,
         on_source: Callable[[InstallSourceModal, str], None],
-        on_install: Callable[[InstallSourceModal, int], None],
+        on_install: Callable[[InstallSourceModal, int, str], None],
     ) -> None:
         super().__init__()
         self._on_source = on_source
         self._on_install = on_install
         self._reviewed_index: int | None = None
+        self._confirmation_phrase: str | None = None
 
     def compose(self) -> ComposeResult:
         yield VerticalScroll(
@@ -827,6 +867,11 @@ class InstallSourceModal(_PaaModal):
             Static(id="install-review"),
             Input(id="install-source", placeholder="source directory — or personal"),
             ListView(id="install-found"),
+            Input(
+                id="install-confirm",
+                placeholder="type the exact confirmation phrase shown after review",
+                disabled=True,
+            ),
             id="install-scroll",
         )
 
@@ -841,8 +886,7 @@ class InstallSourceModal(_PaaModal):
         """Fill the found-skills list and hand it the focus."""
         listing = self.query_one("#install-found", ListView)
         await listing.clear()
-        self._reviewed_index = None
-        self.query_one("#install-review", Static).update(Text(""))
+        self.clear_review()
         for label in labels:
             await listing.append(_InstallCandidate(label))
         if labels:
@@ -856,28 +900,108 @@ class InstallSourceModal(_PaaModal):
         """Whether this exact candidate has been reviewed in the current modal."""
         return self._reviewed_index == index
 
-    def review_candidate(self, index: int, details: str) -> None:
-        """Show trust details and require a second Enter for installation."""
+    def review_candidate(
+        self, index: int, details: str, *, confirmation_phrase: str
+    ) -> None:
+        """Show trust details and require a deliberate, typed confirmation."""
         self._reviewed_index = index
+        self._confirmation_phrase = confirmation_phrase
         self.query_one("#install-review", Static).update(Text(details))
+        confirmation = self.query_one("#install-confirm", Input)
+        confirmation.value = ""
+        confirmation.disabled = False
         self.note(
-            "review the details above. Press Enter again on this same candidate "
-            "to explicitly confirm installation of unverified code."
+            "review the details above. Nothing has been installed. Type exactly "
+            f"{confirmation_phrase!r} and press Enter to continue."
+        )
+        confirmation.focus()
+
+    def confirmation_matches(self, value: str) -> bool:
+        """Match the exact phrase for the currently reviewed candidate."""
+        return (
+            self._confirmation_phrase is not None
+            and value.strip().casefold() == self._confirmation_phrase.casefold()
+        )
+
+    @property
+    def unverified_opt_in(self) -> bool:
+        """Whether the reviewed confirmation explicitly opts into unverified code."""
+        return bool(
+            self._confirmation_phrase
+            and self._confirmation_phrase.startswith("INSTALL UNVERIFIED ")
         )
 
     def clear_review(self) -> None:
         """Clear the candidate and its consent context."""
         self._reviewed_index = None
+        self._confirmation_phrase = None
         self.query_one("#install-review", Static).update(Text(""))
+        confirmation = self.query_one("#install-confirm", Input)
+        confirmation.value = ""
+        confirmation.disabled = True
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id == "install-source":
             event.stop()
             self._on_source(self, event.value.strip())
+        elif event.input.id == "install-confirm":
+            event.stop()
+            if self._reviewed_index is not None:
+                self._on_install(self, self._reviewed_index, event.value)
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         event.stop()
-        self._on_install(self, event.index)
+        self._on_install(self, event.index, "")
+
+
+class ActivateSkillModal(_PaaModal):
+    """Review an installed skill and require typed consent before activation."""
+
+    SCREEN_NAME: Final[str] = "activate-skill"
+
+    def __init__(
+        self,
+        *,
+        skill_name: str,
+        details: str,
+        confirmation_phrase: str,
+        on_confirm: Callable[[ActivateSkillModal, str], None],
+    ) -> None:
+        super().__init__()
+        self.skill_name = skill_name
+        self.details = details
+        self.confirmation_phrase = confirmation_phrase
+        self._on_confirm = on_confirm
+
+    def compose(self) -> ComposeResult:
+        yield VerticalScroll(
+            Static(Text("ACTIVATE A SKILL", style="bold"), id="activate-title"),
+            Static(Text(self.skill_name), id="activate-skill-name"),
+            Static(Text(self.details), id="activate-details"),
+            Static(
+                Text(
+                    "Activation makes this capability available to chat turns. "
+                    "Review its source and signature state before confirming."
+                ),
+                id="activate-help",
+            ),
+            Input(
+                id="activate-confirm",
+                placeholder=f"type {self.confirmation_phrase!r} to activate",
+            ),
+            id="activate-scroll",
+        )
+
+    def note(self, text: str) -> None:
+        self.query_one("#activate-help", Static).update(Text(text))
+
+    def on_mount(self) -> None:
+        self.query_one("#activate-confirm", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "activate-confirm":
+            event.stop()
+            self._on_confirm(self, event.value)
 
 
 class _InstallCandidate(ListItem):
@@ -972,6 +1096,10 @@ class ConsoleScreen(Screen[None]):
         return _chat_app(self).console_service
 
     async def refresh_console(self) -> None:
+        """Guard substrate-backed screen refreshes against uncaught failures."""
+        await _guard_screen_operation(self, "console.refresh", self._refresh_console)
+
+    async def _refresh_console(self) -> None:
         """Pull the real rows from the real registries — never invented ones."""
         service = self.service
         pipelines = self.query_one("#console-pipelines", DataTable)
@@ -1092,8 +1220,11 @@ class ConsoleScreen(Screen[None]):
     async def _conformance(self, pipeline: str) -> None:
         try:
             report = await self.service.run_conformance(pipeline)
-        except PaaError as exc:
-            self._status(exc.message, ok=False)
+        except Exception as exc:
+            note = _chat_app(self).report_operation_error(
+                exc, operation="console.conformance", surface="Loop Console"
+            )
+            self._status(note, ok=False)
             return
         _chat_app(self).journal.log(
             "console.conformance", pipeline=pipeline, green=report.passed
@@ -1125,8 +1256,11 @@ class ConsoleScreen(Screen[None]):
             return
         try:
             target = self.service.fork_skill(skill.name)
-        except PaaError as exc:
-            self._status(exc.message, ok=False)
+        except Exception as exc:
+            note = _chat_app(self).report_operation_error(
+                exc, operation="console.fork_skill", surface="Loop Console"
+            )
+            self._status(note, ok=False)
             return
         _chat_app(self).journal.log("console.fork_skill", skill=skill.name)
         self._status(
@@ -1140,8 +1274,11 @@ class ConsoleScreen(Screen[None]):
     async def _fork_pipeline(self, modal: ForkNameModal, name: str) -> None:
         try:
             path = self.service.fork_pipeline(modal.pipeline, name)
-        except PaaError as exc:
-            modal.note(exc.message)
+        except Exception as exc:
+            note = _chat_app(self).report_operation_error(
+                exc, operation="console.fork_pipeline", surface="Loop Console"
+            )
+            modal.note(note)
             return
         modal.dismiss()
         _chat_app(self).journal.log(
@@ -1203,8 +1340,8 @@ class ConsoleScreen(Screen[None]):
             )
         await modal.show_results(labels)
         modal.note(
-            "select a candidate and press Enter to review its metadata. "
-            "A second Enter on that candidate explicitly confirms installation."
+            "select a candidate to review its trust metadata. Installation "
+            "requires the exact typed confirmation shown after review."
         )
 
     def _skill_review(self, skill: DiscoveredSkill) -> str:
@@ -1239,50 +1376,78 @@ class ConsoleScreen(Screen[None]):
                 f"Credential names allowed: {env_names}",
                 "Install gates: SIGNATURE → CONTENT_HASH → AST_SCAN → "
                 "PERMISSIONS → SMOKE_TEST",
-                "No installation has started. The next Enter is explicit consent.",
+                "No installation has started.",
             ]
         )
 
-    def _install_requested(self, modal: InstallSourceModal, index: int) -> None:
+    def _install_requested(
+        self, modal: InstallSourceModal, index: int, confirmation: str
+    ) -> None:
         if not self._discovered or index < 0 or index >= len(self._discovered):
             modal.note("select a discovered skill before continuing")
             return
+        skill = self._discovered[index]
         if not modal.is_reviewed(index):
-            modal.review_candidate(index, self._skill_review(self._discovered[index]))
+            # PackageInstaller is the only consumer of allow_unverified;
+            # this Claw-Hub source flow builds unsigned package manifests.
+            # The operator must therefore type the explicit unverified opt-in.
+            phrase = f"INSTALL UNVERIFIED {skill.contract.skill_name}"
+            modal.review_candidate(
+                index, self._skill_review(skill), confirmation_phrase=phrase
+            )
+            return
+        if not modal.confirmation_matches(confirmation):
+            modal.note(
+                "confirmation did not match the reviewed skill. Nothing was "
+                "installed; type the exact phrase shown above."
+            )
+            modal.query_one("#install-confirm", Input).value = ""
+            modal.query_one("#install-confirm", Input).focus()
             return
         if self._installing:
-            # Textual's ``exclusive=True`` would cancel the in-flight worker —
-            # the opted-in install — at an arbitrary await point (mid-gates,
-            # mid-stage, between the marketplace row and the activation). The
-            # modal blocks this screen's bindings, so a guarded Enter is the
-            # reachable re-trigger; refuse it instead of killing the install.
             modal.note("an install is already running — one at a time")
             return
+        # Unsigned skills are never enabled by default. The explicit
+        # "INSTALL UNVERIFIED <name>" phrase is the only UI path that opts in.
+        allow_unverified = modal.unverified_opt_in
         self._installing = True
-        self.run_worker(self._install(modal, index), exclusive=True)
+        self.run_worker(
+            self._install(modal, index, allow_unverified=allow_unverified),
+            exclusive=True,
+        )
 
-    async def _install(self, modal: InstallSourceModal, index: int) -> None:
+    async def _install(
+        self, modal: InstallSourceModal, index: int, *, allow_unverified: bool
+    ) -> None:
         try:
-            await self._install_gated(modal, index)
+            await self._install_gated(
+                modal, index, allow_unverified=allow_unverified
+            )
         finally:
-            # Whatever the outcome — installed, refused, or raised — the next
-            # Enter must be able to start a new install.
             self._installing = False
             self._pending_install_index = None
 
-    async def _install_gated(self, modal: InstallSourceModal, index: int) -> None:
+    async def _install_gated(
+        self, modal: InstallSourceModal, index: int, *, allow_unverified: bool
+    ) -> None:
         if not self._discovered or index < 0 or index >= len(self._discovered):
             modal.note("the selected skill is no longer available — discover it again")
             return
         skill = self._discovered[index]
         try:
-            report = await self.service.install(skill, allow_unverified=True)
-        except PaaError as exc:
-            # The gates' own refusals arrive as reports (below); this is
-            # the flow's own named failure (e.g. PAA_HOME vanished) and
-            # renders in place too, never as a crash out of the console.
+            report = await self.service.install(
+                skill, allow_unverified=allow_unverified
+            )
+        except Exception as exc:
+            # The gates' own refusals arrive as reports (below); the flow's
+            # own named failures (e.g. PAA_HOME vanished) and substrate
+            # failures use the shared taxonomy and stay on the console,
+            # never as a crash out of the console.
             modal.clear_review()
-            modal.note(exc.message)
+            note = _chat_app(self).report_operation_error(
+                exc, operation="console.install", surface="Loop Console"
+            )
+            modal.note(note)
             return
         _chat_app(self).journal.log(
             "console.install",
@@ -1333,13 +1498,54 @@ class ConsoleScreen(Screen[None]):
         if skill is None:
             self._status("select a skill to activate", ok=False)
             return
-        self.run_worker(self._activate(skill.name), exclusive=True)
+        verified = skill.signature.casefold() == "valid"
+        phrase = (
+            f"ACTIVATE {skill.name}"
+            if verified
+            else f"ACTIVATE UNVERIFIED {skill.name}"
+        )
+        details = "\n".join(
+            [
+                f"Skill: {skill.name} v{skill.version}",
+                f"Provider: {skill.provider}",
+                f"Signature state: {skill.signature}",
+                f"Current state: {'live' if skill.active else 'staged'}",
+                "Activation makes this skill available to chat turns.",
+                "Unverified skills require the explicit UNVERIFIED phrase.",
+            ]
+        )
+        self.app.push_screen(
+            ActivateSkillModal(
+                skill_name=skill.name,
+                details=details,
+                confirmation_phrase=phrase,
+                on_confirm=self._activation_confirmed,
+            )
+        )
+
+    def _activation_confirmed(
+        self, modal: ActivateSkillModal, confirmation: str
+    ) -> None:
+        if confirmation.strip().casefold() != modal.confirmation_phrase.casefold():
+            modal.note(
+                "confirmation did not match. The skill remains unchanged; "
+                f"type exactly {modal.confirmation_phrase!r} to continue."
+            )
+            field = modal.query_one("#activate-confirm", Input)
+            field.value = ""
+            field.focus()
+            return
+        modal.dismiss()
+        self.run_worker(self._activate(modal.skill_name), exclusive=True)
 
     async def _activate(self, name: str) -> None:
         try:
             activation = await self.service.activate(name)
-        except PaaError as exc:
-            self._status(exc.message, ok=False)
+        except Exception as exc:
+            note = _chat_app(self).report_operation_error(
+                exc, operation="console.activate", surface="Loop Console"
+            )
+            self._status(note, ok=False)
             return
         _chat_app(self).journal.log("console.activate", skill=name)
         await self.refresh_console()

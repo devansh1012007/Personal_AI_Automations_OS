@@ -278,7 +278,7 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
 - **Coverage: PINNED** (pre-existing; wave 0: "remaining: none material"). Cancel kills the
   tree leaving no orphan (`tests/sandbox/test_cancellation.py:103`); the subprocess backend
   kills the process tree leaving no orphan (`tests/sandbox/test_subprocess_backend.py:213`);
-  kill -9 reaps the tree (`tests/sandbox/test_session.py:475`); a grandchild holding pipes
+  kill -9 reaps the tree (`tests/sandbox/test_session.py:508`); a grandchild holding pipes
   cannot delay or escape the envelope (`tests/sandbox/test_session.py:816`); the coder loop
   journals FAILED on cancel and re-raises (`tests/coder/test_cancellation.py:155`).
 - **Decision (documented):** **reconcile** — cancellation converts into a hard kill of the

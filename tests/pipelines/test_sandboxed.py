@@ -260,6 +260,33 @@ class TestOneRun:
         assert result.status is PipelineStatus.FAILED
         assert result.metrics == {"state": "bad-status"}
 
+    async def test_the_host_only_status_word_fails_by_rule(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """``not_implemented`` is a host-minted word, not a child's (#106).
+
+        The enum knows the word, so the pin is behavioural: the accepted
+        vocabulary at this door is the frozen three (ADR-0055 §5) stated
+        as a literal, not whatever :class:`PipelineStatus` carries — a
+        child printing the host-only word folds to the same bad-status
+        failure as a word nobody knows, and the freeze cannot silently
+        widen when the enum grows a host-only member.
+        """
+        staged = _staged_package(
+            tmp_path,
+            entrypoint='import json\nprint(json.dumps({"status": "not_implemented"}))\n',
+        )
+        journal = CallJournal(ledger, uuid.uuid4())
+        runner = SandboxedPipelineRunner(
+            sandbox=SubprocessSandbox(),
+            journal=journal,
+            staged=staged,
+            declaration=_declaration(),
+        )
+        result = await runner.run("go")
+        assert result.status is PipelineStatus.FAILED
+        assert result.metrics == {"state": "bad-status"}
+
     async def test_an_exhausted_clock_fails_by_rule(
         self, tmp_path: Path, ledger: LedgerStore
     ) -> None:
