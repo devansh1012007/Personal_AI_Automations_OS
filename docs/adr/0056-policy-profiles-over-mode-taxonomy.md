@@ -105,7 +105,7 @@ table at `src/paa/ledger/profiles.py:125`.
 
 5. **A profile implies its mode; a conflicting explicit mode is refused at
    settings load.** The `PolicySettings.profile` field plus the
-   `_profile_implies_its_mode` validator (`src/paa/config.py:511`) refuse
+   `_profile_implies_its_mode` validator (`src/paa/config.py:521`) refuse
    `PAA_POLICY__PROFILE=read_only` + `PAA_POLICY__MODE=LOCKDOWN` (and any
    other mismatch) instead of precedence-resolving. No consumer needs a
    "profile overrides mode" branch: the settings object *is* the
@@ -120,7 +120,7 @@ table at `src/paa/ledger/profiles.py:125`.
    | task submission | terminal `POLICY_BLOCKED`, discriminator `profile-admission`, before any planner/model call (`src/paa/agents/orchestrator.py:499`) | terminal lineage BLOCKED |
    | facade capabilities | the profile leg of the grant intersection, ceiling ∅ (`src/paa/pipelines/base.py:308`) → `require()` fails | −32006 |
    | MCP tool calls | `_policy_ceiling` profile arm (`src/paa/mcp/server.py:847`) → the existing ceiling-difference branch | −32002 (the operator's posture refused the call — the honest code there; −32006 would tell a pipeline author their manifest was wrong when it was the profile) |
-   | `paa record run` | the wrap door refuses (`src/paa/cli/record.py:185`): mediating a harness is agent execution | exit 1 |
+   | `paa record run` | the wrap door refuses (`src/paa/cli/record.py:217`): mediating a harness is agent execution | exit 1 |
 
    `submit()` is deliberately not the refusal point: its contract is
    durability-first ("cheap and always succeed so the caller's request is

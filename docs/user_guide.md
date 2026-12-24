@@ -266,6 +266,10 @@ summarises what the runtime believes it knows. The `paa memory` subcommands let 
 drive every stage by hand (the daemon does the same work on a schedule):
 
 - `paa memory signals` — list cold-lake signals and their processing status.
+  The default table is bounded to fit an 80-column terminal; `--wide` trades
+  width for detail (full ids, ISO timestamps, `processed_at` — expect it to
+  exceed a narrow terminal), and `--json` prints machine-readable records
+  instead of a table.
 - `paa memory drain` — run one creator batch over unprocessed signals. `--limit`
   defaults to **25** signals per batch.
 - `paa memory facts` — the facts currently served for recall.
@@ -273,9 +277,12 @@ drive every stage by hand (the daemon does the same work on a schedule):
 - `paa memory world-model` — the derived summary view.
 
 The signals list accepts a `--status` filter, and it is **repeatable** —
-`paa memory signals --status pending --status failed` shows both. The memory
-architecture (domains, decay, curation, the embedding backlog) is documented in
-[modules/memory.md](modules/memory.md); the operator runbook for curation lives in
+`paa memory signals --status unprocessed --status quarantined` shows both.
+The legal values are the schema's five: `unprocessed`, `processing`,
+`processed`, `malformed`, `quarantined` — anything else matches zero rows.
+The memory architecture (domains, decay, curation, the embedding backlog) is
+documented in [modules/memory.md](modules/memory.md); the operator runbook
+for curation lives in
 [operations/deployment-and-runtime.md](operations/deployment-and-runtime.md).
 
 Without a model provider configured, the mechanical parts (signals, drain, storage)
@@ -286,7 +293,7 @@ itself.
 >
 > ```bash
 > # Linux — full memory loop by hand
-> paa memory signals --status pending
+> paa memory signals --status unprocessed
 > paa memory drain --limit 25
 > paa memory facts
 > paa memory search "sandbox"

@@ -20,7 +20,7 @@ the CLI and API are both thin edges over the same `Runtime` object
 | `paa serve [host] [port]` | `cli/main.py:659` | Starts FastAPI API + background daemon over one shared runtime |
 | `paa agent "prompt"` | `src/paa/cli/coder.py:44` | Tool-using coder loop over the runtime |
 | `paa memory <subcommand>` | `cli/main.py:1376` | Facts/search/signals/drain/world-model reads over the memory subsystem |
-| `paa chat` | `src/paa/cli/chat.py:239` | The chat surface — Textual TUI, or `--plain` (SPEC 2 W4) |
+| `paa chat` | `src/paa/cli/chat.py:295` | The chat surface — Textual TUI, or `--plain` (SPEC 2 W4) |
 | `paa mcp serve` | `src/paa/cli/mcp.py:139` | Stdio MCP server exposing memory + chat as tools (SPEC 2 W4) |
 | `paa tui` | `cli/main.py:784` | Interactive dashboard |
 | `Runtime.build()` | `src/paa/runtime.py:583` | Programmatic composition root (used by all edges) |
@@ -46,7 +46,7 @@ the CLI and API are both thin edges over the same `Runtime` object
 The backend is **single-process, single-user, single-machine**. There is no
 authentication, no multi-tenancy, no distributed consensus. `api_host` is
 enforced loopback unless `PAA_ALLOW_NON_LOOPBACK=1`
-(`config.py:456`).
+(`config.py:476`).
 
 ## Request flow into the backend
 

@@ -45,17 +45,24 @@ skipped regardless of any explicit floor.
 
 ### `facts.py` — FactRepository
 `upsert_entity` (idempotent on canonical_name; aliases unioned; importance max)
-(`memory/facts.py:363`). `add_fact` appends a new version, never overwrites; `supersede`
-links versions (refuses cycles) (`memory/facts.py:894`, `:894`). `supersession_chain` walks
-back with visited-set guard (`memory/facts.py:926`). `query_facts` filters decayed confidence
+(`memory/facts.py:373`). `add_fact` appends a new version — and collapses an exact
+duplicate into the live row it repeats (confidence/importance max, idle clock
+re-anchored, evidence appended to provenance; issue #141). That duplicate key
+(domain and scope included) is the **write path's own choice, deliberately
+stricter than the nightly curator's consolidation** (`curator.py` groups on
+`(entity, predicate, object)` alone): a cross-domain or cross-scope pair stays
+two live facts until the nightly run folds them under the broader key — not a
+system invariant. `supersede` links versions (refuses cycles)
+(`memory/facts.py:1156`). `supersession_chain` walks
+back with visited-set guard (`memory/facts.py:1218`). `query_facts` filters decayed confidence
 in Python (derived, can't push to SQL), bounded `max_scan=10_000`
-(`memory/facts.py:948`).
+(`memory/facts.py:1240`).
 
-`resolve_entity` (`memory/facts.py:501`) is a three-rung ladder — exact → alias → fuzzy —
+`resolve_entity` (`memory/facts.py:522`) is a three-rung ladder — exact → alias → fuzzy —
 and the **gate is the authority**: a Python character-trigram Jaccard
-similarity (`trigram_similarity`, `memory/facts.py:158`) decides, and the database only
+similarity (`trigram_similarity`, `memory/facts.py:168`) decides, and the database only
 decides *which rows the gate gets to look at*. The gate's gram model is
-FTS5's — the 3-grams of the raw, case-folded text (`memory/facts.py:214`), no padding and
+FTS5's — the 3-grams of the raw, case-folded text (`memory/facts.py:224`), no padding and
 no whitespace-run collapsing — so a pair the gate accepts is a pair the
 index can hold.
 
@@ -75,8 +82,8 @@ corpora; outside ASCII the parity is **bounded**, and the three mechanisms
 that bound it are named in the Known gaps below and in ADR-0029.
 
 A term carrying a NUL is refused before any statement is issued, on both
-substrates (`memory/facts.py:527`); so is a term with more than `_MAX_TERM_GRAMS` grams
-(`memory/facts.py:136`, `:553`), because the count proxy's `CASE` sum would otherwise hit
+substrates (`memory/facts.py:548`); so is a term with more than `_MAX_TERM_GRAMS` grams
+(`memory/facts.py:146`, `:574`), because the count proxy's `CASE` sum would otherwise hit
 SQLite's expression-depth limit and be refused as "expression tree is too
 large" — which is not a `QueryRejected` and would escape the fail-closed
 ladder. Recorded in
@@ -88,7 +95,7 @@ ADR-0025.
 ### `creator.py` — MemoryCreator
 Ingests unprocessed signals into hot-serving facts/entities. Called by daemon
 ingestion loop (`src/paa/memory/creator.py:1442`). Also owns the
-pending-embedding backlog drain (`src/paa/memory/creator.py:1867`),
+pending-embedding backlog drain (`src/paa/memory/creator.py:1875`),
 called after each ingestion batch (`src/paa/daemon.py:254`). The creator is
 deterministic and replay-stable — every field is a pure function of the
 signal payload — so re-running it over a persisted signal recreates the
@@ -144,7 +151,7 @@ callable`.
 
 ## Runtime behavior
 
-- Decay sweep runs as the first curator phase on the daemon's 6h maintenance interval (`src/paa/memory/curator.py:251`).
+- Decay sweep runs as the first curator phase on the daemon's 6h maintenance interval (`src/paa/memory/curator.py:245`).
 - Confidence computed lazily at read time (not stored) — a two-year-old fact is
   not treated as freshly verified (`context_agents.py:222`).
 - Facts are immutable: supersede links versions; chain walkable backwards.
@@ -157,7 +164,7 @@ callable`.
   barrier, so a term carrying `"`, `*`, `AND`, `OR`, `NEAR`, `(` or `)` is
   *answered* as text — it matches nothing and raises nothing.
 - A term carrying a NUL → no match, and **no statement is issued at all**
-  (`memory/facts.py:527`); the two substrates refuse a NUL in different places, so
+  (`memory/facts.py:548`); the two substrates refuse a NUL in different places, so
   the refusal has to be in one place.
 - Unknown memory domain → `KeyError`; never silently defaults to decaying
   (`memory/domains.py:251`, `facts.py::_to_fact`).

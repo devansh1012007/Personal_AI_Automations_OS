@@ -19,6 +19,7 @@ claims. This file pins the remaining half: no traceback on startup.
 
 from __future__ import annotations
 
+import importlib.util
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -32,6 +33,17 @@ from paa.cli.main import app
 from paa.core.errors import StorageError
 
 runner = CliRunner()
+
+#: The whole file pins the ``paa chat`` TUI door's startup refusals, and in
+#: the minimal install shape that door refuses at its Textual import guard
+#: before any substrate is built (a different, already-tested refusal). The
+#: ``tests/tui`` suite solves the same shape problem by ignoring whole
+#: modules; a module-level skipif is the direct analogue for a ``tests/cli``
+#: file whose subject is the rich surface.
+pytestmark = pytest.mark.skipif(
+    importlib.util.find_spec("textual") is None,
+    reason="the chat TUI door needs the tui extra to reach the substrate",
+)
 
 #: Rendered CLI output as content (the tests/cli/test_theme_door.py rule:
 #: the runner's Rich-styled output can wrap a token mid-token).

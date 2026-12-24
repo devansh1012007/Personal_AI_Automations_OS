@@ -35,7 +35,7 @@ Find measurable inefficiencies and unbounded growth: hot loops, N+1 queries, ful
 
 ## Tests inspected
 - `tests/ledger/` — `test_recovery.py` (1517 LOC), `test_replay.py` (447), `test_recovery_tier_phantom_p009.py`, `test_tier_replay_p009.py`: exercise `boot_sweep` and the fold on small ledgers; associativity/property tests for replay correctness; **no** growth or snapshot-wiring assertion (the `save_snapshot` path is tested only directly, e.g. tests/ledger/test_replay.py:221-243 per agent-04).
-- `tests/chat/test_chat_events.py:478-575`, `tests/chat/test_loop.py:281`, `tests/coder/test_recovery_chaos.py:384-488`, `tests/pipelines/test_journal.py:466-528`, `tests/observe/test_pipeline.py:277-301` — boot_sweep behavioural coverage for the per-family exemptions (correct); all on toy ledgers; none counts rows read.
+- `tests/chat/test_chat_events.py:478-575`, `tests/chat/test_loop.py:282`, `tests/coder/test_recovery_chaos.py:384-488`, `tests/pipelines/test_journal.py:466-528`, `tests/observe/test_pipeline.py:277-301` — boot_sweep behavioural coverage for the per-family exemptions (correct); all on toy ledgers; none counts rows read.
 - `tests/chat/test_sessions.py` — episodic fence correctness incl. cross-session ...
 
 ## Conclusions
