@@ -105,7 +105,11 @@ Two conventions to know before you configure anything:
 
 - **`PAA_HOME`** (default `~/.paa`) is where the ledger database, blobs, and themes
   live. It is deliberately outside the repository so the runtime never writes into
-  your checkout.
+  your checkout. The chat TUI's unsent-input draft also lives here
+  (`ui/chat-draft.json`): it is written atomically and owner-only (`0o600`), but it
+  is **plaintext** — prompt text can carry secrets, so treat `PAA_HOME` itself as
+  sensitive. Sending or discarding the input overwrites the draft in place; the
+  file is not removed.
 - **`.env` is read from the current working directory.** Run `paa` from the directory
   that holds your `.env`, or set `PAA_*` variables in the shell instead. Every
   setting and its default is listed in

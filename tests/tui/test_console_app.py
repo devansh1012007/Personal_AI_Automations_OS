@@ -11,9 +11,9 @@ drives the chat surface:
   the table's rows are the registry's own, compared row-for-row, with
   trust, version and the evidence-tier badge visible per row;
 * **install** runs the real five-gate flow from the console's own modal
-  (source typed, candidate reviewed, second Enter explicitly consents),
+  (source typed, candidate reviewed, exact unverified-consent phrase typed),
   and a gate refusal renders as a refusal with zero trace;
-* **activate** flips a staged row live through the ``a`` key;
+* **activate** reviews the selected staged row and requires typed consent after the ``a`` key;
 * **fork** drives the pinned mechanism through its modal — the written
   overlay loads against the real declaration, and a taken name is
   refused in place, in the modal, without closing it;
@@ -54,6 +54,7 @@ from paa.storage.relational.database import Database
 from paa.tui.chat.app import ChatApp
 from paa.tui.chat.console import FORKS_DIR_NAME, SkillPanelRow
 from paa.tui.chat.screens import (
+    ActivateSkillModal,
     ConformanceModal,
     ConsoleScreen,
     ForkNameModal,
@@ -243,7 +244,7 @@ class TestTheRegistryPanel:
 
 
 class TestInstallThroughTheGates:
-    """``d`` — the install flow: source, candidate, Enter, five real gates."""
+    """``d`` — the install flow: source, candidate, typed consent, five gates."""
 
     async def test_install_from_a_source_passes_the_five_gates_and_lands(
         self, paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
@@ -280,10 +281,20 @@ class TestInstallThroughTheGates:
             assert "Required permissions: PERM_SANDBOX_RUN" in review_text
             assert "Install gates: SIGNATURE" in review_text
             assert "No installation has started." in review_text
+            help_text = _static_text(modal.query_one("#install-help", Static))
+            assert "INSTALL UNVERIFIED greeter" in help_text
             assert await _ledger_count(db, EventType.EXTENSION_INSTALLED) == 0
 
-            # A second Enter on the same candidate explicitly consents. The
-            # install then rides all five real gates (including sandbox smoke).
+            # A near-match is not consent and must leave the install untouched.
+            confirm = modal.query_one("#install-confirm", Input)
+            confirm.focus()
+            await pilot.press(*"INSTALL greeter")
+            await pilot.press("enter")
+            assert await _ledger_count(db, EventType.EXTENSION_INSTALLED) == 0
+            assert pilot.app.screen is modal
+
+            confirm.value = ""
+            await pilot.press(*"INSTALL UNVERIFIED greeter")
             await pilot.press("enter")
 
             status = screen.query_one("#console-status", Static)
@@ -353,9 +364,13 @@ class TestInstallThroughTheGates:
             review_text = _static_text(review)
             assert "SKILL: greeter v1.0.0" in review_text
             assert "No installation has started." in review_text
+            help_text = _static_text(modal.query_one("#install-help", Static))
+            assert "INSTALL UNVERIFIED greeter" in help_text
             assert await _ledger_count(db, EventType.EXTENSION_INSTALLED) == 0
 
-            # The second Enter is the explicit install consent.
+            confirm = modal.query_one("#install-confirm", Input)
+            confirm.focus()
+            await pilot.press(*"INSTALL UNVERIFIED greeter")
             await pilot.press("enter")
 
             # The AST gate's own refusal, rendered as one — never
@@ -408,6 +423,28 @@ class TestActivate:
             skills.focus()
             await pilot.pause()
             await pilot.press("a")
+            modal = pilot.app.screen
+            assert isinstance(modal, ActivateSkillModal)
+            assert "Signature state: unverified" in _static_text(
+                modal.query_one("#activate-details", Static)
+            )
+            assert "ACTIVATE UNVERIFIED greeter" in modal.confirmation_phrase
+            assert await _ledger_count(db, EventType.EXTENSION_ACTIVATED) == 0
+
+            # Empty Enter and a wrong phrase cannot activate the skill.
+            await pilot.press("enter")
+            assert pilot.app.screen is modal
+            assert await _ledger_count(db, EventType.EXTENSION_ACTIVATED) == 0
+            field = modal.query_one("#activate-confirm", Input)
+            field.focus()
+            await pilot.press(*"ACTIVATE greeter")
+            await pilot.press("enter")
+            assert pilot.app.screen is modal
+            assert await _ledger_count(db, EventType.EXTENSION_ACTIVATED) == 0
+
+            field.value = ""
+            await pilot.press(*"ACTIVATE UNVERIFIED greeter")
+            await pilot.press("enter")
 
             status = screen.query_one("#console-status", Static)
             await _wait_for(
