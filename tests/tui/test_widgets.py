@@ -12,12 +12,26 @@ block, ``render_line``'s bisect mapped rows to the wrong block, and
 ``append_message(role, text, streaming=True)`` for any non-assistant role
 followed by ``update_streaming`` — is the documented public API that
 exposes it (MEDIUM w3_a24).
+
+The issue #125 section pins the streaming path's complexity contract with
+counters, not wall-clock: zero O(B) block-list walks per flush, wrap work
+equal to the appended suffix plus the un-settled tail, and — the
+Hypothesis property — the incremental append path agreeing with the
+full-replace path's prefix-sum table after *every* append, which is the
+invariant the w3_a24 fix exists to protect.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from itertools import pairwise
+from typing import Any
+
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from rich.cells import cell_len
 
+from paa.tui.chat.render import sanitize
 from paa.tui.chat.widgets import MessageStream, _truncate_cells
 
 
@@ -75,3 +89,175 @@ def test_memory_rail_truncation_uses_terminal_cells_for_wide_characters() -> Non
 
 def test_memory_rail_truncation_preserves_short_text() -> None:
     assert _truncate_cells("short fact", 34) == "short fact"
+
+
+# ---------------------------------------------------------------------------
+# Issue #125: the streaming flush path is O(1)-lookup and O(tail)-wrap. The
+# counters below are the acceptance criteria's own shape — measured work,
+# not wall-clock, so a slow box cannot flake them and a regressing build
+# cannot pass them.
+# ---------------------------------------------------------------------------
+
+
+class _CountingBlocks(list):
+    """A block list that counts the O(B) walks a flush must never make."""
+
+    def __init__(self, iterable: Iterable[Any] = ()) -> None:
+        super().__init__(iterable)
+        self.iterations = 0
+        self.index_calls = 0
+
+    def __iter__(self):
+        self.iterations += 1
+        return super().__iter__()
+
+    def index(self, value: Any, *args: Any) -> int:
+        self.index_calls += 1
+        return super().index(value, *args)
+
+
+class _CountingWrapStream(MessageStream):
+    """Counts the characters ``_wrap_lines`` is asked to wrap.
+
+    That counter is the per-flush wrap work issue #125 is about: pre-fix,
+    every flush re-wrapped the whole accumulated text (twice), post-fix only
+    the appended suffix plus the un-settled tail.
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.wrapped_chars = 0
+
+    def _wrap_lines(self, text: str, width: int) -> list[str]:
+        self.wrapped_chars += len(text)
+        return super()._wrap_lines(text, width)
+
+    def _rich_wrap(self, text: str, width: int) -> list[str]:
+        self.wrapped_chars += len(text)
+        return super()._rich_wrap(text, width)
+
+
+def test_streaming_flushes_do_not_scan_the_block_list() -> None:
+    """A flush resolves the live block in O(1) — zero walks, zero ``index``.
+
+    Pre-fix, every ``update_streaming`` paid *two* O(B) walks:
+    ``_active_block``'s linear scan plus ``_blocks.index`` in
+    ``_refresh_block`` — on a 10k-block session that is ~20k list hops per
+    flush, on the event loop.
+    """
+    stream = _detached_stream()
+    for i in range(10_000):
+        stream.append_message("user", f"message {i}")
+    counted = _CountingBlocks(stream._blocks)
+    stream._blocks = counted
+
+    stream.append_message("assistant", "", streaming=True)
+    for i in range(100):
+        stream.update_streaming(f"update {i} " * 3)  # old API: fails pre-fix
+    assert counted.iterations == 0
+    assert counted.index_calls == 0
+
+    for i in range(100):
+        stream.append_streaming(f"delta {i} ")  # the app's live path
+    assert counted.iterations == 0
+    assert counted.index_calls == 0
+    # The counters are not passing on a no-op path: the block really holds
+    # the last replace text plus every appended delta.
+    expected = "update 99 " * 3 + "".join(f"delta {i} " for i in range(100))
+    assert stream._blocks[-1].text == expected
+
+
+def test_append_streaming_wraps_only_the_unsettled_tail() -> None:
+    """Per flush the wrap work is the suffix (+ the one tail line), not the text."""
+    chunks = [f"line {i} of the streamed reply\n" for i in range(40)]
+    n = sum(len(chunk) for chunk in chunks)
+
+    incremental = _CountingWrapStream()
+    incremental.append_message("assistant", "", streaming=True)
+    for chunk in chunks:
+        incremental.append_streaming(chunk)
+    # One wrap per newline-terminated chunk: the settled prefix is never
+    # re-wrapped, so the total is O(n), not O(n x flushes).
+    assert incremental.wrapped_chars <= n + len(chunks)
+
+    # Contrast, same stream shape driven through the pre-fix replace API:
+    # the wrap work is the whole accumulated text per flush.
+    replacing = _CountingWrapStream()
+    replacing.append_message("assistant", "", streaming=True)
+    for k in range(1, len(chunks) + 1):
+        replacing.update_streaming("".join(chunks[:k]))
+    assert replacing.wrapped_chars >= 20 * n
+
+
+def test_append_streaming_with_an_empty_suffix_is_a_noop() -> None:
+    """Nothing to append: the waiting line survives an empty flush."""
+    stream = _detached_stream()
+    stream.append_message("assistant", "", streaming=True)
+    assert stream.is_awaiting_first_delta
+    stream.append_streaming("")
+    assert stream.is_awaiting_first_delta
+    assert stream._blocks[-1].text == ""
+
+    stream.append_streaming("real text")
+    assert not stream.is_awaiting_first_delta
+    assert stream._blocks[-1].text == "real text"
+
+
+#: The hostile shapes the property test draws: newlines, tabs, CJK (wide
+#: cells), an emoji, and ANSI escape fragments that sanitize must
+#: neutralise wherever a chunk boundary splits them. Drawn as multi-char
+#: tokens so escape fragments really appear mid-text, then joined.
+_STREAM_TOKENS = st.sampled_from(
+    ["a", "b", " ", "\n", "\t", "界", "🙂", "wörp", "\x1b[", "31m", "]", "\x1b[0m", "0"]
+)
+_RAW_STREAM = st.lists(_STREAM_TOKENS, max_size=12).map("".join)
+
+
+@given(raw=_RAW_STREAM, cuts=st.lists(st.integers(min_value=0, max_value=100), max_size=8))
+@settings(max_examples=200, deadline=None)
+def test_append_streaming_matches_the_full_replace_path(
+    raw: str, cuts: list[int]
+) -> None:
+    """For arbitrary hostile text, incremental == replace after every append.
+
+    The counts==strips spine the w3_a24 fix protects must hold on the
+    append-only path too: the text is sanitized once (the app's per-turn
+    sanitizer is the door, as in production), split at arbitrary chunk
+    boundaries, and after *each* append the prefix-sum table must equal the
+    full-replace stream driven with the same prefix — the merge rule in
+    ``_extend_wrap`` is exactly what this property pins.
+    """
+    clean = sanitize(raw)
+    incremental = _detached_stream()
+    incremental.append_message("assistant", "", streaming=True)
+    reference = _detached_stream()
+    reference.append_message("assistant", "", streaming=True)
+
+    boundaries = sorted({cut % (len(clean) + 1) for cut in cuts} | {0, len(clean)})
+    pieces = [clean[start:end] for start, end in pairwise(boundaries)]
+
+    consumed = 0
+    for piece in pieces:
+        incremental.append_streaming(piece)
+        consumed += len(piece)
+        reference.update_streaming(clean[:consumed])
+        assert incremental.total_lines == reference.total_lines
+        assert incremental._starts == reference._starts
+
+    # The strips half of the invariant: what renders equals what was
+    # counted, on both paths.
+    width = incremental._content_width()
+    incremental_count = incremental._starts[1] - incremental._starts[0]
+    assert len(incremental._render_plain(incremental._blocks[0], width)) == incremental_count
+    reference_count = reference._starts[1] - reference._starts[0]
+    assert len(reference._render_plain(reference._blocks[0], width)) == reference_count
+    # And the two paths agree on the rendered surface itself.
+    assert [
+        segment.text
+        for strip in incremental._render_plain(incremental._blocks[0], width)
+        for segment in strip
+    ] == [
+        segment.text
+        for strip in reference._render_plain(reference._blocks[0], width)
+        for segment in strip
+    ]

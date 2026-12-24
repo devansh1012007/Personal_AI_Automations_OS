@@ -9,10 +9,13 @@ The app owns four things and nothing else:
    with the model seam wrapped in
    :class:`~paa.tui.chat.resilience.ResilientChatModel` (retry + breaker live
    *inside* the seam, so a retry never writes a second ledger row).
-2. **Turn driving** — one streaming task at a time; deltas throttle through a
-   ~30 ms flush; Esc cancels the task, which is exactly how
-   ``CHAT_TURN_CANCELLED`` gets written (the service records it on
-   cancellation, shielded — the UI only has to *cancel*).
+2. **Turn driving** — one streaming task at a time; deltas are sanitized
+   incrementally by a per-turn :class:`~paa.tui.chat.render.TerminalSanitizer`
+   in the sink and throttle through a ~30 ms flush that appends only the
+   *new* clean suffix to the live block (issue #125 — per-flush work is
+   O(delta), never O(accumulated reply)); Esc cancels the task, which is
+   exactly how ``CHAT_TURN_CANCELLED`` gets written (the service records
+   it on cancellation, shielded — the UI only has to *cancel*).
 3. **The command surface** — Ctrl+P palette over all actions and the slash
    set; every command is wired to something real, and the ones the service
    cannot support yet say so honestly instead of pretending.
@@ -72,7 +75,7 @@ from paa.tui.chat.errors import (
     microcopy,
 )
 from paa.tui.chat.journal import Journal, journal_for_home
-from paa.tui.chat.render import sanitize
+from paa.tui.chat.render import TerminalSanitizer, sanitize
 from paa.tui.chat.screens import (
     ChatScreen,
     ConsoleScreen,
@@ -351,6 +354,11 @@ class ChatApp(App[None]):
         self._stream_chars: int = 0
         self._next_stream_render_chars: int = 64
         self._last_flush: float = 0.0
+        # Issue #125: the buffer holds *sanitized* chunks (the per-turn
+        # sanitizer in _make_sink feeds each delta once), and this is how
+        # many clean characters have already been appended to the live
+        # block — the next flush appends only the suffix beyond it.
+        self._stream_flushed: int = 0
         self._draft_timer: Timer | None = None
         self._pending_draft: str = ""
 
@@ -760,6 +768,7 @@ class ChatApp(App[None]):
         stream.append_message(ROLE_ASSISTANT, "", streaming=True)
         self._stream_buf.clear()
         self._stream_chars = 0
+        self._stream_flushed = 0
         self._next_stream_render_chars = 64
         self._last_flush = time.monotonic()
         self.journal.log("chat.turn_submitted", session_id=str(self._session_id))
@@ -818,10 +827,26 @@ class ChatApp(App[None]):
             )
 
     def _make_sink(self) -> Any:
-        """The throttled delta sink: buffer, flush at ~30 ms."""
+        """The throttled delta sink: sanitize incrementally, flush at ~30 ms.
+
+        One :class:`~paa.tui.chat.render.TerminalSanitizer` per turn lives in
+        the closure (issue #125): each provider delta is sanitized exactly
+        once, on arrival, and a flush then appends only the *new* clean text
+        to the live block — the pre-fix shape re-sanitized (and re-wrapped)
+        the whole accumulated reply on every flush, which is the O(n²) the
+        issue filed. A per-turn instance is mandatory: a split escape
+        sequence must not leak its state into the next turn, and dropping
+        the sink at turn end discards the parser — with any half-consumed
+        sequence in it — the same discipline the plain loop's own sink
+        (:mod:`paa.tui.chat.plain`) holds.
+        """
+
+        sanitizer = TerminalSanitizer()
 
         async def sink(delta: str) -> None:
-            self._stream_buf.append(delta)
+            # The buffer holds sanitized chunks; the joined clean text beyond
+            # _stream_flushed is exactly what the next render appends.
+            self._stream_buf.append(sanitizer.feed(delta))
             self._stream_chars += len(delta)
             elapsed = time.monotonic() - self._last_flush
             if elapsed >= _STREAM_FLUSH_SECONDS and (
@@ -836,7 +861,12 @@ class ChatApp(App[None]):
         chat = self.chat_screen
         if chat is None or not self._stream_buf:
             return
-        chat.stream.update_streaming("".join(self._stream_buf))
+        clean = "".join(self._stream_buf)
+        if len(clean) > self._stream_flushed:
+            # Only the never-appended suffix crosses the seam — the widget
+            # re-wraps the un-settled tail, not the whole reply (issue #125).
+            chat.stream.append_streaming(clean[self._stream_flushed :])
+            self._stream_flushed = len(clean)
         self._last_flush = time.monotonic()
         self._next_stream_render_chars = max(
             self._stream_chars + 64, self._stream_chars * 2
