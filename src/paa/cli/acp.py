@@ -355,6 +355,13 @@ def opencode(
     This is distinct from the existing one-shot `opencode run` harness
     binding. Provider credentials are forwarded only when their environment
     variable names are explicitly selected from PAA's fixed allowlist.
+
+    The door is pinned to the thread harness registry's verified OpenCode
+    build, currently ==1.19.6 — the pin moves only after ADR-0060 §5's
+    per-installed-version re-verification, so other installed versions are
+    refused by name with the install-the-verified-build remedy. The
+    verified build of record installs as `npm i -g opencode-ai@1.19.6`
+    (the ambient campaign's G1 channel).
     """
     from paa.acp.opencode import resolve_opencode_acp_command
     from paa.core.errors import PaaError
@@ -362,7 +369,10 @@ def opencode(
     try:
         command = resolve_opencode_acp_command()
     except PaaError as exc:
-        console.print(f"[red]opencode ACP refused:[/red] {exc}")
+        # The refusal carries the vendor's raw banner in `actual`; escaping
+        # keeps a bracketed banner from parsing as rich markup here, the
+        # same discipline the acp client's failure door already follows.
+        console.print(f"[red]opencode ACP refused:[/red] {rich.markup.escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     client(

@@ -12,12 +12,15 @@ follow or this suite fails.
 
 from __future__ import annotations
 
+import re
 import subprocess
 
 import pytest
+from typer.testing import CliRunner
 
 from paa.acp import opencode as opencode_module
 from paa.cli.acp import _provider_environment
+from paa.cli.main import app
 from paa.core.errors import PaaError
 from paa.thread.harness import get_binding
 
@@ -187,6 +190,37 @@ def test_version_probe_timeout_is_the_capability_failed_refusal(
     exc = _resolved(monkeypatch, fake_run)
     assert "capability probe failed" in exc.message
     assert exc.details["error_type"] == "TimeoutExpired"
+
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _plain(output: str) -> str:
+    """Rendered help as content: no escape sequences, no line breaks.
+
+    The same discipline the improve suite's ``--gate`` assertions learned
+    after Rich's styled help split long tokens across lines on the runner:
+    these assertions are about content, not layout.
+    """
+    return _ANSI.sub("", output).replace("\r", "").replace("\n", "")
+
+
+def test_acp_opencode_help_states_the_verified_build_and_its_channel() -> None:
+    """`--help` documents the pin and the install channel of record (#208's option c)."""
+
+    result = CliRunner().invoke(app, ["acp", "opencode", "--help"])
+    assert result.exit_code == 0
+    help_text = _plain(result.stdout)
+    assert "1.19.6" in help_text
+    assert "opencode-ai@1.19.6" in help_text
+
+
+def test_acp_opencode_help_is_pinned_to_the_registry_row() -> None:
+    """The drift lock: a re-pinned row without a `--help` follow-up fails here."""
+
+    result = CliRunner().invoke(app, ["acp", "opencode", "--help"])
+    assert result.exit_code == 0
+    assert _VERIFIED_RANGE in _plain(result.stdout)
 
 
 def test_only_explicitly_allowlisted_provider_credentials_are_forwarded(
