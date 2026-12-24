@@ -153,7 +153,7 @@ callable`.
 
 - Decay sweep runs as the first curator phase on the daemon's 6h maintenance interval (`src/paa/memory/curator.py:263`).
 - Confidence computed lazily at read time (not stored) — a two-year-old fact is
-  not treated as freshly verified (`context_agents.py:222`).
+  not treated as freshly verified (`context_agents.py:236`).
 - Facts are immutable: supersede links versions; chain walkable backwards.
 
 ## Failure behavior

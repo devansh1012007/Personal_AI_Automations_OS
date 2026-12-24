@@ -184,7 +184,7 @@ Tests inspected: see "Tests inspected" below.
 - Confidence: confirmed (mechanism); impact depends on fallback usage
 - Category: correctness / ux
 - Component: src/paa/agents/context_agents.py
-- Location: src/paa/agents/context_agents.py:89-98 (`_KeywordExpander.expand`: `slots = [t for t in terms if "." in t or "/" in t or "_" in t]`), context_agents.py:141 (`slots = [*declared, *inferred]`), context_agents.py:238/335 (slot = fact *predicate*); src/paa/context/metrics.py:187-219 (density = filled/required).
+- Location: src/paa/agents/context_agents.py:89-98 (`_KeywordExpander.expand`: `slots = [t for t in terms if "." in t or "/" in t or "_" in t]`), context_agents.py:155 (`slots = [*declared, *inferred]`), context_agents.py:238/335 (slot = fact *predicate*); src/paa/context/metrics.py:187-219 (density = filled/required).
 - Root cause: Inferred "slots" are path/identifier-shaped tokens (`auth.py`, `foo_bar`), but slot resolution is predicate equality — a fact's predicate field never looks like a file name. Every inferred slot is therefore a permanent vacancy.
 - Trigger: No AI expander wired (the default) + a goal mentioning any file name or snake_case identifier.
 - Expected: Inferred slots should name information need in the predicate vocabulary (or not be counted as required).

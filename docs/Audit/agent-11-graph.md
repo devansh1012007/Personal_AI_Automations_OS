@@ -69,7 +69,7 @@ Inspected by targeted search (not line-by-line): `src/paa/ledger/events.py`, `sr
 - Category: correctness
 - Component: `paa.agents.context_agents` / graph wiring
 - Location: `src/paa/agents/context_agents.py:384` (call site), `:355-356` (traverse), `:233` (`id=as_text(row["id"])` is `f.id`), `src/paa/memory/facts.py:1075` (fact id) vs `:467` (entity id); `src/paa/context/gatherer.py:115` (`ContextElement` has no entity_id field)
-- Root cause: `_hot_facts` builds `ContextElement.id` from `f.id` (`hot_serving_active_facts.id`, a per-fact uuid4). `PlannerContextBuilder.handle` passes `[e.id for e in hot[:5]]` into `_graph_neighbours`, which calls `graph.traverse(entity_id)`. Graph nodes are keyed on `hot_serving_entity_index.id` — a different uuid4 namespace. `row["entity_id"]` is selected in the SQL (`context_agents.py:198`) but discarded because `ContextElement` cannot carry it.
+- Root cause: `_hot_facts` builds `ContextElement.id` from `f.id` (`hot_serving_active_facts.id`, a per-fact uuid4). `PlannerContextBuilder.handle` passes `[e.id for e in hot[:5]]` into `_graph_neighbours`, which calls `graph.traverse(entity_id)`. Graph nodes are keyed on `hot_serving_entity_index.id` — a different uuid4 namespace. `row["entity_id"]` is selected in the SQL (`context_agents.py:212`) but discarded because `ContextElement` cannot carry it.
 - Trigger: any planner hydration with `graph_hops > 0` (STANDARD/COMPLEX/MAX) once the graph contains any edges.
 - Expected: traversal starts at the hot facts' **entity** ids and returns provenance paths into the planner packet.
 - Actual: `traverse(fact_id)` matches no `Entity` node on either backend -> `[]` every time, silently. The graph tier of the planner packet is dead even after edges are written.
