@@ -17,7 +17,7 @@ minimal install.
 | Bind host | `Settings.api_host` / `--host` flag | `127.0.0.1` (loopback enforced by validator unless `PAA_ALLOW_NON_LOOPBACK=1`) |
 | Bind port | `Settings.api_port` / `--port` flag | `8787` |
 
-`api_host` validator: `config.py:456` (`_enforce_loopback`).
+`api_host` validator: `config.py:466` (`_enforce_loopback`).
 
 ## Endpoints
 
@@ -169,7 +169,7 @@ is shed when depth ≥ `shed_load_depth` (`api/app.py:508`, `backpressure.py:115
 ## Authentication / authorization
 
 None. The API is single-user, loopback-only. Access control is enforced by
-`Settings.api_host` loopback validation (`config.py:456`) and the network
+`Settings.api_host` loopback validation (`config.py:466`) and the network
 topology (Docker publishes no host ports; only the ingestion API on
 `127.0.0.1:8787`, `AGENTS.md:132`).
 

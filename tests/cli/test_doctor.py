@@ -153,6 +153,37 @@ class TestChatModelRow:
         assert "anthropic ok" in out
         assert "ANTHROPIC_API_KEY unset" in out
 
+    def test_a_key_present_only_in_the_cwd_dotenv_reports_set(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The doctor's key probe takes the second hop: ``./.env`` (issue #144).
+
+        The row resolves the key through the shared
+        :func:`paa.config.resolved_env_or_dotenv` — environment first, then the
+        ``.env`` of the current working directory — so the exact deployment
+        issue #144 described (``paa`` run from a foreign CWD, the key living
+        in the repository's ``.env``) must report ``set``, not ``unset``: a
+        doctor that understates a working key sends the operator hunting a
+        credential that exists. The value itself still never renders.
+        """
+        (tmp_path / ".env").write_text("ANTHROPIC_API_KEY=sk-ant-from-dotenv\n")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("PAA_CHAT__MODEL", "anthropic")
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        from paa.config import reset_dotenv_cache, reset_settings_cache
+
+        reset_dotenv_cache()
+        reset_settings_cache()
+        try:
+            out = _invoke(monkeypatch, textual=True)
+        finally:
+            reset_dotenv_cache()
+
+        assert "anthropic ok" in out
+        assert "ANTHROPIC_API_KEY set" in out
+        # The charter: the name is reportable, the value never is.
+        assert "sk-ant-from-dotenv" not in out
+
     def test_an_unknown_model_is_reported_not_crashed(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

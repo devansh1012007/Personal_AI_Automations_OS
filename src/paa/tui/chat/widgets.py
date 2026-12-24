@@ -312,8 +312,15 @@ class MessageStream(ScrollView):
         self._refresh_block(block)
 
     def system_line(self, text: str) -> None:
-        """One dim, one-line system note (recalls, denials, journal notes)."""
-        block = _Block(role=ROLE_SYSTEM, text=sanitize(text).replace("\n", " "))
+        """One dim system note (recalls, denials, journal notes).
+
+        The text keeps its newlines: system notes are multi-line by design
+        (/help's command list, every microcopy's "Next:" tail), and the block
+        wraps to its natural line count like a user/assistant body — the old
+        newline-flatten here is what let the one-line ellipsize eat the tails
+        (issue #113). A short note still renders as one dense line.
+        """
+        block = _Block(role=ROLE_SYSTEM, text=sanitize(text))
         self._append_block(block)
 
     def messages(self) -> list[tuple[str, str]]:
@@ -370,9 +377,13 @@ class MessageStream(ScrollView):
         return [line.plain for line in Text(text).wrap(_WRAP_CONSOLE, width=width)]
 
     def _plain_count(self, block: _Block, width: int) -> int:
-        if block.role == ROLE_SYSTEM:
-            return 1  # system lines are dense by design: dim, one line, no gap
+        # The wrap is computed before the role split because system blocks
+        # ride the same shared count/render source as every plain block
+        # (issue #113): counts and strips must come from the same wrap, or
+        # the prefix-sum bisect maps rows to the wrong block.
         lines = self._wrap_lines(block.text, self._wrap_width(width))
+        if block.role == ROLE_SYSTEM:
+            return len(lines)  # dense: no gap follows a system block
         return len(lines) + self._gap()
 
     def _measure(self, block: _Block, width: int) -> int:
@@ -501,22 +512,34 @@ class MessageStream(ScrollView):
         wrap_width = self._wrap_width(width)
 
         if block.role == ROLE_SYSTEM:
-            # Dense by design: one line, ellipsised to the body column. The
-            # count (1, from _plain_count) and this strip agree by construction.
-            # Text.truncate mutates in place and returns None, so the call is
-            # statement-shaped, never an assignment.
-            line = Text(block.text)
-            line.truncate(wrap_width, overflow="ellipsis")
-            head = "┄ system:".ljust(LABEL_WIDTH)
-            return [Strip([Segment(head, label_style), Segment(line.plain, body_style)])]
+            # System blocks ride the same shared wrap as user/assistant
+            # bodies (issue #113): a long note — /help's command list, a
+            # microcopy's "Next:" tail — renders across as many lines as
+            # the wrap says, and a short note still renders as exactly one
+            # line, because a text that fits wrap_width wraps to one line:
+            # the dense form is the degenerate case of the wrap, not a
+            # special case. The count (from _plain_count) and these strips
+            # agree by construction — the identical _wrap_lines call at
+            # the identical width — and no gap follows, so a burst of
+            # short notes keeps the dense rhythm it has always had. The
+            # `┄` glyph stays the role signifier on the first line;
+            # continuation lines indent to the body column like every
+            # other role.
+            label = "┄ system:".ljust(LABEL_WIDTH)
+            wrapped = self._wrap_lines(block.text, wrap_width)
+            strips = []
+            for i, body in enumerate(wrapped):
+                head = label if i == 0 else " " * LABEL_WIDTH
+                strips.append(Strip([Segment(head, label_style), Segment(body, body_style)]))
+            return strips
 
         if not block.text.strip():
             # An empty block still occupies one line (the caret while live),
             # matching _wrap_lines' own [""] for empty text. While the model
             # has been called but nothing has come back, that one line names
-            # the wait (issue #53) instead of a bare caret: static text,
-            # ellipsised to the body column exactly like the system line, so
-            # the count (1, from _plain_count) and this strip still agree.
+            # the wait (issue #53) instead of a bare caret: truncated to the
+            # body column — one line by count, not a wrap candidate like a
+            # system body (issue #113) — _plain_count's 1 and this strip agree.
             if block.streaming and block.waiting:
                 line = Text(_WAITING_TEXT)
                 line.truncate(wrap_width, overflow="ellipsis")

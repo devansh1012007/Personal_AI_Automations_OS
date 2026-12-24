@@ -53,7 +53,7 @@ Primary entry points:
 * `paa record run -- <cmd>` — the flight recorder: the harness under the evidence boundary, tool calls through the MCP policy proxy, the attested bundle at close (`src/paa/cli/record.py:83`)
 * `paa record verify <run-dir>` — the flight record's own chain: schema, sequence, every link (`src/paa/cli/record.py:322`)
 * `paa attest build` / `paa verify` — the attested change bundle and its offline verifier (H3.1): mandate, diff, commands, tests, approvals, hash chain, Ed25519 signature (`src/paa/cli/attest.py:124`)
-* `paa chat` — the chat surface: TUI, or `--plain` (`src/paa/cli/chat.py:257`)
+* `paa chat` — the chat surface: TUI, or `--plain` (`src/paa/cli/chat.py:313`)
 * `paa mcp serve` — the stdio MCP server (`src/paa/cli/mcp.py:139`)
 * `paa agent "prompt"` — tool-using coder loop (`src/paa/cli/coder.py:89`)
 
@@ -177,13 +177,13 @@ downstream consumers, then update the corresponding flow trace and this index.
 
 - Test suites on disk: `tests/observability/` (`test_logging`, `test_metrics`, `test_runs`, `test_tracing`) and `tests/validation/` (suite including the 19-test schema validator) — the former zero-coverage note is stale; `docs/operations/deployment-and-runtime.md` still describes `src/paa/observability/` as untested.
 - `docs/adr/README.md` indexes ADRs 0001–0018 and 0019–0026, 0028–0035 (0027 reserved) but only 0008, 0010, 0015, 0019–0026 and 0028–0035 have bodies on disk ("Known-stale references" in AGENTS.md).
-- `src/paa/agents/specialists/` ships the coding specialist (`coding.py`, ADR-0041), now passed to the orchestrator by `Runtime.build` (`src/paa/runtime.py:1222`).
+- `src/paa/agents/specialists/` ships the coding specialist (`coding.py`, ADR-0041), now passed to the orchestrator by `Runtime.build` (`src/paa/runtime.py:1235`).
 - The skills layer imports cleanly but is not yet wired into the orchestrator's main
   task path (no built-in file-edit/bash/web skills). The marketplace and coder halves
   of this old gap have since been wired: `Runtime.build` feeds the orchestrator the
   specialist install registry's package-bound manifest rows and its trust boundary
-  (`src/paa/runtime.py:1209`), and the coding specialist is passed to the orchestrator
-  (`src/paa/runtime.py:1222`).
+  (`src/paa/runtime.py:1222`), and the coding specialist is passed to the orchestrator
+  (`src/paa/runtime.py:1235`).
 - Windows-host baseline for the 20261106-memory-remembering-agent run: `mypy` 3 pre-existing errors (`sandbox/subprocess_backend.py:1320`, win32) and 12 pre-existing pytest failures (see `00-mission.md` in the run folder; Linux CI gate is zero per AGENTS.md). Scoped gates for C01–C07 were green; the full `pytest tests/` suite was not run to completion in the final gate (see the run [SUMMARY.md](agent-ops/archive/20261106-memory-remembering-agent/SUMMARY.md) §5/§14).
 
 The [documentation audit](reviews/documentation-audit.md) records coverage, unresolved

@@ -77,6 +77,76 @@ class TestExtraction:
         assert result.outcome is ProcessingOutcome.PROCESSED
         assert len(result.facts_written) == 2
 
+    async def test_the_same_triple_in_two_signals_is_one_fact(
+        self, creator: MemoryCreator, db: Database
+    ) -> None:
+        """Issue #141 at the ingestion boundary: re-signal, re-assert, one row.
+
+        The chat loop's remember and the MCP ``memory_remember`` tool both
+        land here, so the issue's repro — the same statement filed once
+        through each — is two signals carrying the same triple. Before the
+        write-path collapse each signal appended its own row and recall
+        surfaced the statement once per signal. A re-assertion is
+        corroboration, not a second belief, and it must not be a
+        contradiction either: incumbents that *agree* on the value are not
+        quarantine candidates.
+        """
+        triple = {
+            "facts": [{"subject": "Atlas", "predicate": "depends_on", "object": "Borealis"}]
+        }
+        first = await creator.process_signal(_row(triple))
+        second = await creator.process_signal(_row(triple))
+
+        assert first.outcome is ProcessingOutcome.PROCESSED
+        assert second.outcome is ProcessingOutcome.PROCESSED, (
+            "a re-assertion of the same value is corroboration, not a conflict"
+        )
+        assert first.facts_written == second.facts_written, (
+            "the second signal's facts_written must name the row it reinforced"
+        )
+        assert await db.fetch_value(
+            "SELECT COUNT(*) FROM hot_serving_active_facts WHERE superseded_by IS NULL"
+        ) == 1
+        assert await db.fetch_value(
+            "SELECT COUNT(*) FROM hot_serving_unresolved_buffer"
+        ) == 0
+
+    async def test_the_same_triple_twice_in_one_signal_is_one_fact_and_one_id(
+        self, creator: MemoryCreator, db: Database
+    ) -> None:
+        """One signal carrying the same triple twice: one row, one id.
+
+        Both candidates are committed on the same connection, and the
+        second ``add_fact`` collapses into the first's row — the returned
+        id repeats. ``facts_written`` used to carry the id twice; it now
+        names each written fact once, which is what the embedding
+        hand-off and the journal read the list as ("the facts this signal
+        left behind"), and no consumer ever assumed the duplicates were
+        meaningful.
+        """
+        signal = _row(
+            {
+                "facts": [
+                    {"subject": "Atlas", "predicate": "depends_on", "object": "Borealis"},
+                    {"subject": "Atlas", "predicate": "depends_on", "object": "Borealis"},
+                ]
+            }
+        )
+        result = await creator.process_signal(signal)
+
+        assert result.outcome is ProcessingOutcome.PROCESSED
+        assert result.facts_written, "the signal wrote a fact"
+        assert len(set(result.facts_written)) == len(result.facts_written), (
+            "facts_written must not repeat a fact the signal already named"
+        )
+        assert len(result.facts_written) == 1
+        assert await db.fetch_value(
+            "SELECT COUNT(*) FROM hot_serving_active_facts WHERE superseded_by IS NULL"
+        ) == 1
+        assert await db.fetch_value(
+            "SELECT COUNT(*) FROM hot_serving_unresolved_buffer"
+        ) == 0
+
 
 class TestMalformedContainment:
     async def test_bare_scalar_is_malformed_and_writes_nothing(
