@@ -49,10 +49,10 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 
 ## Execution paths traced
 
-1. **Turn drive (TUI)**: ChatScreen.on_input_submitted (screens.py:205-221) -> ChatApp.handle_input/send_turn (src/paa/tui/chat/app.py:834-875: streaming guard, breaker guard, user+assistant blocks, `asyncio.create_task(_drive_turn)`) -> ChatService.send (service.py:243-302: resume fold, per-turn facade mint, extensions snapshot) -> ChatLoop.run (src/paa/chat/loop.py:1038-1212: PROPOSED -> recall -> episodic -> bundle -> think -> skill rounds -> remember x2 -> COMPLETED; CancelledError -> shielded CANCELLED; Exception -> turn_failed + FAILED result) -> UI finalize/system lines (src/paa/tui/chat/app.py:876-928).
-2. **Streaming sink**: src/paa/chat/loop.py:1049-1056 (collected deltas only when `settings.streaming and on_delta`) -> src/paa/tui/chat/app.py:928-951 throttled sink (~30 ms) -> MessageStream.update_streaming (widgets.py:284-292, sanitize of joined buffer) -> finalize_streaming/mark_cancelled (widgets.py:294-312, no-op when no live block).
-3. **Cancellation**: Esc (src/paa/tui/chat/app.py:1556-1563) -> task.cancel() -> src/paa/chat/loop.py:1182-1191 shielded `turn_cancelled` -> re-raise -> src/paa/tui/chat/app.py:876-928 mark_cancelled + "stopped" microcopy. Plain-mode equivalent: plain.py:272-354 (Ctrl+C cancels the concurrent future, awaits the shielded write to completion).
-4. **Persistence/continuity**: session.py fold/list (211-289, 534-573); resume transcript from cold lake (src/paa/tui/chat/app.py:659-712, channel-wide scan bounded by session matches, not rows); plain mode deliberately does not replay (plain.py:207-212).
+1. **Turn drive (TUI)**: ChatScreen.on_input_submitted (screens.py:185-201) -> ChatApp.handle_input/send_turn (src/paa/tui/chat/app.py:841-882: streaming guard, breaker guard, user+assistant blocks, `asyncio.create_task(_drive_turn)`) -> ChatService.send (service.py:243-302: resume fold, per-turn facade mint, extensions snapshot) -> ChatLoop.run (src/paa/chat/loop.py:1038-1212: PROPOSED -> recall -> episodic -> bundle -> think -> skill rounds -> remember x2 -> COMPLETED; CancelledError -> shielded CANCELLED; Exception -> turn_failed + FAILED result) -> UI finalize/system lines (src/paa/tui/chat/app.py:893-935).
+2. **Streaming sink**: src/paa/chat/loop.py:1049-1056 (collected deltas only when `settings.streaming and on_delta`) -> src/paa/tui/chat/app.py:936-962 throttled sink (~30 ms) -> MessageStream.update_streaming (widgets.py:284-292, sanitize of joined buffer) -> finalize_streaming/mark_cancelled (widgets.py:294-312, no-op when no live block).
+3. **Cancellation**: Esc (src/paa/tui/chat/app.py:413) -> task.cancel() -> src/paa/chat/loop.py:1182-1191 shielded `turn_cancelled` -> re-raise -> src/paa/tui/chat/app.py:893-905 mark_cancelled + "stopped" microcopy. Plain-mode equivalent: plain.py:272-354 (Ctrl+C cancels the concurrent future, awaits the shielded write to completion).
+4. **Persistence/continuity**: session.py fold/list (211-289, 534-573); resume transcript from cold lake (src/paa/tui/chat/app.py:673-723, channel-wide scan bounded by session matches, not rows); plain mode deliberately does not replay (plain.py:207-212).
 5. **Memory integration call sites**: facade.recall (src/paa/chat/loop.py:625-635, MEMORY_RECALL_CONSULTED), episodic_turns fence (718-747), remember (637-716, user extracted / assistant episodic-only), _consult_semantic probes (796-825), quarantine exclusion (807-814; context_bundle.py:423-424).
 6. **Skill feedback loop**: parse_skill_directive (src/paa/chat/loop.py:275-299) -> bounded rounds (1117-1139) -> dispatch_skill (extensions.py:863-964: TOOL_CALL_PROPOSED -> USA dispatch -> TOOL_CALL_DENIED/FAILED/after) -> render_skill_result (344-363, bounded 4000 chars).
 7. **Console install/activate**: screens.py:990-1086 -> ConsoleService.install (console.py:448-465) -> ChatExtensionSurface.install (extensions.py:515-616, five gates, zero-trace refusal).
@@ -80,8 +80,6 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: consistency / broken core workflow
 - Component: paa.tui.chat.wiring / paa.chat.service
-- Location: src/paa/tui/chat/wiring.py:103-169 (`ChatWiring.from_runtime` has no `extensions`/`context_provider` parameter; ChatService built without them), src/paa/cli/chat.py:265-273 (the only production construction of the chat wiring), src/paa/tui/chat/console.py:433-453 (the console's own ChatExtensionSurface, built per action for install only), src/paa/cli/acp.py:106-115 (ACP wires extensions and claims it matches "what a `paa chat` turn would" see)
-- Root cause: C8.4 added `ChatService(extensions=...)` and C8.5 added the console, but `ChatWiring` never gained the parameter. Every chat service built from the chat product carries `extensions=None` -> `skill_dispatcher=None` -> `facade.skill_dispatch_granted` False (src/paa/chat/loop.py:552-561) -> no `[capabilities]` prompt section and `@use-skill` treated as plain text (src/paa/chat/loop.py:1117-1121 skips).
 - Trigger: Install/activate a skill from `paa chat`'s console (`d` -> Enter -> live row), then send a message asking for that capability.
 - Expected: The capability catalogue renders into the prompt and the directive dispatches (as tested in tests/chat/test_extensions.py with a hand-built service).
 - Actual: The turn never sees it; no error, no hint. The console panel literally labels these "what a chat turn can dispatch" (console.py:133-142, docs/modules/console.md:21), and acp.py:106-115 asserts parity that does not exist for `paa chat` itself.
@@ -279,8 +277,8 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: ux
 - Component: paa.tui.chat.app
-- Location: src/paa/tui/chat/app.py:666-712 (the resume scan `_scan_session_turns`: `iter_by_channel(CHAT_CHANNEL, newest_first=True)` walked channel-wide with `limit=_RESUME_WINDOW * 2` when filed — it now breaks at `max_matches` session matches, which is the fix this finding asked for), same pattern at src/paa/tui/chat/app.py:1205-1216 for `/context` turns (`_recent_turns`)
-- Root cause: The bounded-window design (src/paa/tui/chat/app.py:120-125) is honest about the cap but the scan is channel-global, so a busy install with many sessions can show far fewer than 500 of this session's turns — without any "older history not shown" note.
+- Location: src/paa/tui/chat/wiring.py:84-128 (`ChatWiring.from_runtime` has no `extensions`/`context_provider` parameter; ChatService built without them), src/paa/cli/chat.py:265-275 (the only production construction of the chat wiring), src/paa/tui/chat/console.py:433-453 (the console's own ChatExtensionSurface, built per action for install only), src/paa/cli/acp.py:106-115 (ACP wires extensions and claims it matches "what a `paa chat` turn would" see)
+- Root cause: C8.4 added `ChatService(extensions=...)` and C8.5 added the console, but `ChatWiring` never gained the parameter. Every chat service built from the chat product carries `extensions=None` -> `skill_dispatcher=None` -> `facade.skill_dispatch_granted` False (src/paa/chat/loop.py:552-560) -> no `[capabilities]` prompt section and `@use-skill` treated as plain text (src/paa/chat/loop.py:1117-1121 skips).
 - Trigger: Resume a 500-turn session after other sessions wrote >1000 newer signals.
 - Expected: A per-session note when the window was truncated short of the available history (or a session-filtered query).
 - Actual: Silent partial history; the session cards above it still report full turn counts.
@@ -364,7 +362,6 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: ux
 - Component: paa.tui.chat.errors
-- Location: src/paa/tui/chat/errors.py:163-169 (MODEL_RETRYABLE text: "model error, turn failed — ..."), src/paa/tui/chat/resilience.py:172-185 (the final attempt raises without retrying), src/paa/tui/chat/app.py:987-992 (renders this text plus "failures so far: N (circuit opens at 3)")
 - Root cause: One microcopy string serves both mid-retry and final-failure paths.
 - Trigger: Third consecutive model failure.
 - Expected: "gave up after 3 attempts; circuit opens" phrasing on the final failure.

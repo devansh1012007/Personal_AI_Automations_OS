@@ -36,7 +36,9 @@ only; no screen mutates memory or the ledger.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
 import time
 import uuid
 from dataclasses import dataclass
@@ -440,6 +442,11 @@ class ChatApp(App[None]):
         self.theme = CHAT_THEME_NAME
         self._wiring = wiring
         self._session_id = session_id
+        # Draft binding (issue #126): a null-session draft may only restore
+        # into a boot that asked for no session — ``paa chat --resume <id>``
+        # is a different lineage and must not inherit another boot's unsent
+        # text.
+        self._booted_with_resume: bool = session_id is not None
         self.journal = journal if journal is not None else journal_for_home(wiring.home)
         self._start_on_console = start_on_console
         self._console: ConsoleService | None = None
@@ -1057,9 +1064,19 @@ class ChatApp(App[None]):
         return home / "ui" / "chat-draft.json"
 
     def _save_draft_now(self) -> None:
+        """Atomically persist the pending draft (temp file + ``os.replace``).
+
+        A crash mid-write must leave either the old whole draft or the new
+        whole draft on disk, never a truncated file (issue #126): the
+        destination is only ever touched by an atomic rename of a fully
+        written, fsynced temporary. The file is owner-only because prompt
+        text may carry secrets, and a failed save is journaled rather than
+        silently dropped.
+        """
         path = self._draft_path()
         if path is None:
             return
+        temp: Path | None = None
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
@@ -1067,11 +1084,40 @@ class ChatApp(App[None]):
                 "draft": self._pending_draft,
                 "saved_at": datetime.now(UTC).isoformat(),
             }
-            path.write_text(json.dumps(payload), encoding="utf-8")
+            temp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+            # Created 0o600 at open time, not chmod'd after: the payload is
+            # prompt text (secrets), and a chmod-after-write leaves a window
+            # — and a mid-write crash leaves an orphan — at the umask's mode.
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(payload))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp, path)
         except OSError:
             self.journal.log("ui.draft_save_failed")
+            if temp is not None:
+                # Cleanup is best-effort; the failure is already journaled.
+                with contextlib.suppress(OSError):
+                    temp.unlink(missing_ok=True)
 
     def _restore_draft(self) -> None:
+        """Restore this boot's own draft into the prompt, if there is one.
+
+        Binding is strict (issue #126): a draft saved with a session id
+        restores only into that session, and a null-session draft only into
+        a boot that asked for no session. A corrupt or foreign-shaped file
+        is treated as absent — and the drop is journaled, because the
+        crash-safety feature failing silently is exactly the case an
+        operator cannot diagnose.
+
+        The restore only fills an EMPTY prompt (review R-W2-002): setup can
+        complete while the operator is already mid-type — exactly the
+        window issue #120's note promises "your text is kept" — and the
+        on-disk draft predates that text whenever the 250 ms debounce has
+        not fired yet. The live prompt wins; the restore still serves its
+        crash-safety purpose when nothing was typed.
+        """
         path = self._draft_path()
         chat = self.chat_screen
         if path is None or chat is None or not path.exists():
@@ -1079,18 +1125,34 @@ class ChatApp(App[None]):
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            self.journal.log("ui.draft_restore_failed")
             return
-        current = str(self._session_id) if self._session_id else ""
-        if not payload.get("session_id") or str(payload.get("session_id")) == current:
-            draft = payload.get("draft")
-            # Restore only fills an EMPTY prompt (review R-W2-002): setup can
-            # complete while the operator is already mid-type — exactly the
-            # window issue #120's note promises "your text is kept" — and the
-            # on-disk draft predates that text whenever the 250 ms debounce
-            # has not fired yet. The live prompt wins; the restore still
-            # serves its crash-safety purpose when nothing was typed.
-            if isinstance(draft, str) and draft and not chat.prompt.value:
-                chat.prompt.value = draft
+        if not isinstance(payload, dict):
+            self.journal.log("ui.draft_restore_failed")
+            return
+        saved_session = payload.get("session_id")
+        draft = payload.get("draft")
+        if not isinstance(draft, str) or (
+            saved_session is not None and not isinstance(saved_session, str)
+        ):
+            self.journal.log("ui.draft_restore_failed")
+            return
+        if not draft:
+            # A well-formed empty draft (teardown after a sent turn) is a
+            # no-op, not a failure.
+            return
+        if saved_session is None:
+            if self._booted_with_resume:
+                return
+        else:
+            current = str(self._session_id) if self._session_id else ""
+            if saved_session != current:
+                return
+        # Restore only fills an EMPTY prompt (review R-W2-002): live typing
+        # wins — the on-disk draft can predate the operator's text whenever
+        # the 250 ms debounce has not fired yet.
+        if not chat.prompt.value:
+            chat.prompt.value = draft
 
     # -- slash commands -----------------------------------------------------------
 

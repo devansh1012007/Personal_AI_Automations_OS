@@ -77,9 +77,6 @@ scheme (which made retries impossible under a UNIQUE constraint).
 ### Creation
 `MemoryCreator.run_batch()` (`memory/creator.py`) claims unprocessed signals
 (`SignalRepository.claim_unprocessed`, `signals.py:212`) and writes entities
-and facts via `FactRepository.upsert_entity` / `add_fact` (`memory/facts.py:373`,
-`:844`) into `hot_serving_entity_index` and `hot_serving_active_facts`.
-
 Facts are **never overwritten**: `add_fact` appends a new version — an exact
 duplicate collapses into the live row it repeats instead (issue #141) — and
 `supersede` links `old → new` (`memory/facts.py:1172`, refuses cycles). The
@@ -98,8 +95,6 @@ Confidence stored is `initial_confidence` (C₀); the effective confidence
 - `FactRepository.query_facts()` filters by `min_confidence` on **decayed**
   confidence in Python (cannot push into SQL because it's derived), bounded by
   `max_scan=10_000`, sorted by `(-confidence, -importance, created_at)`
-  (`facts.py:1256-1266`).
-- `resolve_entity()` (`facts.py:522`): a three-rung ladder — exact → alias →
   fuzzy — in which the **Python gate is the authority**. The gate is a
   character-trigram Jaccard similarity over the 3-grams of the raw,
   case-folded text (`facts.py:168`, `:224`) — FTS5's own gram model, so a
