@@ -132,25 +132,35 @@ async def _orphan(rt: Runtime) -> None:
 
 
 class _FakeVectors:
-    """Minimal vector store exposing count/retain_only for reconcile.
+    """Vector-store double for reconcile: counts in preview, deletes for real.
 
-    Production note (REV R-W2-005): no shipped ``VectorStore`` implements
-    ``retain_only`` today — this fake proves the curator's optional-hook
-    wiring, not that any shipped store reconciles. With a store lacking the
-    hook, reconcile silently no-ops (``vectors_reconciled == 0``) and the
-    pass still completes; the no-hook case is pinned by
-    ``test_maintenance_tick_without_retain_only_skips_reconcile``.
+    Both shipped backends implement the contract's ``retain_only`` /
+    ``count_stale`` pair (2026-12-19), so this double keeps the daemon suite
+    free of a real store while asserting the wiring: a preview tick reads
+    ``count_stale`` and never calls ``retain_only``; a deleting tick calls
+    ``retain_only`` with the live fact ids. The no-hook degrade stays pinned
+    separately by ``test_maintenance_tick_without_retain_only_skips_reconcile``.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, stale: int = 1) -> None:
+        self.stale = stale
         self.last_live: set[str] | None = None
+        self.last_preview_live: set[str] | None = None
+        self.retain_only_calls: int = 0
+        self.count_stale_calls: int = 0
 
     async def count(self, name: str) -> int:
         return 2
 
+    async def count_stale(self, name: str, live: set[str]) -> int:
+        self.count_stale_calls += 1
+        self.last_preview_live = set(live)
+        return self.stale
+
     async def retain_only(self, name: str, live: set[str]) -> int:
+        self.retain_only_calls += 1
         self.last_live = set(live)
-        return 1
+        return self.stale
 
 
 async def test_maintenance_tick_drives_all_curator_phases(runtime: Runtime) -> None:
@@ -308,16 +318,31 @@ async def test_first_tick_is_preview_then_deletes(runtime: Runtime) -> None:
     """REV R-W2-002: the first tick previews (no deletes), the next deletes."""
     stale_id = await _stale_fact(runtime, "PreviewStale")
     await _weak_plus_strong_edges(runtime)
-    # Weak edge would be pruned by a full tick.
+    # One indexed fact so the reconcile preview has a live set to count from.
+    repo = FactRepository(runtime.db)
+    eid = await repo.upsert_entity("project", "PreviewIndexed")
+    fid = await repo.add_fact(eid, "status", "indexed", confidence=1.0)
+    await runtime.db.execute(
+        "UPDATE hot_serving_active_facts SET embedding_status = 'indexed' WHERE id = ?",
+        (fid,),
+    )
+
+    fake = _FakeVectors(stale=1)
+    runtime.vector_store = fake
     daemon = Daemon(runtime)
+    # Weak edge would be pruned by a full tick.
 
     preview = await daemon._run_curation_tick()
 
     assert preview is not None
-    # Preview reports would-delete counts but deletes nothing.
+    # Preview reports would-delete counts for every delete phase — reconcile
+    # included (issue #91) — but deletes nothing.
     assert preview.facts_evicted >= 1
     assert preview.edges_pruned >= 1
-    assert preview.vectors_reconciled == 0
+    assert preview.vectors_reconciled == 1
+    assert fake.retain_only_calls == 0  # a preview must not delete vectors
+    assert fake.count_stale_calls == 1
+    assert fake.last_preview_live is not None and fid in fake.last_preview_live
     assert daemon._curate_preview_done is True
     remaining = await runtime.db.fetch_value(
         "SELECT COUNT(*) FROM hot_serving_active_facts WHERE id = ?", (stale_id,)
@@ -331,6 +356,10 @@ async def test_first_tick_is_preview_then_deletes(runtime: Runtime) -> None:
     real = await daemon._run_curation_tick()
 
     assert real is not None
+    # The deleting tick reconciles what the preview counted.
+    assert real.vectors_reconciled == 1
+    assert fake.retain_only_calls == 1
+    assert fake.last_live is not None and fid in fake.last_live
     remaining = await runtime.db.fetch_value(
         "SELECT COUNT(*) FROM hot_serving_active_facts WHERE id = ?", (stale_id,)
     )

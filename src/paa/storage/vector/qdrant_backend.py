@@ -557,6 +557,46 @@ class QdrantVectorStore(VectorStore):
         result = await self._call(self._sync_retain_only, collection, keep_ids)
         return int(result)
 
+    async def count_stale(self, collection: str, ids: Iterable[str]) -> int:
+        """Read-only preview of :meth:`retain_only`: count without deleting."""
+        keep_ids = sorted({_encode_id(str(point_id)) for point_id in ids})
+        result = await self._call(self._sync_count_stale, collection, keep_ids)
+        return int(result)
+
+    def _sync_count_stale(self, collection: str, keep_ids: list[str]) -> int:
+        """Count points whose encoded id is outside the live set.
+
+        The enumeration half of :meth:`_sync_retain_only` — the same scroll,
+        the same page size, the same id encoding — minus the delete, so the
+        number a preview reports is the number a deleting pass removes.
+        """
+        client, _ = self._require()
+        self._require_collection(collection)
+        keep = set(keep_ids)
+        stale = 0
+        offset: Any = None
+        try:
+            while True:
+                points, next_offset = client.scroll(
+                    collection_name=collection,
+                    limit=512,
+                    offset=offset,
+                    with_payload=False,
+                    with_vectors=False,
+                )
+                stale += sum(1 for point in points if str(point.id) not in keep)
+                if next_offset is None:
+                    break
+                offset = next_offset
+        except Exception as exc:
+            raise StorageError(
+                f"count-stale preview failed: {exc}",
+                substrate=_SUBSTRATE,
+                collection=collection,
+                live_count=len(keep),
+            ) from exc
+        return stale
+
     def _sync_retain_only(self, collection: str, keep_ids: list[str]) -> int:
         """Enumerate a collection and delete the complement of the live set.
 
