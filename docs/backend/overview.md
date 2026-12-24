@@ -46,7 +46,7 @@ the CLI and API are both thin edges over the same `Runtime` object
 The backend is **single-process, single-user, single-machine**. There is no
 authentication, no multi-tenancy, no distributed consensus. `api_host` is
 enforced loopback unless `PAA_ALLOW_NON_LOOPBACK=1`
-(`config.py:456`).
+(`config.py:476`).
 
 ## Request flow into the backend
 

@@ -61,7 +61,6 @@ Not reviewed (delegated to their owning agents, cited only where cross-cutting):
 
 ## Execution paths traced
 
-<<<MANUAL docs/Audit/agent-20-performance.md: content>>>
 10. **CLI startup imports.** `cli/main.py` top-level imports are first-party + typer/rich only (cli/main.py:18-49); textual is imported inside the chat command (cli/chat.py:185-187) after a `find_spec` probe (:298); torch/qdrant/kuzu/psycopg/boto3 are imported lazily at first use (src/paa/storage/vector/embeddings.py:181, :359–368 finds the distribution without importing; postgres.py:120-132; AGENTS.md "never import one at module scope" verified across the traced paths). Heavy deps do **not** sit on the CLI import path.
 
 ## Findings
@@ -77,7 +76,7 @@ Not reviewed (delegated to their owning agents, cited only where cross-cutting):
 - Expected: per-turn context assembly cost bounded by k (6 turns), independent of total chat history — the same principle the skill's protected invariant states for boot time must also hold for the per-turn path.
 - Actual: per-turn cost is O(total chat-channel rows × JSON parse of each ≤64 KB inline payload) in the worst case; on a two-CPU target machine a mature deployment (thousands of interleaved chat signals) turns every message into a multi-millisecond-to-seconds scan that grows forever.
 - Impact: user-visible per-turn latency that grows linearly with total chat history, on the surface users interact with most; also repeated work — the same channel is rescanned turn after turn with no cache.
-- Recommended fix: pass a bounded `limit` (as the TUI resume loader already does — src/paa/tui/chat/app.py:673-723 bounds its scan by matched session turns, not rows) or persist a per-session cursor (`received_at` of the last k turns served); better, reuse the session lineage (turn events are already in the ledger) instead of re-scanning the cold lake.
+- Recommended fix: pass a bounded `limit` (as the TUI resume loader already does — src/paa/tui/chat/app.py:539-584 bounds its scan by matched session turns, not rows) or persist a per-session cursor (`received_at` of the last k turns served); better, reuse the session lineage (turn events are already in the ledger) instead of re-scanning the cold lake.
 - Missing test: a test that files N interleaved turns across two sessions and asserts the row count touched by `_read_episodic` is bounded by k + interleaved-newer-signal bound, not N.
 
 ### [F-20-02] Chat send re-reads and re-folds the full session lineage on every message (O(n) per turn, O(n²) per session)
@@ -128,10 +127,10 @@ Not reviewed (delegated to their owning agents, cited only where cross-cutting):
 - Confidence: confirmed
 - Category: performance / consistency
 - Component: memory.curator / memory.decay / storage.vector
-- Location: `src/paa/memory/curator.py:454-535` (`_phase_reconcile_vectors` fetches the live set, then `reconciler = getattr(self._vectors, "retain_only", None)` at :450 — `retain_only` is defined on **neither** `src/paa/storage/vector/numpy_backend.py` nor `qdrant_backend.py` (grep-confirmed: the only `.delete(` in the vector package is qdrant_backend.py:548, called by nothing in memory/)); `src/paa/memory/decay.py:179+` (sweep deletes fact rows only); `src/paa/memory/facts.py:1172-1232` (`supersede` sets `superseded_by`, no vector delete).
+- Location: `src/paa/memory/curator.py:454-535` (`_phase_reconcile_vectors` fetches the live set, then `reconciler = getattr(self._vectors, "retain_only", None)` at :450 — `retain_only` is defined on **neither** `src/paa/storage/vector/numpy_backend.py` nor `qdrant_backend.py` (grep-confirmed: the only `.delete(` in the vector package is qdrant_backend.py:531, called by nothing in memory/)); `src/paa/memory/decay.py:179+` (sweep deletes fact rows only); `src/paa/memory/facts.py:1172-1232` (`supersede` sets `superseded_by`, no vector delete).
 - Root cause: the reconcile protocol expects a `retain_only` method the stores were never given; eviction/supersession paths have no vector hook.
 - Trigger: any fact eviction (decay sweeps) or supersession (creator re-extraction) — i.e. normal operation.
-- Expected: the phase's own docstring, curator.py:457-468: "Drop vectors whose backing fact was evicted this pass … retrieval returns a hit the relational layer cannot explain, which reads as memory corruption".
+- Expected: the phase's own docstring, curator.py:436-441: "Drop vectors whose backing fact was evicted this pass … retrieval returns a hit the relational layer cannot explain, which reads as memory corruption".
 - Actual: the numpy matrix (and Qdrant collection) grows monotonically with total facts ever created; `NumpyVectorStore.search` is O(n·384) over that matrix per query (numpy_backend.py:293), and dead hits are returned to callers whose `get_fact` then misses.
 - Impact: recall latency and memory grow with history instead of hot-set size, eroding the numpy backend's documented ceiling ("~15 MB at 10k … past roughly 100k points", numpy_backend.py:15-17) well before the fact store is that large; stale hits degrade recall quality.
 - Recommended fix: implement `retain_only` on both stores (numpy: boolean-mask the matrix, O(n) inside the existing lock; qdrant: delete-by-filter) — the curator already supplies the live id set; additionally delete the point at supersede/evict time.
@@ -142,12 +141,12 @@ Not reviewed (delegated to their owning agents, cited only where cross-cutting):
 - Confidence: confirmed
 - Category: performance / ux
 - Component: tui.chat.widgets / tui.chat.app
-- Location: `src/paa/tui/chat/widgets.py:407-413` (`_append_block` — `self._blocks.append(block)`, no trim ever; also `system_line` appends per note, widgets.py:314-315), `widgets.py:355-362` (`_active_block` — linear scan), `widgets.py:417-427` (`_refresh_block`: `self._blocks.index(block)` is O(n) and the prefix-sum correction `for i in range(index + 1, len(self._starts)): self._starts[i] += delta` is O(n) per call), driven from `src/paa/tui/chat/app.py:936-962` (`sink` flushes at `_STREAM_FLUSH_SECONDS = 0.03`, src/paa/tui/chat/app.py:119) and `src/paa/tui/chat/app.py:942`.
+- Location: `src/paa/tui/chat/widgets.py:407-413` (`_append_block` — `self._blocks.append(block)`, no trim ever; also `system_line` appends per note, widgets.py:314-315), `widgets.py:355-362` (`_active_block` — linear scan), `widgets.py:417-427` (`_refresh_block`: `self._blocks.index(block)` is O(n) and the prefix-sum correction `for i in range(index + 1, len(self._starts)): self._starts[i] += delta` is O(n) per call), driven from `src/paa/tui/chat/app.py:791-805` (`sink` flushes at `_STREAM_FLUSH_SECONDS = 0.03`, src/paa/tui/chat/app.py:119) and `src/paa/tui/chat/app.py:798`.
 - Root cause: the virtualized stream keeps every message block for the session's lifetime, and the streaming refresh path does a linear list search plus a linear prefix-sum fix-up per flush.
 - Trigger: one long-running chat session (thousands of messages/notes); every streamed reply.
 - Expected: per-flush UI work bounded (constant or O(log n)); resident memory bounded or trimmable.
 - Actual: with n blocks, each ~30 ms flush is O(n) twice in Python; a session with 10k blocks does ~660k list operations per second of streaming, and memory holds every message text until `/new` or session switch (`clear()` at widgets.py:291-294).
-- Impact: streaming replies get visibly laggier as the conversation grows, and a long-running session's RSS grows without bound on a 4 GB host. The resume path is correctly bounded (`_RESUME_WINDOW = 500`, src/paa/tui/chat/app.py:127) — only the live session is exposed.
+- Impact: streaming replies get visibly laggier as the conversation grows, and a long-running session's RSS grows without bound on a 4 GB host. The resume path is correctly bounded (`_RESUME_WINDOW = 500`, src/paa/tui/chat/app.py:123) — only the live session is exposed.
 - Recommended fix: store the streaming block's index at append instead of `index()`; replace the per-flush prefix-sum fix-up with per-block counts and lazy absolute offsets; optionally trim blocks beyond a window with an elision marker.
 - Missing test: a widget test asserting `_refresh_block` performs no `list.index` scan and no O(n) loop as block count grows (or a profile assertion at 5k blocks).
 
@@ -188,7 +187,7 @@ Not reviewed (delegated to their owning agents, cited only where cross-cutting):
 - Root cause: retention was never in scope for any loop; the ledger is append-only by design (correct), but its *derived neighbours* (queue rows, signal rows) inherit the same file with no lifecycle.
 - Trigger: long-running deployment; growth rate = one row per completed task message and per processed signal.
 - Expected: a periodic maintenance step (the curator or daemon) that purges terminal queue rows past a grace period and runs `ANALYZE`/`VACUUM` on an operator cadence.
-- Actual: the DB file grows monotonically; only the partial indexes keep hot queries fast (schema_sqlite.sql:603-608), so this is size-on-disk and backup time, not query latency, until something un-indexed scans the table.
+- Actual: the DB file grows monotonically; only the partial indexes keep hot queries fast (schema_sqlite.sql:594-599), so this is size-on-disk and backup time, not query latency, until something un-indexed scans the table.
 - Impact: gradual disk growth and slower file operations; Low because the hot paths are partial-index-covered and single-user volumes are modest.
 - Recommended fix: a curator or daemon phase that deletes `status='done'` queue messages older than N days (and optionally processed signals past the lake's retention), plus an operator-invoked VACUUM command reusing `Database.vacuum()`.
 - Missing test: a retention test asserting done-message purge removes rows and keeps dispatch correct.

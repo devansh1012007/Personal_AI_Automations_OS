@@ -38,12 +38,7 @@ from paa.memory.creator import MemoryCreator
 from paa.storage.coldlake.cas import ContentAddressedStore
 from paa.storage.coldlake.signals import SignalRepository
 from paa.storage.relational.database import Database
-from paa.tui.chat.app import (
-    SLASH_COMMANDS,
-    ChatApp,
-    _context_query,
-    _palette_actions,
-)
+from paa.tui.chat.app import SLASH_COMMANDS, ChatApp, _context_query, _palette_actions
 from paa.tui.chat.errors import (
     ECHO_NOTICE,
     NEW_DURING_SETUP_NOTE,
@@ -953,201 +948,6 @@ async def test_escape_clears_the_pending_indicator(
 
 
 # ---------------------------------------------------------------------------
-# Draft persistence (issue #126): the unsent prompt's file under
-# PAA_HOME/ui/chat-draft.json must survive a crash mid-write, restore only
-# into the session it was saved with (a null-session draft only into a
-# fresh boot, never a --resume one), and be owner-only on disk.
-# ---------------------------------------------------------------------------
-
-
-def _draft_path(home: Path) -> Path:
-    return home / "ui" / "chat-draft.json"
-
-
-def _seed_draft(home: Path, payload: dict[str, Any]) -> Path:
-    """Write a draft file exactly as a previous run would have left it."""
-    path = _draft_path(home)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    return path
-
-
-async def test_a_corrupt_draft_is_dropped_and_the_drop_is_journaled(
-    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
-) -> None:
-    """A truncated draft is treated as absent — and the drop is journaled.
-
-    The silent part is the bug (issue #126): the crash-safety feature
-    failing exactly when needed used to leave no trace anywhere.
-    """
-    path = _draft_path(paa_home)
-    path.parent.mkdir(parents=True)
-    path.write_text('{"session_id": null, "draft": "trunc', encoding="utf-8")
-    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
-    async with app.run_test():
-        await _wait_for_setup(app)
-        chat = app.chat_screen
-        assert chat is not None
-        # Treated as absent: the app booted, the prompt is empty.
-        assert chat.prompt.value == ""
-        # ...but the drop is no longer silent.
-        assert any(
-            event.get("event") == "ui.draft_restore_failed"
-            for event in app.journal.ring
-        )
-
-
-async def test_a_failed_save_leaves_the_previous_draft_intact(
-    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path,
-    monkeypatch: Any,
-) -> None:
-    """The destination is never the file being written.
-
-    A save that fails at its commit point (the rename) must leave the
-    previous whole draft on disk, no temp residue, and a journal event —
-    the in-place ``write_text`` this replaces had no such point and simply
-    truncated the destination.
-    """
-    seeded = _seed_draft(
-        paa_home,
-        {"session_id": None, "draft": "old words", "saved_at": "2026-12-23T00:00:00+00:00"},
-    )
-    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
-    async with app.run_test():
-        await _wait_for_setup(app)
-        app._pending_draft = "new words"
-
-        def refuse_replace(src: Any, dst: Any) -> None:
-            raise OSError("simulated failure at the rename")
-
-        monkeypatch.setattr("os.replace", refuse_replace)
-        app._save_draft_now()
-
-        payload = json.loads(seeded.read_text(encoding="utf-8"))
-        assert payload["draft"] == "old words"
-        assert not list((paa_home / "ui").glob("*.tmp"))
-        assert any(
-            event.get("event") == "ui.draft_save_failed"
-            for event in app.journal.ring
-        )
-
-
-async def test_a_successful_save_is_whole_parses_and_is_owner_only(
-    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
-) -> None:
-    """After a save: the file parses, carries the draft and session id,
-    leaves no temp residue, and is owner-only (prompt text may carry
-    secrets — the .env rule)."""
-    path = _draft_path(paa_home)
-    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
-    async with app.run_test():
-        await _wait_for_setup(app)
-        app._pending_draft = "unsent words"
-        app._save_draft_now()
-
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        assert payload["draft"] == "unsent words"
-        assert payload["session_id"] == str(app.session_id)
-        assert path.stat().st_mode & 0o777 == 0o600
-        assert not list((paa_home / "ui").glob("*.tmp"))
-
-
-async def test_a_null_session_draft_does_not_restore_into_a_resumed_session(
-    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
-) -> None:
-    """Text typed before setup finished is not another lineage's business.
-
-    A draft saved with a null session_id used to restore into ANY session
-    the next boot landed in, including ``paa chat --resume <other>``.
-    """
-    wiring = _wiring(ledger, db, paa_home, tmp_path)
-    other = await wiring.service.create_session()
-    _seed_draft(
-        paa_home,
-        {"session_id": None, "draft": "secret-ish", "saved_at": "2026-12-23T00:00:00+00:00"},
-    )
-    app = ChatApp(wiring, session_id=other)
-    async with app.run_test():
-        await _wait_for_setup(app)
-        chat = app.chat_screen
-        assert chat is not None
-        assert chat.prompt.value == ""
-
-
-async def test_a_null_session_draft_restores_into_a_fresh_boot(
-    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
-) -> None:
-    """The preserved half of the feature: typed, crashed, rebooted fresh.
-
-    A fresh boot asked for no session, so the null-session draft is its
-    own — the text comes back. (Pinned so the strict binding cannot
-    over-tighten into never restoring anywhere.)
-    """
-    _seed_draft(
-        paa_home,
-        {
-            "session_id": None,
-            "draft": "typed then crashed",
-            "saved_at": "2026-12-23T00:00:00+00:00",
-        },
-    )
-    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
-    async with app.run_test():
-        await _wait_for_setup(app)
-        chat = app.chat_screen
-        assert chat is not None
-        assert chat.prompt.value == "typed then crashed"
-
-
-async def test_a_session_draft_restores_only_into_its_own_session(
-    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
-) -> None:
-    """A draft bound to session S restores into S and into no other."""
-    wiring = _wiring(ledger, db, paa_home, tmp_path)
-    mine = await wiring.service.create_session()
-    stranger = await wiring.service.create_session()
-
-    app = ChatApp(wiring, session_id=mine)
-    async with app.run_test():
-        # Re-seed AFTER create_session: teardown saves an empty draft, so
-        # each boot below starts from a known file.
-        seeded = _seed_draft(
-            paa_home,
-            {"session_id": str(mine), "draft": "ours", "saved_at": "2026-12-23T00:00:00+00:00"},
-        )
-        assert seeded.is_file()
-        await _wait_for_setup(app)
-        chat = app.chat_screen
-        assert chat is not None
-        assert chat.prompt.value == "ours"
-
-    _seed_draft(
-        paa_home,
-        {"session_id": str(mine), "draft": "ours", "saved_at": "2026-12-23T00:00:00+00:00"},
-    )
-    other_app = ChatApp(wiring, session_id=stranger)
-    async with other_app.run_test():
-        await _wait_for_setup(other_app)
-        chat = other_app.chat_screen
-        assert chat is not None
-        assert chat.prompt.value == ""
-
-
-async def test_a_draft_with_foreign_field_types_is_refused(
-    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
-) -> None:
-    """A hand-edited payload with non-string fields restores nothing.
-
-    Pins the shape guards: session_id must be a string (or null), the
-    draft itself a string — an int/dict value never round-trips a UUID.
-    """
-    _seed_draft(paa_home, {"session_id": 12345, "draft": ["not", "text"]})
-    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
-    async with app.run_test():
-        await _wait_for_setup(app)
-        chat = app.chat_screen
-        assert chat is not None
-        assert chat.prompt.value == ""
 # Issue #124: the palette and the slash set are one command table. The
 # palette's slash surface must equal SLASH_COMMANDS (so Ctrl+P can discover
 # /model — the recovery move when the breaker is open), and /quit must honor
@@ -1277,6 +1077,7 @@ async def test_slash_help_lists_the_whole_slash_set(
         assert notes.count("commands:") == 1
         for name in SLASH_COMMANDS:
             assert name in notes
+
 
 # ---------------------------------------------------------------------------
 # Issue #113: system blocks wrap like user/assistant blocks. The /help
@@ -1522,3 +1323,187 @@ async def test_utility_screen_refresh_failure_is_reported_without_killing_the_tu
             and row.get("operation") == operation
             for row in app.journal.ring
         )
+
+
+async def test_a_corrupt_draft_is_dropped_and_the_drop_is_journaled(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """A truncated draft is treated as absent — and the drop is journaled.
+
+    The silent part is the bug (issue #126): the crash-safety feature
+    failing exactly when needed used to leave no trace anywhere.
+    """
+    path = _draft_path(paa_home)
+    path.parent.mkdir(parents=True)
+    path.write_text('{"session_id": null, "draft": "trunc', encoding="utf-8")
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test():
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        # Treated as absent: the app booted, the prompt is empty.
+        assert chat.prompt.value == ""
+        # ...but the drop is no longer silent.
+        assert any(
+            event.get("event") == "ui.draft_restore_failed"
+            for event in app.journal.ring
+        )
+
+
+async def test_a_draft_with_foreign_field_types_is_refused(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """A hand-edited payload with non-string fields restores nothing.
+
+    Pins the shape guards: session_id must be a string (or null), the
+    draft itself a string — an int/dict value never round-trips a UUID.
+    """
+    _seed_draft(paa_home, {"session_id": 12345, "draft": ["not", "text"]})
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test():
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        assert chat.prompt.value == ""
+# Issue #124: the palette and the slash set are one command table. The
+# palette's slash surface must equal SLASH_COMMANDS (so Ctrl+P can discover
+# /model — the recovery move when the breaker is open), and /quit must honor
+# the same action_quit contract from both surfaces: the turn is drained by
+# the dispatch itself, not only by on_unmount teardown.
+# ---------------------------------------------------------------------------
+
+
+async def test_a_failed_save_leaves_the_previous_draft_intact(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """The destination is never the file being written.
+
+    A save that fails at its commit point (the rename) must leave the
+    previous whole draft on disk, no temp residue, and a journal event —
+    the in-place ``write_text`` this replaces had no such point and simply
+    truncated the destination.
+    """
+    seeded = _seed_draft(
+        paa_home,
+        {"session_id": None, "draft": "old words", "saved_at": "2026-12-23T00:00:00+00:00"},
+    )
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test():
+        await _wait_for_setup(app)
+        app._pending_draft = "new words"
+
+        def refuse_replace(src: Any, dst: Any) -> None:
+            raise OSError("simulated failure at the rename")
+
+        monkeypatch.setattr("os.replace", refuse_replace)
+        app._save_draft_now()
+
+        payload = json.loads(seeded.read_text(encoding="utf-8"))
+        assert payload["draft"] == "old words"
+        assert not list((paa_home / "ui").glob("*.tmp"))
+        assert any(
+            event.get("event") == "ui.draft_save_failed"
+            for event in app.journal.ring
+        )
+
+
+async def test_a_null_session_draft_does_not_restore_into_a_resumed_session(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """Text typed before setup finished is not another lineage's business.
+
+    A draft saved with a null session_id used to restore into ANY session
+    the next boot landed in, including ``paa chat --resume <other>``.
+    """
+    wiring = _wiring(ledger, db, paa_home, tmp_path)
+    other = await wiring.service.create_session()
+    _seed_draft(
+        paa_home,
+        {"session_id": None, "draft": "secret-ish", "saved_at": "2026-12-23T00:00:00+00:00"},
+    )
+    app = ChatApp(wiring, session_id=other)
+    async with app.run_test():
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        assert chat.prompt.value == ""
+
+
+async def test_a_null_session_draft_restores_into_a_fresh_boot(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """The preserved half of the feature: typed, crashed, rebooted fresh.
+
+    A fresh boot asked for no session, so the null-session draft is its
+    own — the text comes back. (Pinned so the strict binding cannot
+    over-tighten into never restoring anywhere.)
+    """
+    _seed_draft(
+        paa_home,
+        {
+            "session_id": None,
+            "draft": "typed then crashed",
+            "saved_at": "2026-12-23T00:00:00+00:00",
+        },
+    )
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test():
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        assert chat.prompt.value == "typed then crashed"
+
+
+async def test_a_session_draft_restores_only_into_its_own_session(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """A draft bound to session S restores into S and into no other."""
+    wiring = _wiring(ledger, db, paa_home, tmp_path)
+    mine = await wiring.service.create_session()
+    stranger = await wiring.service.create_session()
+
+    app = ChatApp(wiring, session_id=mine)
+    async with app.run_test():
+        # Re-seed AFTER create_session: teardown saves an empty draft, so
+        # each boot below starts from a known file.
+        seeded = _seed_draft(
+            paa_home,
+            {"session_id": str(mine), "draft": "ours", "saved_at": "2026-12-23T00:00:00+00:00"},
+        )
+        assert seeded.is_file()
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        assert chat.prompt.value == "ours"
+
+    _seed_draft(
+        paa_home,
+        {"session_id": str(mine), "draft": "ours", "saved_at": "2026-12-23T00:00:00+00:00"},
+    )
+    other_app = ChatApp(wiring, session_id=stranger)
+    async with other_app.run_test():
+        await _wait_for_setup(other_app)
+        chat = other_app.chat_screen
+        assert chat is not None
+        assert chat.prompt.value == ""
+
+
+async def test_a_successful_save_is_whole_parses_and_is_owner_only(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """After a save: the file parses, carries the draft and session id,
+    leaves no temp residue, and is owner-only (prompt text may carry
+    secrets — the .env rule)."""
+    path = _draft_path(paa_home)
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test():
+        await _wait_for_setup(app)
+        app._pending_draft = "unsent words"
+        app._save_draft_now()
+
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        assert payload["draft"] == "unsent words"
+        assert payload["session_id"] == str(app.session_id)
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert not list((paa_home / "ui").glob("*.tmp"))

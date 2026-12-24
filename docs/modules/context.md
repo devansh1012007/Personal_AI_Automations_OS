@@ -86,7 +86,7 @@ reproducibility (`context_agents.py` module docstring).
   (`config.py:239`, `:243`).
 - Changing `density_proceed`/`density_hydrate` changes routing behavior
   (`config.py:256`, `:260`) with validator `density_hydrate < density_proceed`
-  (`config.py:267`).
+  (`config.py:268`).
 - Tests: covered via ledger suite / agents; context engine 353 tests per
   README (`tests/context/`).
 

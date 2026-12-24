@@ -377,7 +377,7 @@ class TestTheGateModel:
         first = await repo.upsert_entity("project", "aba")
         second = await repo.upsert_entity("project", "abba")
 
-        # entity_seq IS the rowid since v8 pinned it as an INTEGER PRIMARY
+        # entity_seq IS the rowid since v9 pinned it as an INTEGER PRIMARY
         # KEY; SQLite names the alias in the result, so alias it back.
         first_row = await db.fetch_one(
             "SELECT entity_seq AS rowid FROM hot_serving_entity_index WHERE id = ?",
