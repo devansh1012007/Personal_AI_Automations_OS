@@ -138,6 +138,90 @@ async def _build_runtime(
     return await Runtime.build(run_recovery=run_recovery, unattended=unattended)
 
 
+def _finding_messages(findings: Any, limit: int = 4) -> list[str]:
+    """One human line per finding, from the shapes the ledger actually carries.
+
+    The findings on a rejection come from two vocabularies — the engine's
+    check payloads (a ``check`` name plus a nested ``findings`` list of rule
+    violations) and the refusal synthesis / model answers (flat dicts with a
+    ``message``). A CLI line is a hint, not a report, so only the first few
+    messages are rendered and long values are cut hard.
+    """
+    if not isinstance(findings, list):
+        return []
+    out: list[str] = []
+    for item in findings[:limit]:
+        if not isinstance(item, dict):
+            out.append(str(item)[:200])
+            continue
+        label = item.get("check") or item.get("rule")
+        direct = item.get("message")
+        if isinstance(direct, str) and direct:
+            out.append(f"{label}: {direct}" if label else direct)
+            continue
+        nested = item.get("findings")
+        if isinstance(nested, list):
+            for sub in nested[:3]:
+                if isinstance(sub, dict) and isinstance(sub.get("message"), str):
+                    where = sub.get("rule") or sub.get("severity") or "finding"
+                    out.append(
+                        f"{label}: {where} {sub['message']}"
+                        if label
+                        else f"{where} {sub['message']}"
+                    )
+    return out
+
+
+def _rejection_reason(payload: Mapping[str, Any]) -> str | None:
+    """Format one ``VALIDATION_FAILED`` payload's recorded reason (issue #205).
+
+    The payload carries the critic's verdict and findings; the CLI's job is
+    to render them as one line a user can act on — the reason the rejection
+    was recorded for in the first place.
+    """
+    verdict = payload.get("verdict")
+    if not isinstance(verdict, str):
+        return None
+    messages = _finding_messages(payload.get("findings"))
+    if messages:
+        return f"{verdict} — {'; '.join(messages)}"
+    return verdict
+
+
+def _last_validation_reason(errors: list[dict[str, Any]]) -> str | None:
+    """The most recent recorded validation reason of a task, or ``None``.
+
+    Walks the projection's ``errors`` list backwards: the newest rejection
+    is the one a user staring at a FAILED task needs named, and older ones
+    are the retry history the ledger still keeps.
+    """
+    for entry in reversed(errors):
+        if entry.get("event") == EventType.VALIDATION_FAILED.value:
+            reason = _rejection_reason(entry)
+            if reason:
+                return reason
+    return None
+
+
+def _outcome_reason(outcome: Any) -> str | None:
+    """The reason line for a finished task: rejection first, error second.
+
+    A rejected step's ``VALIDATION_FAILED`` reason says what to fix; the
+    task-level ``error`` ("step exhausted its retry budget") only says that
+    it could not. The richer record wins when both exist.
+    """
+    projection = getattr(outcome, "projection", None)
+    reason = _last_validation_reason(list(getattr(projection, "errors", None) or []))
+    if reason:
+        return reason
+    error = getattr(outcome, "error", None)
+    if isinstance(error, dict):
+        message = error.get("message")
+        if isinstance(message, str):
+            return message
+    return None
+
+
 # ---------------------------------------------------------------------------
 
 
@@ -275,6 +359,12 @@ def run(correlation_id: str = typer.Argument(..., help="A queued task's id.")) -
             phase = getattr(outcome, "phase", None)
             if phase is not None:
                 console.print(f"phase: {phase.value}")
+                # Issue #205: a FAILED task must say why, not just that it
+                # failed — the recorded rejection reason (or, failing that,
+                # the task-level error) is one line the user can act on.
+                reason = _outcome_reason(outcome)
+                if reason:
+                    console.print(f"[red]reason:[/red] {reason}")
             else:
                 console.print(f"status: {outcome.status.value} {outcome.summary}")
         finally:
@@ -298,6 +388,15 @@ def status(correlation_id: str = typer.Argument(...)) -> None:
             table.add_row("steps", f"{len(p.completed_steps)}/{len(p.plan_steps)} done")
             table.add_row("attempts", str(p.attempts))
             table.add_row("tokens", str(p.tokens_consumed))
+            # Issue #205: the validation row names the recorded verdict and
+            # the most recent rejection's reason — without it a FAILED task's
+            # cause was invisible to ``paa status`` though the ledger held it.
+            if p.validation_verdict is not None:
+                reason = _last_validation_reason(p.errors)
+                row = (
+                    f"{p.validation_verdict} — {reason}" if reason else p.validation_verdict
+                )
+                table.add_row("validation", row)
             if p.awaiting_reason:
                 table.add_row("awaiting", p.awaiting_reason)
             if p.policy_reason:
@@ -383,6 +482,16 @@ def ledger_show(correlation_id: str = typer.Argument(...)) -> None:
             summary = head_mandate_summary(events)
             if summary:
                 console.print(f"[bold]mandate:[/bold] {summary}")
+            # Issue #205: the walk is the "explain why it did that" view, and
+            # a rejection it cannot explain is the one case that view exists
+            # for — name the most recent recorded validation reason, the same
+            # record ``paa run``/``paa status`` surface.
+            for event in reversed(events):
+                if event.event_type is EventType.VALIDATION_FAILED:
+                    reason = _rejection_reason(event.payload)
+                    if reason:
+                        console.print(f"[bold]rejection:[/bold] {reason}")
+                    break
             ok, problems = await rt.ledger.verify_chain(resolved)
             colour = "green" if ok else "red"
             detail = "ok" if ok else str(problems)
