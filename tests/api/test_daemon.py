@@ -28,7 +28,7 @@ async def _poll(
     attempts: int = 300,
     interval: float = 0.05,
 ) -> TaskProjection:
-    """Bounded poll of a lineage's projection — this file's 200×0.02 pattern, factored.
+    """Bounded poll of a lineage's projection — this file's 200x0.02 pattern, factored.
 
     Returns the last projection seen, reached or not, so the caller's assert
     names the phase the task actually stopped at.
