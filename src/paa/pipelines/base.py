@@ -316,11 +316,30 @@ PROFILE_CAPABILITY_CEILING: Final[dict[PolicyProfile, frozenset[Capability]]] = 
 
 
 class PipelineStatus(str, Enum):
-    """A pipeline run's terminal status (the wire result's ``status``)."""
+    """A pipeline run's terminal status (the wire result's ``status``).
+
+    The **child-facing** wire vocabulary is frozen at three values —
+    ``completed`` / ``failed`` / ``needs_human`` — by ADR-0055 §5, and a
+    child may emit only those three. This enum is the *host's* vocabulary,
+    and it deliberately carries one more word than the wire does:
+    ``NOT_IMPLEMENTED`` is **host-minted only** (ADR-0055's amendment,
+    #106) — the honest non-success for a delegation that was recorded but
+    never executed (the composition stub runner), which is neither a
+    failure of executed work nor a success. Because the enum can say more
+    than the wire may carry, the child-facing doors (the sandboxed
+    adapter's ``_RESULT_STATUSES``, the RPC host's run-result fold) pin
+    their accepted vocabulary as a literal three-word set rather than
+    deriving it from this enum — a host-only member must never silently
+    widen the frozen wire. A child that tries to emit the host-only word
+    folds to FAILED by the same closed-vocabulary rule as any word the
+    enum does not know.
+    """
 
     COMPLETED = "completed"
     FAILED = "failed"
     NEEDS_HUMAN = "needs_human"
+    #: Host-minted only (see the class docstring): recorded, never executed.
+    NOT_IMPLEMENTED = "not_implemented"
 
 
 @dataclass(frozen=True, slots=True)
