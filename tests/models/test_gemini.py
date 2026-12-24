@@ -238,6 +238,43 @@ async def test_missing_credentials_raise_without_leaking(
     assert "GEMINI_API_KEY" in str(excinfo.value)
 
 
+async def test_a_missing_key_refuses_naming_the_candidates_and_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The keyless refusal carries the same honest hint the openai family does.
+
+    Issue #144's complaint — a failure that names neither the variable nor
+    where ``./.env`` is looked for — applied to this provider just as much:
+    the refusal used to say only "no API key is configured for the gemini
+    provider" and left the candidates to ``details``. Escalating from a
+    foreign CWD (the keys living in the repository's ``.env``) now gets the
+    actionable sentence in the message itself, in this provider's own voice:
+    both default candidates are named — an operator whose ``GOOGLE_API_KEY``
+    is set must not be told it is not — and nothing reaches the wire.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    reset_dotenv_cache()
+    try:
+        recorder = RequestRecorder(lambda _req: gemini_response("pong"))
+        provider = GeminiProvider(client=mock_client(recorder))
+
+        with pytest.raises(ModelUnavailableError) as excinfo:
+            await provider.complete(CompletionRequest(messages=(Message.user("x"),)))
+
+        message = excinfo.value.message
+        assert "GEMINI_API_KEY" in message
+        assert "GOOGLE_API_KEY" in message
+        assert "./.env" in message
+        assert "current working directory" in message
+        assert "checked first" in message
+        assert excinfo.value.details["api_key_envs"] == ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+        assert recorder.request is None
+    finally:
+        reset_dotenv_cache()
+
+
 async def test_a_key_in_the_dotenv_file_reaches_the_provider(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

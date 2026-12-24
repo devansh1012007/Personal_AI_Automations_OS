@@ -236,7 +236,7 @@ Add a `paa memory` CLI command group and four memory API routes (`GET /memory/fa
 | ID | Type | Description | Likelihood x impact | Mitigation or how to verify | Owner | Status |
 |---|---|---|---|---|---|---|
 | R1 | risk | LLM extractor hallucinates a fact | medium x high | Containment rules apply (stop on suspicion, quarantine, one transaction); rule-based default unchanged | agent | open |
-| R2 | assumption | OpenRouter reachable when `extraction_model` set | medium x medium | Router already has transport retries + 429 handling `[config.py:770-778]`; failure degrades to error, not crash | agent | open |
+| R2 | assumption | OpenRouter reachable when `extraction_model` set | medium x medium | Router already has transport retries + 429 handling `[config.py:780-787]`; failure degrades to error, not crash | agent | open |
 | R3 | question | Should LLM extraction be per-signal opt-in or global config? | — | Global config field (simpler); per-signal can be added later | operator | open |
 
 **Pre-mortem top causes of failure:**
