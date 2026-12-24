@@ -234,11 +234,53 @@ Unix-domain sockets. The three places that carry it must agree:
 `deploy/docker/daemon.json`, `docker-compose.gvisor.yml`, and this document —
 and `tests/deployment/test_daemon_config.py` is what keeps them in step.
 
-If the `paa` container also fails to *start* under runsc, Docker's default
-seccomp profile can conflict with gVisor's own syscall policy. Add
-`security_opt: [seccomp=unconfined]` to the `paa` service in
-`docker-compose.gvisor.yml`. That is safe **because** gVisor is the syscall
-boundary — Docker's seccomp filter is redundant once Sentry is interposing.
+If you run the `paa` container itself under runsc — which the override does
+**not** do by default; see [Why the daemon container is not under
+runsc](#why-the-daemon-container-is-not-under-runsc) below for the reason —
+and it fails to *start*, Docker's default seccomp profile can conflict with
+gVisor's own syscall policy. Add `security_opt: [seccomp=unconfined]` to the
+`paa` service in `docker-compose.gvisor.yml`. That is safe **because** gVisor
+is the syscall boundary — Docker's seccomp filter is redundant once Sentry is
+interposing.
+
+### Why the daemon container is not under runsc
+
+The override keeps runsc for the *worker* containers and leaves the `paa`
+daemon on the default runtime. That is not a shortcut; it is a measured
+limitation. Under gVisor's sandbox network stack (runsc's default
+`--network=sandbox`), a container cannot reach Docker's embedded DNS resolver
+at `127.0.0.11` — the only server that answers *container names*
+(`postgres`, `redis`, `qdrant`, `seaweedfs`) on the user-defined `paa_net`
+bridge. A daemon under runsc therefore fails its name lookups and crash-loops
+at boot (issue #52, measured on `release-20261012.0`):
+
+```text
+error connecting in 'pool-1': failed to resolve host 'postgres':
+[Errno -3] Temporary failure in name resolution
+StorageError: could not connect to postgres: pool initialization incomplete
+after 30.0 sec (substrate='postgres')
+```
+
+The evidence isolates the cause. On the same network a `runc` container
+resolves the same names fine, and direct IP traffic from the runsc container
+works — routing is not the problem, the embedded resolver is.
+
+Adding a `dns:` entry does **not** fix it, for two reasons. On a user-defined
+network the container's `resolv.conf` points at `127.0.0.11` regardless of
+`dns:` — the entry only decides which servers the embedded resolver forwards
+*external* queries to — and no upstream DNS server knows Docker's service
+names. `network_mode: host` would make DNS work by leaving the user-defined
+networks entirely, which takes the topology (and the loopback-only port
+posture) with it.
+
+So the daemon keeps its default namespace isolation — and, with it, its DNS —
+while the boundary the RFC §13 actually requires, the sandbox worker
+containers, is the one gVisor covers. If a future runsc can reach the
+embedded resolver under its sandbox netstack, re-enable `runtime: runsc` on
+the `paa` service in `docker-compose.gvisor.yml`, and add the seccomp option
+above at the same time. `tests/deployment/test_compose_config.py` pins the
+override to this shape, so the daemon going back under runsc is a deliberate,
+reviewed act — not a line that drifts in.
 
 ### What gVisor does and does not change
 
@@ -248,9 +290,9 @@ containers the runtime launches request `--runtime=runsc`. The runtime uses it
 `IsolationLevel.VM` only then; if runsc is requested but absent it falls back to
 `runc` and honestly reports `NAMESPACE` rather than claiming containment it does
 not have (`paa/sandbox/docker_backend.py`, verified by
-`tests/sandbox/test_docker_backend.py`). The override also runs the `paa`
-container itself under runsc as defence in depth — comment that line out to keep
-only the worker containers contained, which is the minimal sufficient hardening.
+`tests/sandbox/test_docker_backend.py`). The override does **not** put the
+`paa` daemon container itself under runsc — the previous section explains
+why, with the evidence; the daemon keeps its default runtime and its DNS.
 
 **The syscall boundary gets stronger; the resource ceiling does not get weaker.**
 Docker's `--memory` and `--cpus` are *daemon*-level limits — the daemon caps the
@@ -923,6 +965,8 @@ Backend selection is driven entirely by `PAA_*` environment variables, set in
 | `PAA_STORAGE__REDIS_URL` | `redis://redis:6379/0` | |
 | `PAA_STORAGE__BACKEND_VECTOR` | `qdrant_server` | Qdrant server recall |
 | `PAA_STORAGE__QDRANT_URL` | `http://qdrant:6333` | |
+| `PAA_QDRANT_API_KEY` | from `.env` | the Qdrant server credential *value*; the variable's name is configurable (`PAA_STORAGE__QDRANT_API_KEY_ENV`), the value never enters settings |
+| `PAA_STORAGE__QDRANT_TIMEOUT_SECONDS` | `30.0` | the Qdrant client timeout |
 | `PAA_STORAGE__BACKEND_COLDLAKE` | `s3` | `S3BlobStore` |
 | `PAA_STORAGE__S3_ENDPOINT` | `http://seaweedfs:8333` | any S3 server; the deployment runs SeaweedFS |
 | `PAA_S3_ACCESS_KEY` / `PAA_S3_SECRET_KEY` | from `.env` | credential values |

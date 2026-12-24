@@ -32,6 +32,7 @@ from paa.coder.loop import ModelTurn, ToolCall
 from paa.coder.permissions import PermissionMode, ToolPermissionPolicy
 from paa.coder.pipeline import CoderLoopFacade, CoderToolLoopPipeline
 from paa.coder.session import Session
+from paa.ledger.events import canonical_json
 from paa.ledger.recovery import (
     close_interrupted_pipeline_calls,
     find_interrupted_pipeline_calls,
@@ -43,10 +44,18 @@ from paa.pipelines.base import (
     PipelineStatus,
     PipelineTask,
 )
-from paa.pipelines.journal import CallJournal, CallOutcome, CallRecord, fingerprint
+from paa.pipelines.journal import (
+    CallJournal,
+    CallOutcome,
+    CallRecord,
+    fingerprint,
+    read_call_journal,
+)
 from paa.pipelines.replay import (
     INTERRUPTED_REASON,
     PURE_METHODS,
+    IdempotencyView,
+    RecordedOutcome,
     ReplayAction,
     ReplayedCallFailedError,
     ReplayView,
@@ -63,6 +72,7 @@ def _record(
     outcome: CallOutcome = CallOutcome.COMPLETED,
     error: str | None = None,
     result: Any = None,
+    call_id: str | None = None,
 ) -> CallRecord:
     return CallRecord(
         seq=seq,
@@ -71,6 +81,7 @@ def _record(
         outcome=outcome,
         result=result,
         error=error,
+        call_id=call_id,
     )
 
 
@@ -252,6 +263,143 @@ class TestServedToolResults:
     ) -> None:
         with pytest.raises(PipelineError, match="transcript could not be read"):
             ServedToolResults.from_transcript(tmp_path / "no-such-session.jsonl")
+
+
+class TestIdempotencyView:
+    """The §6.4 registry rebuilt from the fold — the restart half of dedup.
+
+    ``ReplayView`` answers same-seq redelivery; this view answers a
+    new-seq retry of a call id a prior process already completed. What is
+    pinned here: only COMPLETED rows with a call id register, the
+    fingerprint/result pair is the fold's own, and imperfect rows are
+    skipped (fail-open to today's execute path), never refused.
+    """
+
+    def test_a_completed_call_id_row_registers_its_fingerprint_and_result(self) -> None:
+        records = [
+            _record(
+                1,
+                "call_agent",
+                params={"idempotency_key": "k"},
+                result={"state": "dispatched", "child_task_id": "child-1"},
+                call_id="call_agent:k",
+            )
+        ]
+        view = IdempotencyView.from_call_records(records)
+        assert len(view) == 1
+        recorded = view.get("call_agent:k")
+        assert recorded is not None
+        assert recorded == RecordedOutcome(
+            fingerprint=fingerprint("call_agent", {"idempotency_key": "k"}),
+            result={"state": "dispatched", "child_task_id": "child-1"},
+        )
+        assert view.get("call_agent:other") is None
+
+    def test_proposed_failed_and_call_id_less_rows_do_not_register(self) -> None:
+        """An unfinished, refused or legacy row is not an outcome to serve."""
+        records = [
+            _record(1, "call_agent", outcome=CallOutcome.PROPOSED, call_id="call_agent:a"),
+            _record(
+                2, "call_agent", outcome=CallOutcome.FAILED, error="no", call_id="call_agent:b"
+            ),
+            _record(3, "think", result={"answer": "x"}),  # no call id at all
+        ]
+        view = IdempotencyView.from_call_records(records)
+        assert len(view) == 0
+        assert view.get("call_agent:a") is None
+        assert view.get("call_agent:b") is None
+
+    def test_a_result_that_is_not_a_mapping_is_skipped(self) -> None:
+        """A row whose result cannot be served back is not served at all."""
+        records = [
+            _record(1, "gate", params={"question": "q"}, result="parked-text", call_id="gate:x"),
+        ]
+        view = IdempotencyView.from_call_records(records)
+        assert len(view) == 0
+
+    def test_a_result_that_fails_its_own_attestation_is_skipped(self) -> None:
+        """The sibling view's corrupt-row rule, mirrored: never serve an edit.
+
+        ``ReplayView.check`` refuses a COMPLETED row whose folded result
+        cannot reproduce the row's own ``result_sha256`` — serving it
+        would forge — and this registry must not be the side door: a
+        hand-edited result registered here is served without execution
+        and re-journalled through ``call_completed``, which mints a fresh
+        attestation over the tampered value. The row is skipped, not
+        raised: the fold stays fail-open (the retry re-executes, exactly
+        like the unserveable non-Mapping row), so the registry is never
+        weaker for one corrupt row.
+        """
+        params = {"action": "fs.read", "resource": "doc"}
+        edited = _record(
+            1,
+            "policy_check",
+            params=params,
+            result={"allowed": False},
+            call_id="policy_check:fs.read:doc",
+        )
+        record = CallRecord(
+            seq=edited.seq,
+            method=edited.method,
+            fingerprint=edited.fingerprint,
+            outcome=edited.outcome,
+            result={"allowed": False},  # the value after the edit
+            result_sha256=hashlib.sha256(
+                canonical_json({"allowed": True}).encode("utf-8")
+            ).hexdigest(),  # still attests what call_completed recorded
+            call_id=edited.call_id,
+        )
+        # (a) The sibling view refuses the same row: the folded value
+        # cannot reproduce its attestation, so the outcome is unknown.
+        decision = ReplayView({1: record}).check(1, "policy_check", params)
+        assert decision.action is ReplayAction.OUTCOME_UNKNOWN
+        assert decision.action is not ReplayAction.SERVE
+        # (b) The registry does not serve the forgery either: the row is
+        # ignored, never registered, never raised — the retry executes.
+        view = IdempotencyView.from_call_records([record])
+        assert len(view) == 0
+        assert view.get("policy_check:fs.read:doc") is None
+
+    def test_a_repeated_id_keeps_one_entry_the_last_row_wins(self) -> None:
+        """The in-run duplicate path journals its own row; the fingerprints
+        are identical, so the overwrite cannot disagree with anything."""
+        fp = fingerprint("policy_check", {"action": "fs.read", "resource": "doc"})
+        records = [
+            _record(
+                1,
+                "policy_check",
+                params={"action": "fs.read", "resource": "doc"},
+                result={"allowed": True},
+                call_id="policy_check:fs.read:doc",
+            ),
+            _record(
+                2,
+                "policy_check",
+                params={"action": "fs.read", "resource": "doc"},
+                result={"allowed": True},
+                call_id="policy_check:fs.read:doc",
+            ),
+        ]
+        view = IdempotencyView.from_call_records(records)
+        assert len(view) == 1
+        recorded = view.get("policy_check:fs.read:doc")
+        assert recorded is not None
+        assert recorded.fingerprint == fp
+
+    async def test_the_view_folds_from_a_real_journal(self, ledger: LedgerStore) -> None:
+        """End-to-end through the store: PROPOSED-with-id + COMPLETED folds
+        into a serveable registry entry."""
+        run_id = uuid.uuid4()
+        journal = CallJournal(ledger, run_id)
+        params = {"idempotency_key": "k", "target": "sub.a"}
+        await journal.call_proposed(1, "call_agent", params, call_id="call_agent:k")
+        await journal.call_completed(1, "call_agent", {"state": "dispatched"})
+        records = await read_call_journal(ledger, run_id)
+        view = IdempotencyView.from_call_records(records)
+        recorded = view.get("call_agent:k")
+        assert recorded is not None
+        assert recorded.fingerprint == fingerprint("call_agent", params)
+        assert dict(recorded.result) == {"state": "dispatched"}
 
 
 # ------------------------------------------------------------ the integration

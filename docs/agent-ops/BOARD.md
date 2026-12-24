@@ -12,10 +12,21 @@ the archive at the bottom. Keep prose out — this is a register, not a report.
 ### Environment (this development sandbox)
 
 - Repo: `/home/z/my-project/Personal_AI_Automations_OS`, branch `main` @ f4777d7
-  at this snapshot; **current main is 35783ab6 (PR #70 merged 2026-12-21)** — the rows
+  at this snapshot; **current main is 6eb89d0c (PR #72 + PR #77 merged
+  2026-12-21; that head's CI is unverified from this sandbox — the verified
+  statement is for 35783ab6, the PR #70 interop platform campaign merge,
+  verified 2026-12-21: evidence, per the 20261221-completion mission's B1 record
+  at docs/agent-ops/20261221-completion/00-mission.md:11: the full `ci` run on
+  main for 35783ab6 completed success 2026-12-21T11:36:44Z,
+  `bundle-verify-required` success on main after the merge (multiple runs,
+  latest 12:50:27Z), and PR #70's checks green at final head ec78ab40 — gate
+  minimal/dev/all, coverage floor 84, status, packaging, pip-audit, embed
+  separation, ChatApp lifecycle, bundle-verify — with `bundle-verify (trusted)`
+  skipping by design in untrusted contexts; no `gh` CLI in this sandbox, so the
+  GitHub-side facts are the orchestrator's B1 record)** — the rows
   below were captured at the PR #18 campaign close-out merge and later closes
   (PRs #19–#45) are recorded in the archive sections and in
-  `docs/audit/remediation/progress.md`. The sandbox was
+  `docs/Audit/remediation/progress.md`. The sandbox was
   recycled again before this docs update — the first update pass's working tree
   was lost unpushed; its patch survived in `download/docs-update-backup/` and is
   applied here (the register discipline earning its keep again). The venv is
@@ -25,10 +36,16 @@ the archive at the bottom. Keep prose out — this is a register, not a report.
   vector/graph/embeddings and the postgres driver stay uninstalled — their
   suites skip by name for exactly that, 76 dependency skips in tests/storage
   alone; an earlier rebuild of the same shape also lived outside the repo at
-  `/home/z/my-project/venvs/paa`). pytest 9.2.0 / mypy 2.4.1 / ruff
-  0.17.6 — the same versions CI resolves. No service containers this session:
+  `/home/z/my-project/venvs/paa`). pytest 9.2.0 / mypy 2.5.0 / ruff 0.17.8
+  (re-measured 2026-12-21: `--version` on the repo-local venv; uv.lock holds
+  mypy 2.4.1 / ruff 0.17.7 and the dev extra carries the floors ruff>=0.14 /
+  mypy>=1.13, so CI installs the gate tooling from those floors, not from this
+  venv's exact versions). No service containers this session:
   `scripts/test-env.sh` was not brought up, so server-gated suites skip by
   design; CI's gate (all) job is the authority for those paths.
+- Current checkout (verified 2026-12-21): `/home/z/my-project/paa` on branch
+  `ops/20261221-completion`, cut from main @ 35783ab6 — the sandbox was
+  recycled again; the repo path above is the pre-recycle location.
 - Full gate on the pre-edit tree (2026-12-15): `ruff check src tests` → All
   checks passed!; `mypy src` → Success: no issues found in 267 source files;
   `pytest tests/ -q` → 7,353 collected = **7,105 passed / 246 skipped / 2
@@ -247,8 +264,16 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   coder/eval/record/acp additions). ruff `src tests` → clean.
   ruff 0.17.6 flags 13 findings under `scripts/` (F401, RUF002 en-dash) — version
   drift + scope: the documented gate is `ruff check src tests`, which passes.
-- Collection: **8,096 tests collected (verified 2026-12-18 via
-  `pytest --collect-only -q -o addopts=""`)**; the 2026-11-24 snapshot below is kept
+  Re-measured 2026-12-21 post-PR-#70 (the 20261221-completion baseline, recorded
+  at docs/agent-ops/20261221-completion/00-mission.md:7-9; source count re-run
+  by this agent: `find src -name '*.py' | wc -l` → 305): mypy `src` → no issues
+  in 305 source files; ruff `src tests` → clean; `scripts/status.py --check` →
+  README block matches (re-run by this agent 2026-12-21, exit 0).
+- Collection: re-collected 2026-12-21 post-PR-#70: **9,250 tests**
+  (`pytest --collect-only -q -o addopts=""` → "9250 tests collected in 39.11s",
+  re-run by this agent). The 2026-12-18 figure: **8,096 tests collected
+  (verified 2026-12-18 via `pytest --collect-only -q -o addopts=""`)**; the
+  2026-11-24 snapshot below is kept
   for provenance: 4,481 collected, **full-suite result (chunked, 2026-11-24): 4,237 passed /
   243 env-gated skipped / 1 xfailed / 0 failed** (chunk A 1,318+244, chunk B
   1,435, chunk C 1,484+1x) — an exact match with the W5 close claim in
@@ -317,7 +342,7 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 - **Tail closed 2026-12-18 (PRs #37–#45): the old "568 remaining" figure is dead —
   ALL 673 audit findings now carry a terminal status** (41 FIXED-PR5 + 33 FIXED-P1 +
   586 FIXED-ON-TOUCH + 13 WONTFIX-DOCUMENTED); the running count and per-row
-  dispositions live in `docs/audit/remediation/progress.md`.
+  dispositions live in `docs/Audit/remediation/progress.md`.
 
 
 ### Deliverables of the Wave 7 campaign (download/ artifacts)
@@ -334,7 +359,7 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
 
 ### Closed campaign: AMBIENT-ORCHESTRATOR — the ambient orchestrator spec + the docs-truth sweep (2026-12-18, merged as the feat/ambient-orchestrator-v1 PR)
 
-- Plan: `docs/plans/archive/2026-12-18-ambient-orchestrator.md`; ADRs 0059-0062; campaign
+- Plan: `docs/plans/archive/2026-12-18-ambient-orchestrator.md` (archived 2026-12-21); ADRs 0059-0062; campaign
   summary `docs/agent-ops/20261218-ambient-orchestrator/SUMMARY.md`.
 - Landed: shell protected-path enforcement + adversarial suite (flag True);
   thread crash truth + the worktree merge gate; SubagentManifest + the
@@ -349,10 +374,39 @@ P0 → P1.1 → P1.2 → SPEC-2 W4 C4.1–C4.7 → W5 C5.2–C5.5 close).
   claims fixed or archived; `docs/user_guide.md` written and indexed.
 - G1 resolved 2026-12-18 (operator): the model battery (`scripts/openrouter_model_battery.py` — flint 7/7 default free model, glm 6/7 with the reported 429 flakiness reproduced, lightning 6/7 fallback, on the key's 1,000-requests/day allowance) + the real harness session — opencode 1.19.6 + `recursive/flint-v1.1:free` through `paa thread run` (thread `c8abd222-6679-4161-a4c5-2aabd17cde28`): 24 s, $0 cost, artifacts verified (`ALL OK`), ledger chain ok; run harness segments with `--memory-mb 2048` and seed opencode's provider store in the workspace (HOME is pinned there). Still open (operator): P6/P7, multi-user tenancy.
 
+### Closed campaign: INTEROP-PLATFORM — the interop completion spec, Waves 0–7 (2026-12-18 → 2026-12-21, closed — merged as PR #70)
+
+- Plans: `docs/plans/2026-12-19-paa-master-completion-spec.md` §5 + the sub-spec
+  `docs/plans/archive/2026-12-19-interop-platform-completion-spec.md` (archived
+  2026-12-21); run folder
+  `docs/agent-ops/20261218-interop-platform-pr/` (PR body + tranche README; the
+  00_MASTER_PLAN/PROGRESS trackers lived outside the repo at download/interop-plan/
+  and died with the recycled sandbox).
+- Merged as **PR #70** (merge commit 35783ab6, 2026-12-21T11:36Z); final head
+  ec78ab40 with all 10 CI checks green; CI on main post-merge success
+  2026-12-21T11:36:44Z. Waves (all SHAs verified ancestors of 35783ab6 with
+  `git merge-base --is-ancestor`; the audit's pre-rebase wave SHAs
+  44ffe564/eff14b40/ef3e4d1c/e13e8878 do not resolve in-repo): W1 delegated
+  authority f2524f57/6308d045/054a1a3c (+review closes 64495495/6be14a6d);
+  W2 external dispatch 4c5b62b0/62fdf5a1; W3 pipeline RPC a3626cb1/73c0036a;
+  W4 specialist packages 5debe3ab/41f58ff9/2058008d/bcad1a9b/8cefbbda; W5
+  discovery+negotiation 0664698f/241d6c59/59186669/4ac713e7; W6 typed multimodal
+  6b72c049/c87cc9af/29b7883b/e9e195eb/a773de7f; W7 conformance+evals
+  20fa8484/8ecc01b4/e7194f7a.
+- Residual debt carried to the 20261221-completion run's C-list C1–C7
+  (00-mission.md; C1–C6 land in that run's Waves 2–3, C7 deferred with its
+  gate — D-004). Operator-gated, untouched: §10.5 credential-backed vendor
+  OpenCode smoke, §16.7 live evidence, Droid authenticated continuation,
+  ADR-0058 confirmations (ADR-0058 stays Proposed — the operator's sheet).
+- Known drift at merge: docs/agent-ops/CODE_MAP.md anchors predate the
+  review-fix insertions — 15 broken refs (`scripts/verify_code_map_refs.py`,
+  re-run 2026-12-21); re-pin was task B2 of the 20261221-completion run and
+  landed in-run (W1-IMPL-01, commit 8dbe7443; verifier now exits 0).
+
 ### Closed campaign: P2-MEDIUM-VERIFY — the audit ledger's MEDIUM reconciliation, all 180 rows (2026-12-18, closed — waves landed as PRs #37/#38/#39/#40 + the bookkeeping PR)
 
 - Run dir: `docs/agent-ops/archive/20261218-p2m-verify/`; plan basis:
-  `docs/audit/remediation/phase-p2-p3-medium-low.md` (the P2 module-batch recipe).
+  `docs/Audit/remediation/phase-p2-p3-medium-low.md` (the P2 module-batch recipe).
   Branches: `ops/20261218-p2m-verify-w1` (wave 1 bookkeeping, PR #37) and the
   batch branches `audit/p2m-cli` (PR #38), `audit/p2m-agents-improvement` (PR #39),
   `audit/p2m-small` (PR #40), plus this bookkeeping branch (waves 2-4).

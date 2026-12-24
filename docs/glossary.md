@@ -53,7 +53,7 @@ where a meaning is inferred rather than verified, it is labelled.
   `src/paa/ledger/replay.py:35`.
 - **Snapshot** — A checkpointed projection (`system_state_snapshots`) used as a
   replay optimisation; safe to delete, never truth.
-  `src/paa/ledger/store.py:364`.
+  `src/paa/ledger/store.py:608`.
 
 ## Task lifecycle events (in order)
 
@@ -107,10 +107,10 @@ Branches: `POLICY_BLOCKED / SECURITY_VIOLATION` (terminal blocked),
 - **IsolationLevel** — Honest ranking of what a backend delivers: `NONE`
   (dryrun), `PROCESS` (subprocess), `NAMESPACE` (WSL/Docker), `VM` (gVisor,
   unavailable on target hardware). Only `NAMESPACE` and above is "real
-  containment". `src/paa/sandbox/base.py:55`.
+  containment". `src/paa/sandbox/base.py:56`.
 - **Workspace jail** — `resolve_workspace` / `assert_inside_workspace` resolve
   paths (collapse `..`, follow symlinks) and confine writes to one directory.
-  `src/paa/sandbox/base.py:610`.
+  `src/paa/sandbox/base.py:611`.
 - **AST pre-scan** — Static rejection of dangerous Python before execution;
   unparseable source is rejected, never skipped. `src/paa/validation/ast_scanner.py`.
 
@@ -151,7 +151,7 @@ Branches: `POLICY_BLOCKED / SECURITY_VIOLATION` (terminal blocked),
   modality) / SHEDDING (refuse discretionary ingestion, HTTP 429). Control-plane
   streams always accepted. `src/paa/storage/queue/backpressure.py:77`.
 - **Daemon** — Dispatch, ingestion, and maintenance loops over one shared runtime;
-  boot recovery runs first. `src/paa/daemon.py:45`.
+  boot recovery runs first. `src/paa/daemon.py:108`.
 - **Recovery / boot sweep** — Replays open lineages from the ledger (never the
   queue), reconciles the workspace against a checksum manifest, restores drift,
   re-queues resumable tasks, parks human-gated tasks. `src/paa/ledger/recovery.py`.

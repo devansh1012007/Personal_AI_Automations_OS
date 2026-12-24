@@ -29,6 +29,7 @@ from __future__ import annotations
 import contextlib
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -55,9 +56,9 @@ from paa.ledger.mandate import (
     implicit_mandate,
     require_explicit_mandate,
 )
-from paa.ledger.recovery import RecoveryEngine
+from paa.ledger.recovery import RecoveryEngine, RecoveryReport
 from paa.ledger.store import LedgerStore
-from paa.models.base import redact
+from paa.models.base import TurnUsage, redact
 from paa.observability import (
     ExecutionRunRepository,
     Span,
@@ -74,7 +75,12 @@ if TYPE_CHECKING:
     from paa.ledger.replay import TaskProjection
     from paa.models.router import EscalatingModelRouter
 
-__all__ = ["CriticValidatorAdapter", "RouterModelAdapter", "Runtime"]
+__all__ = [
+    "CriticValidatorAdapter",
+    "RouterModelAdapter",
+    "Runtime",
+    "TurnUsageRecorder",
+]
 
 log = structlog.get_logger(__name__)
 
@@ -163,27 +169,199 @@ class RouterModelAdapter:
         router: EscalatingModelRouter,
         *,
         permission_mode: PermissionMode = PermissionMode.ASK,
+        usage_recorder: TurnUsageRecorder | None = None,
     ) -> None:
         self._router = router
         self._default_mode = permission_mode
+        # The usage feeder (T-309, INV-06 §(c)): ``None`` keeps the
+        # adapter exactly the bridge it was — a hand-wired model seam with
+        # no spend estimate behind it — so every existing construction is
+        # unchanged behaviour.
+        self._usage_recorder = usage_recorder
 
     async def complete_structured(
         self, prompt: str, schema: dict[str, Any], **kwargs: Any
     ) -> dict[str, Any]:
+        """The agents' dict contract, over the usage-surfacing router call.
+
+        The call is the router's ``complete_structured_with_usage`` —
+        routing, escalation and audit behaviour byte-identical to the
+        payload-only method — and the surfaced
+        :class:`~paa.models.base.TurnUsage` is forwarded to the usage
+        recorder exactly once, keyed by the correlation id the caller
+        already threaded here. The returned value stays the bare ``dict``
+        every agent depends on: usage accounting is the adapter's half,
+        never the contract's. A turn whose provider reported nothing
+        forwards the honest unknown (``None``), never a fabricated zero.
+        """
         from paa.models.base import CompletionRequest, Message
 
         request = CompletionRequest(
             messages=(Message.user(prompt),),
             max_tokens=int(kwargs.get("max_tokens", 1024)),
         )
-        return await self._router.complete_structured(
+        correlation_id = kwargs.get("correlation_id")
+        turn = await self._router.complete_structured_with_usage(
             request,
             schema,
             modality=kwargs.get("modality", ComplexityModality.STANDARD),
             permission_mode=kwargs.get("permission_mode", self._default_mode),
-            correlation_id=kwargs.get("correlation_id"),
+            correlation_id=correlation_id,
             reason=kwargs.get("reason"),
         )
+        if self._usage_recorder is not None:
+            # The one production feed of CostEstimator.record_usage (T-309,
+            # INV-06 §(c)): each surfaced turn is fed exactly once, at the
+            # call site that surfaced it — the router's own aggregate is fed
+            # from the same numbers inside the router, so one call site feeds
+            # both consumers of the same ``StructuredTurn`` and no path
+            # re-feeds a turn (the no-double-count rule by construction).
+            self._usage_recorder.record(correlation_id, turn.usage)
+        return turn.payload
+
+
+def _usage_key(correlation_id: uuid.UUID | str | None) -> uuid.UUID | None:
+    """Normalise a correlation id to the usage recorder's key.
+
+    The agents thread either the typed id or its string form; either maps
+    to the one ``uuid.UUID`` the run door attached. ``None`` for an absent
+    id — and for a string that is not a UUID at all, which cannot be
+    attributed to any run and is counted as unattributed rather than
+    crashing the model call over bookkeeping.
+    """
+    if isinstance(correlation_id, uuid.UUID):
+        return correlation_id
+    if isinstance(correlation_id, str):
+        try:
+            return uuid.UUID(correlation_id)
+        except ValueError:
+            return None
+    return None
+
+
+class TurnUsageRecorder:
+    """The runtime's usage feeder — per-run spend estimates keyed by run.
+
+    INV-06 (c)'s missing production piece, landed (T-309): the router
+    surfaces one :class:`~paa.models.base.TurnUsage` per structured call,
+    and the only spend arithmetic is the recorder's
+    :class:`~paa.recorder.spend.CostEstimator` — this observer is the
+    production feeder between the two. The model adapter forwards every
+    surfaced usage here keyed by the correlation id of the run that
+    burned it; the run door (:meth:`Runtime._run_recorded`) attaches one
+    estimator per driven run, logs its honesty block when the run ends,
+    and detaches it — so the recorder's memory holds exactly the
+    in-flight runs, and the estimate a run closes on is that run's own
+    reported usage and nothing else.
+
+    Honesty rules (INV-06 (d)), held by construction:
+
+    * **One call, one feed.** The adapter is the single feeder and feeds
+      each surfaced turn exactly once at the call site that surfaced it;
+      no path re-feeds a turn, so two calls with byte-identical usage
+      numbers (an echo provider's deterministic estimates) are two
+      genuine samples, never a double charge of one — the dedup INV-06
+      wants at the feeder is structural here, not a content digest.
+    * **Unknown stays unknown** (D-009): a turn whose provider reported
+      nothing feeds the ``(None, None)`` sample the estimator itself
+      counts as unreported, never a fabricated zero.
+    * **Unattributed samples are counted, not guessed.** A call with no
+      correlation id — or one whose correlation has no attached run, like
+      the memory creator's extractor, which calls the model outside any
+      driven run — feeds no estimator: usage that cannot be attributed
+      to a run cannot price one, and the counter says so instead of a
+      silent drop.
+    * **A floor, freshly opened per drive.** Each run's estimator starts
+      at the floor with no seeding — the runtime-side twin of the
+      recorder proxy's own rule (no usage-bearing event exists to seed
+      it from) — so a resumed drive's estimate is what THIS drive
+      reported, never a guess at prior drives.
+
+    Lock-free by design: every feed rides the event loop thread (the
+    adapter's async call sites), so the estimator map needs no lock.
+    """
+
+    def __init__(
+        self, *, prompt_usd_per_mtok: float = 0.0, completion_usd_per_mtok: float = 0.0
+    ) -> None:
+        from paa.recorder.spend import CostEstimator
+
+        # Constructing one estimator up front validates the price table
+        # loudly here — a negative or non-finite price is refused at
+        # wiring time, not discovered mid-run (the estimator's own rule).
+        CostEstimator(
+            prompt_usd_per_mtok=prompt_usd_per_mtok,
+            completion_usd_per_mtok=completion_usd_per_mtok,
+        )
+        self._prompt_usd_per_mtok = float(prompt_usd_per_mtok)
+        self._completion_usd_per_mtok = float(completion_usd_per_mtok)
+        self._estimators: dict[uuid.UUID, Any] = {}
+        self._unattributed = 0
+
+    def attach(self, correlation_id: uuid.UUID) -> None:
+        """Open one run's estimate; a second attach mid-run is a no-op.
+
+        The same estimator keeps accumulating — re-opening the estimate
+        mid-run would silently drop everything the run reported before
+        the second attach.
+        """
+        from paa.recorder.spend import CostEstimator
+
+        if correlation_id in self._estimators:
+            return
+        self._estimators[correlation_id] = CostEstimator(
+            prompt_usd_per_mtok=self._prompt_usd_per_mtok,
+            completion_usd_per_mtok=self._completion_usd_per_mtok,
+        )
+
+    def detach(self, correlation_id: uuid.UUID) -> dict[str, Any]:
+        """Close one run's estimate and return its honesty block.
+
+        The block is the estimator's own recordable form (ceiling, prices,
+        estimate, reported/unreported samples) plus the process-wide
+        ``samples_unattributed`` count — the counter has no run of its
+        own to ride on, so it rides every run's block. Detaching is the
+        bound on the recorder's memory: the map holds exactly the
+        in-flight runs.
+        """
+        estimator = self._estimators.pop(correlation_id, None)
+        if estimator is None:
+            return {"samples_unattributed": self._unattributed}
+        return {**estimator.to_json(), "samples_unattributed": self._unattributed}
+
+    @property
+    def unattributed_samples(self) -> int:
+        """How many surfaced samples could not be attributed to any run.
+
+        The counter behind the honesty rule: a sample with no correlation
+        id, or one whose run already closed, is counted here rather than
+        dropped -- the operator-visible form of "usage we saw but could
+        not price".
+        """
+        return self._unattributed
+
+    def record(self, correlation_id: uuid.UUID | str | None, usage: TurnUsage | None) -> None:
+        """Feed one surfaced usage sample to the run that burned it.
+
+        ``usage`` is ``None`` when the provider reported nothing across
+        all attempts of the call — the honest unknown, fed as the
+        ``(None, None)`` sample the estimator counts as unreported.
+        """
+        key = _usage_key(correlation_id)
+        if key is None:
+            self._unattributed += 1
+            return
+        estimator = self._estimators.get(key)
+        if estimator is None:
+            # No run door attached this correlation: the sample cannot
+            # price a run it cannot be attributed to — counted, never
+            # guessed, never silently dropped.
+            self._unattributed += 1
+            return
+        if usage is None:
+            estimator.record_usage(None, None)
+            return
+        estimator.record_usage(usage.prompt_tokens, usage.completion_tokens)
 
 
 @dataclass
@@ -252,7 +430,29 @@ class Runtime:
     and joined to the ledger lineage by ``correlation_id``. ``None`` only
     on a hand-constructed Runtime; :meth:`build` always wires it.
     """
+    specialist_registry: Any = None
+    """The specialist install registry (C1) behind the orchestrator's
+    package-trust boundary — operator state read at every consult, not
+    truth.
+
+    Held on the runtime so :meth:`close` can release its dedicated
+    synchronous connection; ``None`` when the wiring degraded (a
+    PostgreSQL backend, a boot-time failure) — the boundary then refuses
+    package-bound rows fail-closed and everything else is unchanged.
+    """
     _boot_report: Any = None
+    usage_recorder: TurnUsageRecorder | None = None
+    """The runtime's per-run usage feeder (T-309, INV-06 §(c)).
+
+    ``None`` on a hand-constructed Runtime, and when :meth:`build` was
+    given an injected ``model_adapter`` — the injector owns its model's
+    usage then. Wired beside the adapter that feeds it: every structured
+    call the adapter bridges forwards the surfaced
+    :class:`~paa.models.base.TurnUsage` here keyed by the correlation id
+    the agents already thread, and the run door opens/closes one
+    :class:`~paa.recorder.spend.CostEstimator` per driven run — the
+    production reachability ``record_usage`` never had before T-309.
+    """
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -278,6 +478,7 @@ class Runtime:
             (getattr(self.vector_store, "close", None), "vector"),
             (getattr(self.queue, "close", None), "queue"),
             (self._close_model_layer, "model_router"),
+            (getattr(self.specialist_registry, "close", None), "specialist_registry"),
             (self.db.close, "db"),
         ):
             if closer is None:
@@ -519,36 +720,73 @@ class Runtime:
         # re-runs exactly the steps whose outputs it removed. Never fails the
         # run — integrity is degraded, not the task.
         await self._checkpoint_workspace(correlation_id)
+        recorder = self.usage_recorder
+        # The usage feeder's run half (T-309, INV-06 §(c)): the run's
+        # estimator opens with the run, so every sample the adapter
+        # forwards for this correlation lands in this run's estimate
+        # and none other. A second attach mid-run is the recorder's own
+        # no-op. The key is ``_usage_key``'s one normal form — the same one
+        # ``TurnUsageRecorder.record`` feeds under: the ambient caller (the
+        # daemon's claim loop) hands the queue payload's JSON string
+        # straight through this door, and attaching the raw object would
+        # file every queue-dispatched run's usage as unattributed.
+        usage_key = _usage_key(correlation_id)
+        if recorder is not None and usage_key is not None:
+            recorder.attach(usage_key)
         try:
-            outcome = await self._dispatch(correlation_id)
-        except BaseException as exc:
-            span.set_attribute("outcome.phase", "FAILED")
-            await self._close_run_row(
-                trace_id, exit_code=1, error_detail=f"{type(exc).__name__}: {exc}"
-            )
-            raise
-        phase = getattr(outcome, "phase", None)
-        status = getattr(outcome, "status", None)
-        if phase is not None:
-            span.set_attribute("outcome.phase", phase.value)
-        elif isinstance(status, PipelineStatus):
-            # A ``PipelineResult`` carries no ``phase``: its terminal word is
-            # the status enum itself.
-            span.set_attribute("outcome.phase", status.value)
-        # ``ok`` is the TaskOutcome's own reading of the ledger's terminal
-        # event (COMMITTED or not). A ``builtin.manager`` composition returns
-        # a ``PipelineResult`` instead, which has no ``ok``: compose returns
-        # FAILED and NEEDS_HUMAN results without raising, so only COMPLETED
-        # closes the row as a success on that door.
-        if hasattr(outcome, "ok"):
-            ok = bool(outcome.ok)
-        elif isinstance(status, PipelineStatus):
-            ok = status is PipelineStatus.COMPLETED
-        else:
-            ok = True
-        exit_code = 0 if ok else 1
-        await self._close_run_row(trace_id, exit_code=exit_code)
-        return outcome
+            try:
+                outcome = await self._dispatch(correlation_id)
+            except BaseException as exc:
+                span.set_attribute("outcome.phase", "FAILED")
+                await self._close_run_row(
+                    trace_id, exit_code=1, error_detail=f"{type(exc).__name__}: {exc}"
+                )
+                raise
+            phase = getattr(outcome, "phase", None)
+            status = getattr(outcome, "status", None)
+            if phase is not None:
+                span.set_attribute("outcome.phase", phase.value)
+            elif isinstance(status, PipelineStatus):
+                # A ``PipelineResult`` carries no ``phase``: its terminal word is
+                # the status enum itself.
+                span.set_attribute("outcome.phase", status.value)
+            # ``ok`` is the TaskOutcome's own reading of the ledger's terminal
+            # event (COMMITTED or not). A ``builtin.manager`` composition returns
+            # a ``PipelineResult`` instead, which has no ``ok``: compose returns
+            # FAILED and NEEDS_HUMAN results without raising, so only COMPLETED
+            # closes the row as a success on that door.
+            if hasattr(outcome, "ok"):
+                ok = bool(outcome.ok)
+            elif isinstance(status, PipelineStatus):
+                ok = status is PipelineStatus.COMPLETED
+            else:
+                ok = True
+            exit_code = 0 if ok else 1
+            await self._close_run_row(trace_id, exit_code=exit_code)
+            return outcome
+        finally:
+            if recorder is not None:
+                # The run's spend honesty block — the runtime-side twin of
+                # the recorder proxy's ``proxy_closed`` block: what the
+                # estimate reached, whether estimation was even active, and
+                # the samples that could not be attributed to any run. It
+                # rides the log line the drive's bind_correlation context
+                # already keys (RFC §10), never fails the run, and the
+                # detach bounds the recorder's memory to the in-flight runs
+                # — including on the failure path, which re-raises. The
+                # detach closes the same normalised key the attach opened
+                # under — the pair must agree or the estimator is orphaned
+                # in the map and its estimate never reaches the block.
+                if usage_key is not None:
+                    usage_block = recorder.detach(usage_key)
+                else:
+                    # An id that is not a UUID at all opened no estimator:
+                    # the block is the counter alone, the same answer
+                    # ``detach`` gives for a key with no estimator.
+                    usage_block = {
+                        "samples_unattributed": recorder.unattributed_samples
+                    }
+                log.info("runtime.usage", **usage_block)
 
     async def _dispatch(self, correlation_id: CorrelationId | uuid.UUID) -> Any:
         """The dispatch itself: read the recorded selection and drive it."""
@@ -568,19 +806,32 @@ class Runtime:
             goal = await self._recorded_request_field(correlation_id, "goal")
             text = goal if isinstance(goal, str) else ""
             # The manager door's own contract, the same one the CLI parses:
-            # the goal carries the operator's decomposition as JSON.
+            # the goal carries the operator's decomposition as JSON. The
+            # shape it must take is stated once, on the manager's
+            # declaration (``goal_contract``), and rendered into both
+            # refusals below — the same source the CLI door and ``pipeline
+            # inspect`` render from (#139).
+            manager_row = registry.get(ManagerPipeline.name)
+            # Unreachable while the built-ins ship (the manager row is
+            # registered in every registry); kept honest anyway: the
+            # refusals degrade to their pre-contract wording rather than
+            # crash on a row that is somehow absent.
+            contract = (
+                manager_row.declaration.goal_contract if manager_row else None
+            )
+            goal_shape = f" {contract}" if contract else ""
             try:
                 decomposition = json.loads(text) if text.strip() else None
             except json.JSONDecodeError as exc:
                 raise PaaError(
                     f"a builtin.manager task's goal must be the JSON "
-                    f"decomposition: {exc}",
+                    f"decomposition:{goal_shape} (parse failed: {exc})",
                     actual=ManagerPipeline.name,
                 ) from exc
             if not isinstance(decomposition, dict):
                 raise PaaError(
-                    "a builtin.manager task's goal must be a JSON object: "
-                    '{"delegations": [{"pipeline": ..., "goal": ...}, ...]}',
+                    f"a builtin.manager task's goal must be a JSON object:"
+                    f"{goal_shape}",
                     actual=ManagerPipeline.name,
                 )
             task = PipelineTask(
@@ -759,8 +1010,19 @@ class Runtime:
         that feeds backpressure and API load-shedding. The reap is
         getattr-guarded and degrade-never-raise — a queue without (or with a
         broken) reaper cannot block boot; a non-zero reap count is logged.
+
+        Single-flight (D1 / fault class 6): the sweep itself now takes a
+        cross-process lease, so this boot can come up *beside* a daemon
+        whose sweep is already running — the report then says so
+        (``skipped_reason``), this log restates it at the runtime boundary,
+        and the boot proceeds without waiting: a CLI one-shot must never
+        deadlock against the daemon, and the ledger being authoritative
+        means the daemon's sweep (or the next boot) recovers the work.
         """
-        self._boot_report = await self.orchestrator.boot()
+        report = await self.orchestrator.boot()
+        if isinstance(report, RecoveryReport) and report.skipped_reason:
+            log.info("runtime.boot_sweep_deferred", reason=report.skipped_reason)
+        self._boot_report = report
         queue = self.queue
         reap = getattr(queue, "reclaim_expired", None)
         if queue is not None and reap is not None:
@@ -842,9 +1104,27 @@ class Runtime:
                     from paa.models import get_model_router
 
                     model_router = get_model_router(settings, ledger_store=ledger)
-                model_adapter = RouterModelAdapter(
-                    model_router, permission_mode=settings.policy.mode
+                # The usage feeder (T-309, INV-06 §(c)): one recorder for
+                # the whole runtime, priced from the operator's own price
+                # table (``settings.cost`` — default zero prices keep
+                # estimation honestly off, exactly the estimator's rule).
+                # The run door attaches one estimator per driven run; the
+                # adapter is the one feeder, so the CostEstimator path is
+                # production-reachable with exactly one feed per call.
+                usage_recorder = TurnUsageRecorder(
+                    prompt_usd_per_mtok=settings.cost.prompt_usd_per_mtok,
+                    completion_usd_per_mtok=settings.cost.completion_usd_per_mtok,
                 )
+                model_adapter = RouterModelAdapter(
+                    model_router,
+                    permission_mode=settings.policy.mode,
+                    usage_recorder=usage_recorder,
+                )
+            else:
+                # An injected model seam owns its own usage story; the run
+                # door then has no recorder to drive, and the injected
+                # adapter's calls are none of this wiring's business.
+                usage_recorder = None
 
             vector_store = graph_store = queue = None
             embedder = None
@@ -933,6 +1213,16 @@ class Runtime:
             tracer = Tracer(settings)
             runs = ExecutionRunRepository(db)
 
+            # The specialist install wiring (C1): the registry-backed trust
+            # boundary for dispatch gate 10, plus the package-bound manifest
+            # rows installed records project to. Degrade-never-raise — see
+            # ``_wire_specialists``; ``None`` on either seam is the
+            # orchestrator's documented default (fail-closed for bound rows,
+            # the shipped registry for the manifest store).
+            specialist_boundary, specialist_rows, specialist_registry = _wire_specialists(
+                db, settings
+            )
+
             orchestrator = ChiefOrchestrator(
                 ledger,
                 context_builder=agents["context_builder_planner"],
@@ -949,6 +1239,8 @@ class Runtime:
                 permission_mode=settings.policy.mode,
                 policy_profile=settings.policy.profile,
                 tracer=tracer,
+                subagent_registry=specialist_rows,
+                package_trust_boundary=specialist_boundary,
             )
 
             runtime = cls(
@@ -967,6 +1259,8 @@ class Runtime:
                 memory_creator=memory_creator,
                 tracer=tracer,
                 runs=runs,
+                specialist_registry=specialist_registry,
+                usage_recorder=usage_recorder,
             )
 
             if run_recovery:
@@ -1084,6 +1378,101 @@ def _try_blob_store(settings: Settings) -> Any:
     except Exception as exc:
         log.warning("runtime.blob_store_unavailable", error=str(exc))
         return None
+
+
+def _wire_specialists(db: RelationalBackend, settings: Settings) -> tuple[Any, Any, Any]:
+    """(C1) The specialist install wiring: registry, boundary, manifest rows.
+
+    Returns ``(package_trust_boundary, subagent_registry, install_registry)``
+    for the orchestrator's two injection seams plus the runtime's own close
+    hook, or ``(None, None, None)`` — never a raise — when the wiring cannot
+    be built. ``None`` costs the *installed-package* dispatches only: gate 10
+    keeps its documented fail-closed default (``UNTRUSTED_PACKAGE`` for a
+    package-bound row) and every shipped unbound row dispatches exactly as
+    before, so a boot this degrades on is a boot that still works.
+
+    The shape is INV-04 Option A: a DB-backed
+    :class:`~paa.marketplace.specialist_registry.SpecialistInstallRegistry`
+    over the installer's own evidence table (plus the module-owned
+    revocation store and the additive ``package_digest`` column), wrapped in
+    the existing
+    :class:`~paa.marketplace.specialist_runtime.RegistryPackageTrustBoundary`
+    and passed to ``ChiefOrchestrator(package_trust_boundary=...)`` — the
+    seam the orchestrator has carried since WS3, which the ambient runtime
+    simply never fed. The installed records are projected into a manifest
+    registry through the *existing* ``SubagentRegistry.register`` (the
+    raised refusals — a binding or tier overclaim, a manifest id already
+    taken — are operator-facing: they are logged as warnings and the one
+    offending record is skipped, so one bad package cannot cost the others
+    their trust wiring, and no refusal is weakened to let one through).
+
+    The registry serves the embedded SQLite backend (a synchronous read
+    path over the local file the Protocol's sync surface needs); a
+    PostgreSQL backend gets the warning and the fail-closed default — a
+    named follow-up, not a silent ignore.
+
+    Last, the C6 crash-window sweep (§7.3's named deferral: staged bytes
+    land before the evidence row, and the zero-trace cleanup covers raised
+    exceptions only) runs here, after the DB is connected, in its own
+    degrade-never-raise guard so a sweep failure can never cost the wiring
+    — it reclaims disk only.
+    """
+    registry: Any = None
+    try:
+        from paa.agents.manifest import shipped_registry
+        from paa.marketplace.specialist_registry import (
+            SpecialistInstallRegistry,
+            manifest_row,
+        )
+        from paa.marketplace.specialist_runtime import RegistryPackageTrustBoundary
+
+        path = getattr(db, "path", None)
+        if not isinstance(path, Path):
+            log.warning(
+                "runtime.specialist_registry_unavailable",
+                backend=type(db).__name__,
+                detail="the specialist registry v1 serves the embedded sqlite "
+                "backend; package-bound rows fail closed on postgres",
+            )
+            return None, None, None
+        registry = SpecialistInstallRegistry(path, settings.home)
+        registry.ensure_tables()
+        boundary = RegistryPackageTrustBoundary(registry)
+        rows = shipped_registry()
+        for record in registry.installed_records():
+            try:
+                rows.register(manifest_row(record))
+            except PaaError as exc:
+                # The registry's own refusals (manifest.py) are
+                # operator-facing boundary conditions: logged, and the one
+                # offending record stays undispatchable rather than being
+                # widened to fit.
+                log.warning(
+                    "runtime.specialist_manifest_refused",
+                    manifest=record.manifest_id,
+                    package=record.declaration.package_name,
+                    error=redact(str(exc)),
+                )
+        try:
+            removed = registry.reconcile_staging()
+            if removed:
+                log.info("runtime.specialist_orphans_reclaimed", removed=removed)
+        except Exception as exc:
+            log.warning("runtime.specialist_reconcile_failed", error=redact(str(exc)))
+        return boundary, rows, registry
+    except Exception as exc:
+        # The registry's dedicated connection, if one opened before the
+        # failure, is this failure's to close — degrade-never-raise must not
+        # be degrade-and-leak.
+        if registry is not None:
+            with contextlib.suppress(Exception):
+                # Sync arm, sync close: the async ``close()`` cannot be
+                # awaited here, and calling it un-awaited closes nothing
+                # (a dropped coroutine) — ``dispose`` is the synchronous
+                # release of the same connection.
+                registry.dispose()
+        log.warning("runtime.specialist_wiring_unavailable", error=redact(str(exc)))
+        return None, None, None
 
 
 def _build_memory_creator(

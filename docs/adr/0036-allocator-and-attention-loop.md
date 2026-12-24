@@ -28,7 +28,7 @@ the allocator is the first substantive pair the stream will ever carry.
 
 Two of the formula's five inputs have no live producer, and the drain that
 would feed the loop is unthrottled. `drain_pending_embeddings` in
-`src/paa/memory/creator.py:1558` embeds a batch of 100 per call on three
+`src/paa/memory/creator.py:1875` embeds a batch of 100 per call on three
 call sites, with no rate cap and no backpressure log.
 
 **What the redaction item (§P01) leaves behind.** The two unredacted
@@ -98,7 +98,7 @@ the ignore if the convention ever changes.
 in `src/paa/config.py` (the memory domain owns the drain) and enforced by
 P-007, its sole owner. The plan names the Setting but no default; the
 default here is **100**, the current batch size
-(`src/paa/memory/creator.py:1558`) at the daemon's ~1 Hz drain cadence, so a
+(`src/paa/memory/creator.py:1875`) at the daemon's ~1 Hz drain cadence, so a
 deployment that never sets the field sees exactly today's throughput. Above
 the cap the drain defers and logs backpressure — never drops silently.
 

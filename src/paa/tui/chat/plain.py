@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import threading
+import time
 import uuid
 from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import Future
@@ -48,7 +49,7 @@ from paa.core.errors import PaaError
 from paa.memory.facts import FactRepository
 from paa.models.registry import UnknownProviderError
 from paa.pipelines.base import PipelineStatus
-from paa.tui.chat.errors import ErrorKind, classify, microcopy
+from paa.tui.chat.errors import ECHO_NOTICE, NO_SESSION_NOTE, ErrorKind, classify, microcopy
 from paa.tui.chat.journal import Journal, journal_for_home
 from paa.tui.chat.render import TerminalSanitizer, fmt_tokens, sanitize
 from paa.tui.chat.wiring import ChatWiring
@@ -76,7 +77,7 @@ PLAIN_SLASH_COMMANDS: Final[dict[str, str]] = {
     "/new": "start a fresh session",
     "/sessions": "list sessions (resume with --session next time)",
     "/memory": "memory snapshot — the substrate's own numbers",
-    "/model": "show or set the model (echo is the offline default)",
+    "/model": "show or set the model; save persists it (opt-in)",
     "/help": "list the plain-mode slash commands",
     "/quit": "leave paa chat",
 }
@@ -90,6 +91,14 @@ _RAIL_STATEMENT_WIDTH: Final[int] = 34
 
 #: readline history bound, when the platform provides readline.
 _HISTORY_LINES: Final[int] = 500
+
+#: Silence a provider call may own before the reply line says it is waiting:
+#: a first delta inside the window (the offline echo, a warm provider) keeps
+#: the line clean; past it, the wait is owned on the same line (issue #53).
+_THINKING_AFTER_SECONDS: Final[float] = 0.3
+
+#: The one-shot prefix written before the first delta when the call ran long.
+_THINKING_PREFIX: Final = "thinking… "
 
 
 def _prime_readline() -> bool:
@@ -164,6 +173,10 @@ class PlainChat:
                     error=f"{type(exc).__name__}: {exc}",
                 )
             self._print_header(readline_active)
+            # Issue #53: the header names the model but not what "echo"
+            # means; one note says so and gives the ways out.
+            if self._wiring.settings.model == "echo":
+                self._note(ECHO_NOTICE)
             while not self._stop:
                 try:
                     line = input(_PROMPT)
@@ -266,6 +279,15 @@ class PlainChat:
         """
         session_id = self._session_id
         if session_id is None:
+            # Why a visible refusal and not silence (issue #120): setup failed
+            # at boot and nothing retried since, so every line typed here was
+            # dropped forever with zero feedback — the REPL looked alive but
+            # was dead. One dim note naming the recovery door + one journal
+            # row; /new really is the retry (a healthy substrate recovers).
+            self._note(NO_SESSION_NOTE)
+            self._journal.log(
+                "chat.turn_refused", surface="plain", reason="no-session"
+            )
             return
         if self._turn_fut is not None and not self._turn_fut.done():
             self._note(
@@ -378,8 +400,19 @@ class PlainChat:
             raise PaaError("no session yet — setup has not run")
         self._write_raw(_REPLY_LABEL)
         sanitizer = TerminalSanitizer()
+        started = time.monotonic()
+        first_delta_seen = False
 
         async def sink(delta: str) -> None:
+            # First delta only: if the provider call outlasted
+            # _THINKING_AFTER_SECONDS, own the silence on the reply line
+            # itself — same line, no flicker; a fast model never sees the
+            # prefix. Never the word "streaming": nothing is streaming yet.
+            nonlocal first_delta_seen
+            if not first_delta_seen:
+                first_delta_seen = True
+                if time.monotonic() - started > _THINKING_AFTER_SECONDS:
+                    self._write_raw(_THINKING_PREFIX)
             self._write_raw(sanitizer.feed(delta))
 
         try:
@@ -536,14 +569,23 @@ class PlainChat:
 
     def _model_command(self, argument: str) -> None:
         """/model — show the model, or set it for subsequent turns."""
+        if argument == "save":
+            self._save_model_choice()
+            return
         if not argument:
             note = (
                 "  (offline, deterministic)"
                 if self._wiring.settings.model == "echo"
                 else ""
             )
+            from paa.config import chat_model_source_label
+
+            label = chat_model_source_label(
+                getattr(self._wiring, "model_source", None)
+            )
             self._note(
-                f"model: {self._wiring.settings.model}{note} — set with /model "
+                f"model: {self._wiring.settings.model}{note}"
+                f"{f' ({label})' if label else ''} — set with /model "
                 "<name> (e.g. /model echo); the change applies from the next "
                 "turn, session and memory unchanged"
             )
@@ -565,6 +607,41 @@ class PlainChat:
         )
         self._journal.log("ui.model_set", surface="plain", model=argument)
 
+    def _save_model_choice(self) -> None:
+        """/model save — persist the current model as PAA_CHAT__MODEL (opt-in).
+
+        The write goes through :func:`paa.config.set_env_key` (one key,
+        atomic, nothing else in the file touched) and the confirmation names
+        the exact file written — the CWD ``.env``, the same file config
+        itself reads on the next boot.
+        """
+        if not getattr(self._wiring.settings, "save_model_choice", False):
+            self._note(
+                "model persistence is opt-in: set PAA_CHAT__SAVE_MODEL_CHOICE=1 "
+                "(env or .env) and retry. Nothing was written."
+            )
+            return
+        from pathlib import Path
+
+        from paa.config import CHAT_MODEL_ENV_KEY, set_env_key
+
+        path = Path.cwd() / ".env"
+        try:
+            set_env_key(path, CHAT_MODEL_ENV_KEY, self._wiring.settings.model)
+        except OSError as exc:
+            self._note(microcopy(ErrorKind.STORAGE, exc))
+            return
+        self._note(
+            f"saved model {self._wiring.settings.model} to {path} as "
+            f"{CHAT_MODEL_ENV_KEY} — the next `paa chat` boots with it"
+        )
+        self._journal.log(
+            "ui.model_saved",
+            surface="plain",
+            model=self._wiring.settings.model,
+            path=str(path),
+        )
+
     def _print_help(self) -> None:
         """/help — the plain set, no more (honesty beats a borrowed list)."""
         self._note("commands (plain surface):")
@@ -579,9 +656,15 @@ class PlainChat:
             if not self._wiring.settings.cross_session_episodic
             else "cross-session episodic ON"
         )
+        from paa.config import chat_model_source_label
+
+        label = chat_model_source_label(getattr(self._wiring, "model_source", None))
+        model_bit = f"model:{self._wiring.settings.model}"
+        if label:
+            model_bit += f" ({label})"
         self._console.print(
             f"paa chat — plain surface · session {self._short_id()} · {fence} · "
-            f"model:{self._wiring.settings.model} · "
+            f"{model_bit} · "
             f"policy:{self._wiring.permission_mode.value}",
             markup=False,
         )
@@ -627,6 +710,7 @@ def run_plain_session(
     session_id: uuid.UUID | None = None,
     journal: Journal | None = None,
     console: Console | None = None,
+    model_source: str | None = None,
 ) -> None:
     """Run the plain chat REPL to completion (Ctrl+C at prompt / Ctrl+D / /quit).
 
@@ -650,7 +734,9 @@ def run_plain_session(
         runtime = asyncio.run_coroutine_threadsafe(
             _build_runtime(settings), loop
         ).result()
-        wiring = ChatWiring.from_runtime(runtime, settings=settings.chat)
+        wiring = ChatWiring.from_runtime(
+            runtime, settings=settings.chat, model_source=model_source
+        )
         chat = PlainChat(
             wiring, loop, session_id=session_id, journal=journal, console=console
         )

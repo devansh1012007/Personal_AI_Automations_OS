@@ -20,13 +20,16 @@ import threading
 import time
 import uuid
 from io import StringIO
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from dotenv import dotenv_values
 from rich.console import Console
 
 from paa.core.errors import StorageError
+from paa.pipelines.base import PipelineStatus
 from paa.tui.chat.journal import Journal
 from paa.tui.chat.plain import PlainChat
 from paa.tui.chat.render import TerminalSanitizer, sanitize
@@ -49,10 +52,15 @@ class _FakeWiring:
 
     def __init__(self, service: Any) -> None:
         self.service = service
-        self.settings = SimpleNamespace(model="echo", cross_session_episodic=False)
+        self.settings = SimpleNamespace(
+            model="echo",
+            cross_session_episodic=False,
+            save_model_choice=False,
+        )
         self.permission_mode = SimpleNamespace(value="ask")
         self.home = None
         self.db = None
+        self.model_source: str | None = None
         self.resilient = SimpleNamespace(breaker_open=False, reset=lambda: None)
 
 
@@ -144,6 +152,100 @@ def test_setup_failure_degrades_and_the_repl_still_opens(
     assert "storage error" in out.lower()
     assert "paa chat — plain surface" in out  # the header still rendered
     assert "chat.setup_error" in _events(chat)
+
+
+def test_sessionless_turns_refuse_visibly_and_the_repl_survives(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #120: a sessionless REPL refuses each line out loud, not silently.
+
+    After a failed setup the REPL used to drop every subsequent message with
+    zero feedback — alive-looking, functionally dead. Each typed line now
+    yields exactly one note that names the recovery door (``/new``, which is
+    in the plain slash set), the refusal is journaled, and no turn is ever
+    submitted while sessionless.
+    """
+    chat = _chat(loop_thread, _BrokenSetupService())
+    _feed(monkeypatch, ["are you alive?", "still there?", "/quit"])
+
+    chat.run()  # must return; refusing a line is not dying
+
+    out = chat._console.file.getvalue()  # type: ignore[attr-defined]
+    # The one-time setup degrade note, still exactly once — no duplicates.
+    assert out.lower().count("storage error") == 1
+    # One refusal note per typed message, each naming the recovery door.
+    refusals = [line for line in out.splitlines() if "no session yet" in line]
+    assert len(refusals) == 2, out
+    assert all("/new" in line for line in refusals)
+    assert "chat.turn_refused" in _events(chat)
+    assert "chat.turn_submitted" not in _events(chat)
+    assert "ui.exit" in _events(chat)  # /quit still ends the run
+
+
+class _HealedByNewService:
+    """The boot substrate is read-only; create_session heals on the retry.
+
+    The refusal note names ``/new`` as the recovery door, so the door itself
+    stays under test: the first create_session (boot) fails exactly like
+    ``_BrokenSetupService``; the second one (/new) succeeds — the shape of a
+    transient outage (a lock released, the disk remounted read-write).
+    """
+
+    def __init__(self) -> None:
+        self._broken = True
+
+    async def create_session(self) -> uuid.UUID:
+        if self._broken:
+            self._broken = False
+            raise StorageError("the ledger is read-only", substrate="ledger")
+        return uuid.uuid4()
+
+    async def list_sessions(self) -> list[Any]:
+        return []
+
+    async def send(self, session_id: Any, text: str, on_delta: Any = None) -> Any:
+        if on_delta is not None:
+            await on_delta(f"echo: {text}")
+        return SimpleNamespace(
+            turn_id="turn-1",
+            status=PipelineStatus.COMPLETED.value,
+            reply=f"echo: {text}",
+            error=None,
+            recalled_fact_ids=(),
+            signal_ids=(),
+            tokens_consumed=1,
+            bundle_tokens=0,
+            token_ceiling=0,
+        )
+
+
+def test_new_recovers_the_plain_repl_after_a_failed_setup(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #120 companion: the refusal note's promise — ``/new`` — is true.
+
+    The note advertises ``/new`` as the way back in; this pins that the door
+    really opens after the boot failure — the session is created, the next
+    message is a real turn, and exactly one refusal ever happened. The /new
+    path itself predates the fix; the guarded property is that the note
+    never names a door that is shut.
+    """
+    chat = _chat(loop_thread, _HealedByNewService())
+    _feed(monkeypatch, ["anybody home?", "/new", "i am back", "/quit"])
+
+    chat.run()  # must return
+
+    out = chat._console.file.getvalue()  # type: ignore[attr-defined]
+    events = _events(chat)
+    # Boot degrade said once; the sessionless message refused once — no dupes.
+    assert out.lower().count("storage error") == 1
+    assert out.count("no session yet") == 1
+    # /new reopened the door: session created, one real turn completed.
+    assert "chat.session_created" in events
+    assert events.count("chat.turn_submitted") == 1
+    assert "chat.turn_completed" in events
+    assert "echo: i am back" in out
+    assert "ui.exit" in events  # /quit still ends the run
 
 
 def test_cancel_waits_out_the_shielded_unwind(loop_thread: Any) -> None:
@@ -239,6 +341,85 @@ def test_terminal_sanitizer_handles_every_chunk_boundary(sequence: str) -> None:
         assert rendered == "before  after", (sequence, boundary, rendered)
 
 
+# ---------------------------------------------------------------------------
+# Issue #53: the plain surface names the echo fallback at boot, and a slow
+# first delta owns its silence on the reply line instead of a bare hanging
+# label.
+# ---------------------------------------------------------------------------
+
+
+class _StreamShapeService:
+    """create_session works; send streams one delta after ``delay`` seconds."""
+
+    def __init__(self, delay: float) -> None:
+        self._delay = delay
+
+    async def create_session(self) -> uuid.UUID:
+        return uuid.uuid4()
+
+    async def send(self, session_id: Any, text: str, on_delta: Any = None) -> Any:
+        await asyncio.sleep(self._delay)
+        if on_delta is not None:
+            await on_delta("the late reply")
+        return SimpleNamespace(
+            turn_id="turn-1",
+            status=PipelineStatus.COMPLETED.value,
+            reply="the late reply",
+            error=None,
+            recalled_fact_ids=(),
+            signal_ids=(),
+            tokens_consumed=1,
+            bundle_tokens=0,
+            token_ceiling=0,
+        )
+
+
+def _chat_with_output(loop: Any, service: Any) -> tuple[PlainChat, StringIO]:
+    """The same harness ``_chat`` builds, with the output buffer handed back."""
+    wiring = _FakeWiring(service)
+    buffer = StringIO()
+    console = Console(file=buffer, width=120, markup=False, force_terminal=False)
+    return PlainChat(wiring, loop, journal=Journal(None), console=console), buffer
+
+
+def test_echo_boot_note_prints_on_the_plain_surface(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Right after the header, the plain surface says it is on the echo."""
+    chat, out = _chat_with_output(loop_thread, _FoldingService())
+    _feed(monkeypatch, ["/quit"])
+
+    chat.run()
+
+    rendered = out.getvalue()
+    assert "echo model" in rendered
+    assert "PAA_CHAT__MODEL" in rendered
+
+
+def test_slow_first_delta_prints_the_thinking_prefix(loop_thread: Any) -> None:
+    """A provider call past the threshold owns its silence on the reply line."""
+    chat, out = _chat_with_output(loop_thread, _StreamShapeService(delay=0.4))
+    chat._session_id = uuid.uuid4()
+
+    chat._run_turn("hello")
+
+    rendered = out.getvalue()
+    reply_line = next(line for line in rendered.splitlines() if "the late reply" in line)
+    assert reply_line.startswith("assistant: thinking… the late reply")
+
+
+def test_instant_first_delta_stays_clean(loop_thread: Any) -> None:
+    """A fast first delta never shows the wait (echo turns stay clean)."""
+    chat, out = _chat_with_output(loop_thread, _StreamShapeService(delay=0.0))
+    chat._session_id = uuid.uuid4()
+
+    chat._run_turn("hello")
+
+    rendered = out.getvalue()
+    assert "thinking" not in rendered
+    assert "assistant: the late reply" in rendered
+
+
 def test_sanitize_removes_c1_controls_and_keeps_readable_whitespace() -> None:
     assert sanitize("alpha\r\nbeta\t\x00\x1b[2Jgamma\x9b2Jdelta") == (
         "alpha\nbeta\tgammadelta"
@@ -250,3 +431,136 @@ def test_terminal_sanitizer_bounds_the_whole_stream() -> None:
     assert len(sanitizer.feed("a" * 60_000)) == 60_000
     assert len(sanitizer.feed("b" * 60_000)) == 40_000
     assert sanitizer.feed("overflow") == ""
+
+
+# ---------------------------------------------------------------------------
+# /model attribution and persistence (issue #56): a bare /model says where
+# the model choice came from, and /model save persists it only when the
+# operator opted in.
+# ---------------------------------------------------------------------------
+
+
+class TestModelAttribution:
+    def _run(
+        self,
+        loop_thread: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        lines: list[str],
+        *,
+        model_source: str | None = None,
+        model: str = "echo",
+        save_model_choice: bool = False,
+    ) -> str:
+        chat = _chat(loop_thread, _FoldingService())
+        chat._wiring.model_source = model_source
+        chat._wiring.settings.model = model
+        chat._wiring.settings.save_model_choice = save_model_choice
+        monkeypatch.chdir(tmp_path)
+        _feed(monkeypatch, [*lines, "/quit"])
+        chat.run()
+        return chat._console.file.getvalue()  # type: ignore[attr-defined]
+
+    def test_a_bare_model_shows_the_source_attribution(
+        self, loop_thread: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """/model renders "(from …)" — the wiring's model_source, verbatim."""
+        out = self._run(
+            loop_thread, monkeypatch, tmp_path, ["/model"], model_source="chat-env"
+        )
+        assert "model: echo" in out
+        assert "(from PAA_CHAT__MODEL)" in out
+
+    def test_a_bare_model_names_the_adoption_source(
+        self, loop_thread: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        out = self._run(
+            loop_thread,
+            monkeypatch,
+            tmp_path,
+            ["/model"],
+            model="ollama",
+            model_source="models-local-provider",
+        )
+        assert "model: ollama (from PAA_MODELS__LOCAL_PROVIDER)" in out
+
+    def test_an_untracked_wiring_omits_the_parenthetical(
+        self, loop_thread: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """``model_source=None`` invents no attribution."""
+        out = self._run(
+            loop_thread, monkeypatch, tmp_path, ["/model"], model_source=None
+        )
+        assert "model: echo" in out
+        assert "(from" not in out
+
+    def test_the_header_shows_the_model_with_its_source(
+        self, loop_thread: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        out = self._run(
+            loop_thread,
+            monkeypatch,
+            tmp_path,
+            [],
+            model="ollama",
+            model_source="cli-flag",
+        )
+        assert "model:ollama (from --model)" in out
+
+
+class TestModelSave:
+    def test_save_with_opt_in_writes_paa_chat_model_and_confirms(
+        self, loop_thread: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """/model save persists to the CWD .env through set_env_key."""
+        chat = _chat(loop_thread, _FoldingService())
+        chat._wiring.settings.model = "ollama"
+        chat._wiring.settings.save_model_choice = True
+        monkeypatch.chdir(tmp_path)
+        _feed(monkeypatch, ["/model save", "/quit"])
+        chat.run()
+
+        env = tmp_path / ".env"
+        assert env.is_file(), "the opt-in save must write the CWD .env"
+        assert dotenv_values(env)["PAA_CHAT__MODEL"] == "ollama"
+        out = chat._console.file.getvalue()  # type: ignore[attr-defined]
+        assert "saved model ollama" in out
+        assert str(env) in out
+        assert "ui.model_saved" in _events(chat)
+
+    def test_save_updates_an_existing_env_file_in_place(
+        self, loop_thread: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A second save moves the key, never duplicates it."""
+        chat = _chat(loop_thread, _FoldingService())
+        chat._wiring.settings.save_model_choice = True
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / ".env").write_text(
+            "# operator's own comment\nPAA_HOME=/tmp/one\n", encoding="utf-8"
+        )
+        _feed(monkeypatch, ["/model save", "/quit"])
+        chat.run()
+
+        body = (tmp_path / ".env").read_text(encoding="utf-8")
+        assert body.count("PAA_CHAT__MODEL=") == 1
+        assert "# operator's own comment" in body
+
+    def test_save_without_opt_in_writes_nothing(
+        self, loop_thread: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Default off: the door refuses by name and touches no file.
+
+        Rewriting the operator's config is their word, not a slash
+        command's side effect — the refusal says exactly how to opt in.
+        """
+        chat = _chat(loop_thread, _FoldingService())
+        chat._wiring.settings.save_model_choice = False
+        monkeypatch.chdir(tmp_path)
+        _feed(monkeypatch, ["/model save", "/quit"])
+        chat.run()
+
+        assert not (tmp_path / ".env").exists()
+        out = chat._console.file.getvalue()  # type: ignore[attr-defined]
+        assert "opt-in" in out
+        assert "Nothing was written." in out
+        assert "ui.model_saved" not in _events(chat)

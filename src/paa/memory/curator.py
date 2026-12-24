@@ -200,12 +200,6 @@ class MemoryCurator:
         ``dry_run=True``. The daemon runs its first tick this way so the
         operator sees delete volumes before anything is removed
         (REV R-W2-002).
-
-        Deviation from that contract: :attr:`CurationPhase.RECONCILE_VECTORS`
-        is skipped entirely in preview. Counting the drop set needs the
-        store to enumerate its ids, and the only surface that could do it
-        (``retain_only``) is a *write* hook — running it in preview would
-        itself delete, so there is no read-only way to preview the volume.
         """
         import time
 
@@ -322,7 +316,21 @@ class MemoryCurator:
         Duplicates arise when the creator extracts the same fact from several
         signals. The survivor is the highest-confidence row; its use_count
         absorbs the others and its created_at is pulled back to the earliest, so
-        the merged fact looks as old and as used as the group really is.
+        the merged fact looks as old and as used as the group really is. The
+        write path (:meth:`paa.memory.facts.FactRepository.add_fact`) picks the
+        row it reinforces in this same order — highest confidence, then
+        earliest — so a re-assertion's bump and evidence log land on the row
+        this phase keeps; only an exact tie on both keys is left to the
+        engines.
+
+        This phase's key is ``(entity, predicate, object)`` alone —
+        deliberately *broader* than the write path's, which also matches
+        ``memory_domain`` and ``memory_scope`` because a write differing on
+        either is a different assertion the caller made on purpose. Rows
+        that differ only in domain or scope therefore stay separate until
+        the nightly run and are folded here, under the broader key: the
+        boundary is the write path's choice, not a system invariant (the
+        cross-domain duplicate collapses, but only at night).
 
         Facts sharing (entity, predicate) but with *different* values are a
         contradiction, not a duplicate — they are deliberately excluded from the
@@ -452,8 +460,52 @@ class MemoryCurator:
         fact — retrieval returns a hit the relational layer cannot explain,
         which reads as memory corruption. Best-effort: a vector-store outage
         must not fail the whole maintenance pass.
+
+        ``dry_run`` previews the volume through the store's read-only
+        ``count_stale`` hook — the counting half of ``retain_only`` over the
+        same live set — so a preview tick reports the number of points a
+        deleting pass would drop, exactly like every other delete phase.
         """
-        if self._vectors is None or dry_run:
+        if self._vectors is None:
+            return
+        if dry_run:
+            # Preview only: count the drop set through the read-only
+            # mirror of retain_only; a preview must delete nothing.
+            # Two degrades, never errors: a store predating the
+            # count_stale hook (out-of-tree implementor of the old
+            # contract) logs and reports 0 — and so does a store outage,
+            # because the daemon only advances past a preview the pass
+            # completed fully, so a preview error would brick every
+            # later delete phase (decay, consolidate, orphans), a
+            # regression the deleting path never had.
+            try:
+                live = {
+                    r["id"]
+                    for r in await self._db.fetch_all(
+                        "SELECT id FROM hot_serving_active_facts "
+                        "WHERE embedding_status = 'indexed' "
+                        "AND superseded_by IS NULL"
+                    )
+                }
+                count = await self._vectors.count("active_facts")
+                if count:
+                    counter = getattr(self._vectors, "count_stale", None)
+                    if counter is None:
+                        log.warning(
+                            "curator.vector_reconcile_unsupported",
+                            store=type(self._vectors).__name__,
+                            indexed=count,
+                        )
+                    else:
+                        report.vectors_reconciled = await counter(
+                            "active_facts", live
+                        )
+            except Exception as exc:
+                log.warning(
+                    "curator.vector_reconcile_preview_unavailable",
+                    store=type(self._vectors).__name__,
+                    error=str(exc),
+                )
             return
         try:
             live = {

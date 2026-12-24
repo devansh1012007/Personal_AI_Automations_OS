@@ -19,7 +19,7 @@ under load, which is exactly when duplication is most expensive.
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import structlog
@@ -135,6 +135,43 @@ ON CONFLICT(lock_key) DO UPDATE SET
 WHERE queue_locks.expires_at <= excluded.acquired_at
    OR queue_locks.holder = excluded.holder
 """
+
+# Retention sweeps (spec §6.2). The DELETE targets a subquery of ids rather
+# than deleting straight off the WHERE, so the LIMIT bounds the statement —
+# an unbounded DELETE over months of done rows is exactly the unbounded
+# work unit the retention policy exists to prevent. Total order (completed_at,
+# id) per the house LIMIT rule; ``id`` is unique, so the cut is reproducible.
+_PURGE_DONE_SQL = """
+DELETE FROM queue_messages
+WHERE id IN (
+    SELECT id FROM queue_messages
+    WHERE status = 'done' AND completed_at < ?
+    ORDER BY completed_at ASC, id ASC
+    LIMIT ?
+)
+"""
+
+_SELECT_DEAD_EXPIRED_SQL = """
+SELECT id FROM queue_messages
+WHERE status = 'dead' AND completed_at < ?
+ORDER BY completed_at ASC, id ASC
+LIMIT ?
+"""
+
+# The dry-run half of the dead-letter sweep: the same status/cutoff
+# predicates :meth:`purge_dead_older_than` deletes by, counted rather than
+# deleted (and with no LIMIT — the census owes the whole backlog the looping
+# purge retires, not one batch's worth).
+_COUNT_DEAD_EXPIRED_SQL = """
+SELECT COUNT(*) FROM queue_messages
+WHERE status = 'dead' AND completed_at < ?
+"""
+
+_SELECT_LIVE_FOR_CORRELATION_SQL = """
+SELECT COUNT(*) FROM queue_messages
+WHERE stream = ? AND correlation_id = ? AND status IN ('ready', 'claimed')
+"""
+
 
 
 class SqliteMessageQueue(MessageQueue):
@@ -439,6 +476,157 @@ class SqliteMessageQueue(MessageQueue):
         )
         log.info("queue.purged", stream=stream.value, removed=removed)
         return removed
+
+    async def purge_done_older_than(self, cutoff: datetime, *, limit: int = 500) -> int:
+        """Retention sweep of ``done`` rows (spec §6.2), one bounded batch.
+
+        Done rows are invisible to :meth:`depth` (it counts ``ready`` and
+        ``claimed`` only), so this changes no dispatch behaviour — it bounds
+        the table's growth, which is all INV-10's F-1 asked for. Re-running
+        over an already-swept cutoff removes 0: idempotent by construction.
+        """
+        if limit < 1:
+            raise ValueError(f"limit must be >= 1, got {limit}")
+        removed = await self._db.execute(_PURGE_DONE_SQL, (to_iso(cutoff), limit))
+        if removed:
+            log.info("queue.retention_swept", status="done", removed=removed)
+        return removed
+
+    async def purge_dead_older_than(self, cutoff: datetime, *, limit: int = 500) -> int:
+        """Retention sweep of dead letters — evidence, so each id is named.
+
+        The ids are selected before any row goes so the WARNING names exactly
+        what was destroyed; the delete then re-states the status/cutoff
+        predicates so a row that moved states between the two statements
+        (reclaim revived it — it cannot: ``dead`` is terminal here, but the
+        belt costs nothing) is left alone rather than deleted off stale
+        assumptions.
+        """
+        if limit < 1:
+            raise ValueError(f"limit must be >= 1, got {limit}")
+        rows = await self._db.fetch_all(_SELECT_DEAD_EXPIRED_SQL, (to_iso(cutoff), limit))
+        ids = [as_text(row["id"]) for row in rows]
+        if not ids:
+            return 0
+        for message_id in ids:
+            # The audit trail for evidence being destroyed: the log line is
+            # all that survives the row.
+            log.warning("queue.dead_letter_expired", message_id=message_id)
+        placeholders = ",".join("?" * len(ids))
+        removed = await self._db.execute(
+            f"DELETE FROM queue_messages WHERE id IN ({placeholders}) "  # noqa: S608
+            "AND status = 'dead' AND completed_at < ?",
+            (*ids, to_iso(cutoff)),
+        )
+        log.info("queue.retention_swept", status="dead", removed=removed)
+        return removed
+
+    async def count_dead_older_than(self, cutoff: datetime) -> int:
+        """The dead-letter census — rows the purge's predicate would take.
+
+        The same ``status = 'dead' AND completed_at < cutoff`` predicate
+        :meth:`purge_dead_older_than` selects and deletes by, so the count
+        is exactly what a looping purge of this cutoff retires — the
+        sweeper's dry-run preview reads this and nothing else.
+        """
+        value = await self._db.fetch_value(_COUNT_DEAD_EXPIRED_SQL, (to_iso(cutoff),))
+        return int(value or 0)
+
+    async def requeue_if_absent(
+        self,
+        stream: StreamName,
+        payload: dict[str, object],
+        *,
+        correlation_id: uuid.UUID | None = None,
+        session_id: uuid.UUID | None = None,
+        delay_seconds: float = 0.0,
+        max_attempts: int | None = None,
+    ) -> QueueMessage | None:
+        """The guarded enqueue the recovery requeue dedupes on (T-302).
+
+        The live-message check runs here at the queue layer so the recovery
+        engine does not need its own read-only probe against our table (the
+        shape it hand-rolled in ``_lineage_has_live_message``), and so the
+        same guarantee is one door for every caller.
+
+        The check and the insert share one ``BEGIN IMMEDIATE`` transaction —
+        the same guarantee :meth:`claim` rests on — so two requeues racing
+        on one lineage cannot both observe "no live row": the loser's count
+        sees the winner's insert and suppresses. Written as a count outside
+        the write transaction and an insert after it, that interleave is
+        the double-enqueue of fault class 6 — the module docstring's
+        "silently wrong under concurrency" case, arriving from concurrent
+        sweeps instead of concurrent claims. Scope: that atomicity is the
+        SQLite relational backend's write lock; the same queue wired over
+        a PostgreSQL relational backend has no unique index on
+        ``(stream, correlation_id)`` and no application-side lock, so the
+        interleave remains possible there (the documented server-topology
+        caveat; the default sqlite topology is closed).
+        """
+        if correlation_id is None:
+            return await self.enqueue(
+                stream,
+                payload,
+                correlation_id=None,
+                session_id=session_id,
+                delay_seconds=delay_seconds,
+                max_attempts=max_attempts,
+            )
+        now = utc_now()
+        visible_after = now + timedelta(seconds=max(0.0, delay_seconds))
+        # Mirrors ``enqueue``'s construction exactly — the ``is not None``
+        # max_attempts contract included — rather than calling it, because
+        # enqueue self-transacts and the guarded form must hold the write
+        # transaction across the check *and* the insert.
+        message = QueueMessage(
+            id=str(uuid.uuid4()),
+            stream=stream,
+            correlation_id=correlation_id,
+            session_id=session_id,
+            priority=DEFAULT_PRIORITY,
+            payload=dict(payload),
+            attempts=0,
+            max_attempts=(
+                max_attempts if max_attempts is not None else self._settings.max_delivery_attempts
+            ),
+            enqueued_at=now,
+            visible_after=visible_after,
+        )
+        async with self._db.transaction() as conn:
+            async with conn.execute(
+                _SELECT_LIVE_FOR_CORRELATION_SQL, (stream.value, str(correlation_id))
+            ) as cur:
+                row = await cur.fetchone()
+            if row is not None and int(row[0] or 0) > 0:
+                log.info(
+                    "queue.requeue_suppressed",
+                    stream=stream.value,
+                    correlation_id=str(correlation_id),
+                )
+                return None
+            await conn.execute(
+                _INSERT_SQL,
+                (
+                    message.id,
+                    message.stream.value,
+                    str(correlation_id) if correlation_id else None,
+                    str(session_id) if session_id else None,
+                    message.priority,
+                    dumps(message.payload),
+                    message.max_attempts,
+                    to_iso(visible_after),
+                    to_iso(now),
+                ),
+            )
+        log.debug(
+            "queue.enqueued",
+            message_id=message.id,
+            stream=stream.value,
+            priority=message.priority,
+            delay_seconds=delay_seconds,
+            correlation_id=str(correlation_id),
+        )
+        return message
 
     async def close(self) -> None:
         """No-op: the :class:`Database` belongs to the caller, not to us.

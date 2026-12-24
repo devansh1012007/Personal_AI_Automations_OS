@@ -74,7 +74,7 @@ invalidates handle on exit (`skills/secrets.py:522`). Audit log of accesses/deni
 - `marketplace.py`: installed packages under `PAA_HOME/skills/installed/<name>/<version>/`; selects the highest SemVer per skill, stamps marketplace provenance, and delegates the contained invocation to `ClawHubAdapter`.
 - `claw_hub.py`: OpenClaw skill directories (`SKILL.md` + Python scripts);
   runs entrypoints under sandbox with skill dir mounted read-only; args via
-  JSON file in argv (`--paa-args`), never env (`skills/adapters/claw_hub.py:78`).
+  JSON file in argv (`--paa-args`), never env (`skills/adapters/claw_hub.py:77`).
 
 ## Inputs and outputs
 
@@ -93,7 +93,7 @@ invalidates handle on exit (`skills/secrets.py:522`). Audit log of accesses/deni
 | `USA` → adapter | `invoke()` | Run skill | `usa.py:203` |
 | `USA` → `SecretBroker` | bound proxy | Skills never get secrets | `usa.py:168` |
 | `USA` → `SchemaValidator` | `validate_tool_output()` | Validate skill output | `src/paa/skills/usa.py:239` |
-| `ClawHubAdapter` → `Sandbox` | `run(spec)` | Contained skill entrypoint | `claw_hub.py:435` |
+| `ClawHubAdapter` → `Sandbox` | `run(spec)` | Contained skill entrypoint | `claw_hub.py:434` |
 | `MCPClient` → `SandboxSession` | stdio JSON-RPC over the duplex session | contained MCP server session | `mcp.py` |
 
 ## Runtime behavior

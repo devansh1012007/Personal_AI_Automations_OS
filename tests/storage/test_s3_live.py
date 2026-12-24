@@ -34,6 +34,16 @@ what independence is, and two versions of one program are two programs. The
 labels name the implementations the operator pointed the suite at; the suite
 checks that the two are not the same one.
 
+One label *shape* is special. A label ending in ``_SERVERMODE`` names a
+**replica** — a second container of the same program run with the
+deployment's own command (the compose stack's all-in-one ``server -s3``,
+which the CI gate cannot spell inside a ``services:`` entry). It exists so
+the suite exercises the deployment shape itself (issue #54), and it is
+deliberately *not* a second implementation: the distinguishability check
+folds it into the label it extends before comparing, so two containers of
+one image under ``SEAWEDFS`` and ``SEAWEDFS_SERVERMODE`` is the suite
+working as designed rather than the collision the check exists to catch.
+
 The servers
 -----------
 
@@ -100,11 +110,13 @@ import os
 import socket
 import tempfile
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 import zstandard
 
+from paa.storage.coldlake.cas import BlobRef
 from paa.storage.coldlake.errors import (
     AccessDenied,
     Corrupt,
@@ -915,7 +927,11 @@ def test_both_write_paths_agree_about_a_missing_bucket(s3_target: S3Target) -> N
     # Both stores built their own boto3 clients, so both are closed here
     # — whoever builds it closes it, whichever way the writes answer.
     try:
-        writes = (
+        # Typed on purpose: the two write calls return BlobRef by contract,
+        # and without the annotation the join of the two lambdas' inferred
+        # types arrives untyped, which mypy refuses to call in a typed
+        # context (no-untyped-call) — the suite is mypy-checked like src.
+        writes: tuple[tuple[str, S3BlobStore, Callable[[], BlobRef]], ...] = (
             ("put", absent_put, lambda: absent_put.put(payload)),
             (
                 "put_stream",
@@ -1044,42 +1060,85 @@ def test_the_wrapping_upload_route_answers_alike(s3_target: S3Target) -> None:
 # ---------------------------------------------------------------------------
 
 
+#: The label suffix the CI gate gives the **deployment-shape replica** of a
+#: server: the compose stack's own ``server -s3 -dir=/data -ip=0.0.0.0``
+#: command run against the same image as the base label (issue #54 — a
+#: GitHub ``services:`` entry has no ``command:`` key, so the deployment
+#: command has to be started as a plain ``docker run`` step beside it). The
+#: suffix names a *replica*, not a second implementation; see
+#: :func:`_server_kind`.
+_REPLICA_SUFFIX = "_SERVERMODE"
+
+
+def _server_kind(server: S3Server) -> str:
+    """The implementation a label names, as far as the labels can say.
+
+    A label ending in ``_SERVERMODE`` names a replica of the label it
+    extends: the CI gate runs the compose stack's own command beside the
+    ``weed mini`` container precisely because the two are the same program
+    and must behave alike — a difference between them is a finding about
+    the deployment, and the compose-file pins
+    (``tests/deployment/test_compose_config.py``), not this suite, are
+    where the deployment shape is asserted. The comparison below is over
+    *implementations*, so a replica folds into the label it extends and
+    never competes with it.
+    """
+    if server.label.endswith(_REPLICA_SUFFIX):
+        return server.label[: -len(_REPLICA_SUFFIX)]
+    return server.label
+
+
 def test_the_two_servers_are_distinguishable() -> None:
     """The suite ran against two **different** servers, and it checks that.
 
     The suite's whole value is that the same body runs against more than
     one program. Nothing in the environment says so: a server's identity is
     carried entirely by the **label** the operator typed, the test ids are
-    those labels, and two containers of one image — wired to the two labels
-    — would satisfy every other assertion in this file.
+    those labels, and two containers of one image — wired to two labels —
+    would satisfy every other assertion in this file.
 
     So the suite reads what each server says about itself and checks that
-    the two answers differ. A response's **header names** are a property of
-    the program that answered (the values move — request ids, dates — but
-    the names do not), and they are stable across repeated requests, which
-    was measured against both servers.
+    the answers differ. A response's **header names** are a property of the
+    program that answered (the values move — request ids, dates — but the
+    names do not), and they are stable across repeated requests, which was
+    measured against both servers.
 
-    What this does **not** establish is that the two are *independent*
-    implementations: nothing in the protocol says what independence is, and
-    two versions of one program are two programs. It establishes the
-    narrower thing — the two do not answer identically — and the labels
-    name the implementations the operator pointed the suite at.
+    The comparison is over **implementations, not containers**. The CI gate
+    points two labels at two containers of one SeaweedFS image — the
+    ``weed mini`` service, and the deployment-shape ``server -s3`` replica
+    the ``_SERVERMODE`` label names (issue #54) — and those two answer
+    identically *by design*: the replica exists to prove that the
+    deployment's own command behaves like the stand-in, which is a parity
+    claim, not an independence one. One server per label kind
+    (:func:`_server_kind`) is what enters the comparison, so the replica
+    strengthens the suite without failing its one honest check.
+
+    What this does **not** establish is that the compared servers are
+    *independent* implementations: nothing in the protocol says what
+    independence is, and two versions of one program are two programs. It
+    establishes the narrower thing — the compared servers do not answer
+    identically — and the labels name the implementations the operator
+    pointed the suite at.
     """
     by_endpoint: dict[str, S3Server] = {}
     for server in SERVERS:
         by_endpoint.setdefault(server.endpoint, server)
 
-    if len(by_endpoint) < 2:
+    by_kind: dict[str, S3Server] = {}
+    for server in by_endpoint.values():
+        by_kind.setdefault(_server_kind(server), server)
+
+    if len(by_kind) < 2:
         pytest.skip(
-            "fewer than two distinct servers are configured; there is nothing "
-            "to compare"
+            "fewer than two distinct server kinds are configured; there is "
+            "nothing to compare"
         )
 
     fingerprints = {
-        endpoint: _server_fingerprint(server) for endpoint, server in by_endpoint.items()
+        kind: _server_fingerprint(server) for kind, server in by_kind.items()
     }
 
-    unreadable = sorted(endpoint for endpoint, names in fingerprints.items() if not names)
+    unreadable = sorted(kind for kind, names in fingerprints.items() if not names)
     assert not unreadable, (
         f"the servers {unreadable} answered without a readable header set, so "
         "the suite cannot tell whether they are the same program"
@@ -1091,6 +1150,8 @@ def test_the_two_servers_are_distinguishable() -> None:
         f"suite cannot tell them apart: {fingerprints}. They are very likely the "
         "same program — two containers of one image — and the suite's value is "
         "that the same body runs against two servers that answer differently: "
-        "point the two labels at two different implementations."
+        "point the two labels at two different implementations. A second "
+        "container of one image belongs under a *_SERVERMODE label, which "
+        "this comparison folds into its base label on purpose."
     )
 

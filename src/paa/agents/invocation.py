@@ -20,7 +20,7 @@ from __future__ import annotations
 import enum
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 if TYPE_CHECKING:  # pragma: no cover - import for type checking only
     from paa.agents.dispatch import DispatchMandate, EnforcementObligations
@@ -96,6 +96,96 @@ class InvocationOutcome(str, enum.Enum):
 
 
 @dataclass(frozen=True, slots=True)
+class InvocationUsage:
+    """One adapter's typed usage attestation (INV-06 §(a)1 — the C4 root fix).
+
+    The structured complement to ``usage_note``'s free-text rendering: the
+    settle consumes this field without parsing a string, and the
+    provenance label keeps a reported count, an estimate and an honest
+    "no usage attested" from collapsing into one another — the same
+    three-way honesty the model seam carries as
+    :class:`paa.models.base.TurnUsage`'s count-or-``None``, placed on the
+    child seam where no such typing existed.
+
+    Both counts are known-or-unknown independently (``None`` = that side
+    was not attested, never a fabricated zero), so the attested *total* is
+    known only when both sides are. ``total_tokens`` is the total-only
+    vocabulary an in-process child attests — ``AgentResult`` carries a
+    single count, not a split — and the same honesty rule governs it: a
+    known split wins over a total (a disagreeing pair is a contradiction,
+    refused), a total with no split is the attested total, and a total
+    under ``unavailable`` is refused exactly like a count under it.
+    ``provenance="unavailable"`` is the explicit no-attestation claim and
+    leaves all three counts ``None``; constructing one with a count under
+    it is refused loudly (a contradiction, not a shape to coerce), and a
+    negative or non-integer count — a bool, a float (NaN and infinity
+    included), anything the count vocabulary never held — is refused the
+    same way: INV-06 §(d)'s malformed-usage rule at the child boundary:
+    refused, never folded into a real-looking count.
+    """
+
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
+    provenance: Literal["reported", "estimated", "unavailable"] = "reported"
+
+    def __post_init__(self) -> None:
+        for name in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, int):
+                # INV-06 §(d)'s malformed-usage rule at the child boundary:
+                # a bool masquerades as an int in Python, a float (NaN and
+                # infinity included) is a shape the count vocabulary never
+                # held, and a string is not a count at all — each is refused
+                # loudly, never coerced into a real-looking count. The rule
+                # mirrors :meth:`paa.recorder.spend.CostEstimator.record_usage`
+                # and the providers' own ``_as_count`` refusals, so one
+                # malformed-shape vocabulary governs every usage seam.
+                raise ValueError(
+                    f"{name} must be a non-negative integer count, got {value!r}"
+                )
+            if value < 0:
+                raise ValueError(
+                    f"{name} must be a non-negative count, got {value}"
+                )
+        if self.provenance == "unavailable" and (
+            self.prompt_tokens is not None
+            or self.completion_tokens is not None
+            or self.total_tokens is not None
+        ):
+            raise ValueError(
+                "usage provenance 'unavailable' attests no counts; got "
+                f"prompt_tokens={self.prompt_tokens!r}, "
+                f"completion_tokens={self.completion_tokens!r}, "
+                f"total_tokens={self.total_tokens!r}"
+            )
+        if (
+            self.total_tokens is not None
+            and self.prompt_tokens is not None
+            and self.completion_tokens is not None
+            and self.total_tokens != self.prompt_tokens + self.completion_tokens
+        ):
+            # A split that says 5 and a total that says 7 is two attestations
+            # of one fact disagreeing — the same contradiction INV-06 §(d)
+            # refuses elsewhere, never a shape to average or pick a side of.
+            raise ValueError(
+                "total_tokens disagrees with the attested split: "
+                f"{self.total_tokens} vs {self.prompt_tokens} + "
+                f"{self.completion_tokens}"
+            )
+
+    @property
+    def tokens_consumed(self) -> int | None:
+        """The attested total — the split's sum when both sides are known,
+        else the directly attested total; unknown when neither is."""
+        if self.prompt_tokens is not None and self.completion_tokens is not None:
+            return self.prompt_tokens + self.completion_tokens
+        return self.total_tokens
+
+
+@dataclass(frozen=True, slots=True)
 class InvocationResult:
     """Normalized result of one child invocation.
 
@@ -113,6 +203,26 @@ class InvocationResult:
     delegations); an external child has no structured error to carry — its
     fate rides ``outcome``/``exit_state``/``detail`` — so external adapters
     leave it ``None``.
+
+    ``record_run_dir`` / ``record_bundle_digest`` (additive, C5) are the
+    recorder-mediated run's evidence: the run directory the flight record
+    and observe bundle live in, and the sha256 over the observe bundle's
+    bytes. Present only when the adapter executed the child through the
+    live :class:`~paa.sandbox.base.SandboxSession` under the recorder
+    (ADR-0060's T3); every other run leaves both honest-absent ``None``.
+
+    ``usage`` (additive, C4) is the typed attestation the settle consumes
+    (INV-06 §(a)1): present only when the adapter attested usage — the
+    internal adapter fills a total or the explicit ``unavailable`` claim
+    for the legacy zero, and the ACP and command adapters attest the
+    explicit ``unavailable`` claim on every exit path (T-307: their wires
+    carry no usage vocabulary — the ACP protocol and a vendor CLI's argv
+    define none — so the claim is "no usage attested", never an invented
+    count) — and ``None`` is the no-attestation case, never a zero.
+    ``usage_note`` stays the legacy journal rendering the terminal rows
+    carry; an adapter that adopts the structured field keeps its note
+    derived from the same child facts, so the journal keeps its shape
+    while the settle stops parsing strings.
     """
 
     outcome: InvocationOutcome
@@ -129,6 +239,9 @@ class InvocationResult:
     ended_at: float | None = None
     detail: str = ""
     child_error: dict[str, Any] | None = None
+    record_run_dir: str | None = None
+    record_bundle_digest: str | None = None
+    usage: InvocationUsage | None = None
 
 
 @runtime_checkable

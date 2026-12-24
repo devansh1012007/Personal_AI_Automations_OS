@@ -39,8 +39,10 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import logging
 import uuid
-from typing import TYPE_CHECKING
+from logging.handlers import RotatingFileHandler
+from typing import TYPE_CHECKING, Final
 
 import typer
 from rich.console import Console
@@ -55,6 +57,62 @@ if TYPE_CHECKING:
 __all__ = ["app"]
 
 console = Console()
+
+#: Rotation bounds for the TUI's runtime log (INV-10 F-4): the redirect was
+#: a plain append-open, so a long-lived chat session grew ``runtime.log``
+#: without bound. v1 ships fixed constants rather than knobs — the
+#: ``RetentionSettings`` knobs the retention work documented as "no knob
+#: in v1" belong to the config owner — but the bound itself must not wait
+#: on them: 10 MB per file, five files, a 60 MB ceiling in total.
+_RUNTIME_LOG_MAX_BYTES: Final[int] = 10 * 1024 * 1024
+_RUNTIME_LOG_BACKUP_COUNT: Final[int] = 5
+
+
+class _RotatingRuntimeLog:
+    """A file-like facade over a :class:`RotatingFileHandler` (INV-10 F-4).
+
+    Both halves of the logging stack need a *stream* — structlog's
+    ``PrintLoggerFactory(file=...)`` and stdlib's ``StreamHandler(stream=...)``
+    — while size-based rotation is a ``logging.Handler`` behaviour. This
+    facade gives both halves the one object: every ``write`` routes through
+    the handler's ``handle`` (rollover check included), so the file the TUI's
+    F12 drawer reads is always the current log and the older ones roll to
+    ``runtime.log.1`` .. ``runtime.log.N``, capped at the backup count. The
+    handler's terminator is emptied — the writers being adapted already
+    supply their own newlines (structlog's renderer output and stdlib's
+    ``StreamHandler`` terminator), and a second one would double-space the
+    file — so bytes pass through exactly as written.
+    """
+
+    def __init__(self, path: Path, *, max_bytes: int, backup_count: int) -> None:
+        self._handler = RotatingFileHandler(
+            path, maxBytes=max_bytes, backupCount=backup_count, encoding="utf-8"
+        )
+        self._handler.setFormatter(logging.Formatter("%(message)s"))
+        self._handler.terminator = ""
+
+    def write(self, text: str) -> int:
+        record = logging.LogRecord(
+            name="paa.cli.chat",
+            level=logging.INFO,
+            pathname=__file__,
+            lineno=0,
+            msg=text,
+            args=None,
+            exc_info=None,
+        )
+        self._handler.handle(record)
+        return len(text)
+
+    def flush(self) -> None:
+        self._handler.flush()
+
+    def isatty(self) -> bool:
+        return False
+
+    def close(self) -> None:
+        self._handler.close()
+
 
 #: Holds the TUI's runtime-log file handle open for the process lifetime —
 #: structlog writes to whatever stream it was last configured with, and a
@@ -92,20 +150,44 @@ def _parse_session_id(value: str | None) -> uuid.UUID | None:
         raise typer.Exit(1) from None
 
 
-def _resolved_settings(model: str | None) -> Settings:
-    """Process settings with the ``--model`` override applied to the chat slot.
+def _resolved_settings(model: str | None) -> tuple[Settings, str]:
+    """Process settings with the chat-model resolution applied (issue #56).
+
+    Returns the settings *and* the source that chose the chat model. The
+    documented precedence lives in :func:`paa.config.resolve_chat_model`
+    (``--model`` > ``PAA_CHAT__MODEL`` > ``PAA_MODELS__LOCAL_PROVIDER`` >
+    the echo default), so the attribution printed here and carried into the
+    wiring cannot drift apart.
 
     The copy is detached from the cached settings (``get_settings`` is
     ``lru_cache``d and its return value is shared) so a one-shot command can
     carry an override without writing anything back into the cache.
     """
-    from paa.config import get_settings
+    from pydantic import ValidationError
 
-    base = get_settings()
-    if model is None or model == base.chat.model:
-        return base
-    return base.model_copy(
-        update={"chat": base.chat.model_copy(update={"model": model})}
+    from paa.config import get_settings, resolve_chat_model
+
+    try:
+        base = get_settings()
+    except ValidationError as exc:
+        # A configuration error the operator caused is not a crash, and a
+        # traceback for "you set PAA_API_HOST to a public address" tells
+        # them less than the message the validator wrote. The root
+        # callback defers exactly this refusal to the command that needs
+        # the settings (main's ``_settings_or_refuse`` discipline, local
+        # here because the import graph is one-way: ``main`` imports the
+        # chat sub-app, never the reverse).
+        detail = "; ".join(str(err.get("msg", "")) for err in exc.errors())
+        console.print(f"[red]invalid configuration:[/red] {detail}")
+        raise typer.Exit(1) from exc
+    effective, source = resolve_chat_model(model, base.chat, base.models)
+    if effective == base.chat.model:
+        return base, source
+    return (
+        base.model_copy(
+            update={"chat": base.chat.model_copy(update={"model": effective})}
+        ),
+        source,
     )
 
 
@@ -170,6 +252,7 @@ async def _run_tui(
     *,
     start_on_console: bool = False,
     theme: Theme | None = None,
+    model_source: str | None = None,
 ) -> None:
     """Build the runtime, wire the chat surface, run the Textual app.
 
@@ -183,7 +266,9 @@ async def _run_tui(
 
     runtime = await Runtime.build(settings)
     try:
-        wiring = ChatWiring.from_runtime(runtime, settings=settings.chat)
+        wiring = ChatWiring.from_runtime(
+            runtime, settings=settings.chat, model_source=model_source
+        )
         _redirect_runtime_logs_to_file(wiring.home)
         chat_app = ChatApp(
             wiring,
@@ -206,6 +291,9 @@ def _redirect_runtime_logs_to_file(home: Path | None) -> None:
     into the middle of the painted screen. The file keeps the trace the F12
     drawer promises (the journal stays the chat surface's own event stream;
     this file is the substrate's) without touching the operator's terminal.
+    The stream is the rotating facade (INV-10 F-4): the trace is bounded
+    (``_RUNTIME_LOG_MAX_BYTES`` x backup count), not an append-only file
+    that grows for as long as the daemon-lived session runs.
 
     Boot diagnostics printed *before* this redirect already went to stderr —
     visible, honest, and finished before the first paint. No home means no
@@ -219,7 +307,11 @@ def _redirect_runtime_logs_to_file(home: Path | None) -> None:
     try:
         logs = home / "logs"
         logs.mkdir(parents=True, exist_ok=True)
-        _log_handle = (logs / "runtime.log").open("a", encoding="utf-8")
+        _log_handle = _RotatingRuntimeLog(
+            logs / "runtime.log",
+            max_bytes=_RUNTIME_LOG_MAX_BYTES,
+            backup_count=_RUNTIME_LOG_BACKUP_COUNT,
+        )
     except OSError:
         return  # unwritable home: stderr stays, the turn must not pay for it
     configure_logging(stream=_log_handle)
@@ -244,8 +336,8 @@ def chat(
     model: str | None = typer.Option(
         None,
         "--model",
-        help="Registry model name backing the turns. Default: PAA_CHAT__MODEL, "
-        "which is 'echo' (offline, deterministic).",
+        help="Registry model name backing the turns. Precedence: this flag > "
+        "PAA_CHAT__MODEL > PAA_MODELS__LOCAL_PROVIDER > 'echo' (offline).",
     ),
     open_console: bool = typer.Option(
         False,
@@ -286,13 +378,34 @@ def chat(
         raise typer.Exit(2)
 
     parsed_session = _parse_session_id(session)
-    settings = _resolved_settings(model)
+    settings, model_source = _resolved_settings(model)
     _check_model(settings)
 
     if plain:
+        # The plain door's own refusal arm (issue #127): run_plain_session
+        # builds the runtime inside the loop thread and re-raises substrate
+        # failures out here, so the same tuple the TUI door uses applies —
+        # a boot failure is a refusal on both surfaces.
+        from pydantic import ValidationError
+
+        from paa.core.errors import PaaError
         from paa.tui.chat.plain import run_plain_session
 
-        run_plain_session(settings, session_id=parsed_session)
+        try:
+            run_plain_session(
+                settings, session_id=parsed_session, model_source=model_source
+            )
+        except KeyboardInterrupt:
+            console.print("[dim]left paa chat[/dim]")
+        except (
+            PaaError,
+            ConnectionError,
+            TimeoutError,
+            RuntimeError,
+            ValidationError,
+        ) as exc:
+            console.print(f"[red]chat failed to start:[/red] {exc}")
+            raise typer.Exit(1) from exc
         return
 
     # The theme resolves on the TUI path only, after the plain early-return
@@ -312,6 +425,10 @@ def chat(
         )
         raise typer.Exit(1)
 
+    from pydantic import ValidationError
+
+    from paa.core.errors import PaaError
+
     try:
         asyncio.run(
             _run_tui(
@@ -319,7 +436,23 @@ def chat(
                 parsed_session,
                 start_on_console=open_console,
                 theme=selected_theme,
+                model_source=model_source,
             )
         )
     except KeyboardInterrupt:  # pragma: no cover — the TUI handles Ctrl+C itself
         console.print("[dim]left paa chat[/dim]")
+    except (
+        PaaError,
+        ConnectionError,
+        TimeoutError,
+        RuntimeError,
+        ValidationError,
+    ) as exc:
+        # The surfaces' no-traceback contract, the acp door's tuple: a
+        # startup substrate failure (runtime build, wiring, app mount) is
+        # a refusal, not a crash report. The TUI's own turn loop handles
+        # its errors in place; this arm is the boot path. The settings
+        # validator's class is here for the mid-boot revalidation case —
+        # a config error is a config error wherever it surfaces.
+        console.print(f"[red]chat failed to start:[/red] {exc}")
+        raise typer.Exit(1) from exc

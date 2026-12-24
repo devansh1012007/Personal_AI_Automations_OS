@@ -48,12 +48,15 @@ from paa.marketplace.specialist_installer import (
     SpecialistInstallOutcome,
     SpecialistRefusal,
     SpecialistReviewApprover,
+    _bare_digest,
     _payload_digest,
 )
 from paa.marketplace.specialist_package import (
     MANIFEST_SCHEMA_VERSION,
     SpecialistDeclaration,
 )
+from paa.sandbox.base import IsolationLevel
+from paa.sandbox.dryrun_backend import DryRunSandbox
 from paa.sandbox.subprocess_backend import SubprocessSandbox
 from paa.storage.relational.database import Database
 from paa.validation.ast_scanner import AstSecurityScanner
@@ -261,6 +264,11 @@ class TestTheHappyPath:
 
         row = await _row(db)
         assert row is not None
+        # The C1 digest column: the row persists the .paapkg digest — the
+        # resolution/revocation/gate-10 key — in the bare shape the manifest
+        # layer consults with, not the framed ``v2:`` spelling.
+        assert row["package_digest"] == _bare_digest(report.package_digest)
+        assert len(row["package_digest"]) == 64
         declaration = SpecialistDeclaration.parse(
             json.loads(row["declaration"])
         )
@@ -324,10 +332,11 @@ class TestTheRefusalMatrix:
         kp_public = package.manifest.publisher_key
         if trusted_key:
             await _trust_key(db, kp_public)
+        sandbox = over.pop("sandbox", SubprocessSandbox())
         installer = SpecialistInstaller(
             db,
             scanner=AstSecurityScanner(),
-            sandbox=SubprocessSandbox(),
+            sandbox=sandbox,
             home=tmp_path / "home",
             approver=_human_approver(),
             **over,
@@ -545,6 +554,38 @@ class TestTheRefusalMatrix:
         report = await self._install(tmp_path, db, package)
         assert report.refusal_code is SpecialistRefusal.PERMISSION_OVERBROAD
         assert "the host mandate" in (report.reason or "")
+
+    async def test_docker_smoke_uses_the_worker_image_python(
+        self, tmp_path: Path, db: Database
+    ) -> None:
+        class DockerLikeDryRunSandbox(DryRunSandbox):
+            @property
+            def name(self) -> str:
+                return "docker"
+
+            @property
+            def isolation_level(self) -> IsolationLevel:
+                return IsolationLevel.NAMESPACE
+
+            def python_interpreter(self) -> str:
+                # The real DockerBackend returns the worker image's own
+                # interpreter (see sandbox/docker_backend.py); the smoke
+                # test routes through that contract, so the fixture must
+                # mirror it rather than the host default.
+                return "python3"
+
+        kp = generate_keypair()
+        sandbox = DockerLikeDryRunSandbox()
+        report = await self._install(
+            tmp_path,
+            db,
+            _package(kp.private_b64, kp.public_b64),
+            sandbox=sandbox,
+        )
+
+        assert report.installed, report.reason
+        assert sandbox.last_invocation is not None
+        assert sandbox.last_invocation["command"][0] == "python3"
 
     async def test_a_failed_smoke_refuses(
         self, tmp_path: Path, db: Database

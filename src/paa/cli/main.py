@@ -32,6 +32,7 @@ from paa import __version__
 from paa.cli.acp import app as acp_app
 from paa.cli.attest import attest_app
 from paa.cli.attest import verify as verify_command
+from paa.cli.backup import backup_app
 from paa.cli.chat import app as chat_app
 from paa.cli.chat import resolve_theme_option
 from paa.cli.coder import register_agent
@@ -46,6 +47,7 @@ from paa.cli.skills import app as skills_app
 from paa.cli.thread import thread_app
 from paa.core.types import ComplexityModality, EventType, PermissionMode
 from paa.ledger.profiles import PROFILE_DIGESTS
+from paa.ledger.recovery import open_task_correlations
 from paa.memory.touch import touch_recalled
 from paa.models.base import redact
 from paa.sandbox.base import collect_sandbox_facts, sandbox_report_rows
@@ -784,6 +786,15 @@ def doctor() -> None:
             table.add_row("vector", type(rt.vector_store).__name__ if rt.vector_store else "none")
             table.add_row("graph", type(rt.graph_store).__name__ if rt.graph_store else "none")
             table.add_row("queue", type(rt.queue).__name__ if rt.queue else "none")
+            # The cold-lake row (issue #54): the runtime degrades a broken
+            # blob store to ``None`` at boot (``runtime.blob_store_unavailable``)
+            # — recovery fidelity only, by design — so a SeaweedFS deployment
+            # whose credentials drifted used to boot "healthy" with nothing on
+            # this table saying why the lake was gone. The row builds through
+            # the same factory the boot sweep and the repositories use, so it
+            # reports what a write would actually meet, and a refusal prints
+            # the error's own details plus the remediation.
+            table.add_row("cold lake", _cold_lake_status(settings.storage))
             table.add_row(
                 "model router",
                 type(rt.model_router).__name__ if rt.model_router else "none",
@@ -816,7 +827,10 @@ def doctor() -> None:
                 "capture cap",
                 f"{settings.effects.max_capture_bytes} bytes per prior state",
             )
-            table.add_row("open tasks", str(len(await rt.ledger.open_correlations())))
+            table.add_row(
+                "open tasks",
+                str(len(await open_task_correlations(rt.ledger, limit=None))),
+            )
             # Mandate basis counts (N2.4, D-8): three separate facts, never
             # folded into one coverage percentage — an implicit mandate is
             # evidence that no authority was recorded, not evidence of one.
@@ -868,17 +882,27 @@ def doctor() -> None:
             # registry *lookup*, deliberately not a network call; a key is
             # reported by its environment-variable NAME only, never a value.
             import importlib.util
-            import os
 
-            from paa.config import dotenv_value
+            from paa.config import (
+                chat_model_source_label,
+                resolve_chat_model,
+                resolved_env_or_dotenv,
+            )
             from paa.models.registry import UnknownProviderError, resolve_spec
 
-            chat_model = settings.chat.model
+            effective_model, model_source = resolve_chat_model(
+                None, settings.chat, settings.models
+            )
+            source_note = chat_model_source_label(model_source)
+            chat_model = effective_model
             if chat_model == "echo":
-                table.add_row(
-                    "chat model",
-                    "echo (offline fallback declared; no network, no key)",
-                )
+                if source_note:
+                    table.add_row("chat model", f"echo ({source_note})")
+                else:
+                    table.add_row(
+                        "chat model",
+                        "echo (offline fallback declared; no network, no key)",
+                    )
             else:
                 try:
                     spec = resolve_spec(chat_model)
@@ -889,21 +913,30 @@ def doctor() -> None:
                         (
                             name
                             for name in spec.api_key_env
-                            if os.environ.get(name) or dotenv_value(name)
+                            if resolved_env_or_dotenv(name)
                         ),
                         None,
                     )
                     if key_row is not None:
-                        table.add_row("chat model", f"{spec.name} ok ({key_row} set)")
+                        table.add_row(
+                            "chat model",
+                            f"{spec.name} ok ({key_row} set; {source_note})",
+                        )
                     elif spec.api_key_env:
                         table.add_row(
                             "chat model",
-                            f"{spec.name} ok (key env {'/'.join(spec.api_key_env)} unset)",
+                            f"{spec.name} ok "
+                            f"(key env {'/'.join(spec.api_key_env)} unset; "
+                            f"{source_note})",
                         )
                     else:
-                        table.add_row("chat model", f"{spec.name} ok (local row; no key env)")
+                        table.add_row(
+                            "chat model",
+                            f"{spec.name} ok "
+                            f"(local row; no key env; {source_note})",
+                        )
             mcp_token_env = settings.mcp.token_env
-            if os.environ.get(mcp_token_env) or dotenv_value(mcp_token_env):
+            if resolved_env_or_dotenv(mcp_token_env):
                 table.add_row(
                     "mcp token env",
                     f"{mcp_token_env} set (initialize must present it)",
@@ -994,6 +1027,62 @@ async def _sandbox_facts(sandbox: Any) -> dict[str, Any]:
     two surfaces is how they *draw* the facts, not how they obtain them.
     """
     return await collect_sandbox_facts(sandbox)
+
+
+def _cold_lake_status(storage: Any) -> str:
+    """Probe the cold-lake store through the runtime's own factory.
+
+    ``paa.storage.coldlake.get_blob_store`` is the one seam every consumer
+    goes through (the boot sweep, the signal and artifact repositories), so
+    the doctor asks it directly: what it answers is what a write would meet.
+    An S3 construction is the boot-time probe itself — ``ensure_bucket`` is
+    part of the store's construction — so a credential drift surfaces here
+    as the same refusal the boot degraded to ``None``, and the row renders
+    the refusal instead of hiding it. The factory is imported lazily, the
+    same way its callers import it, so a laptop install without the ``s3``
+    extra keeps working.
+    """
+    from paa.storage.coldlake import get_blob_store
+
+    try:
+        store = get_blob_store(storage)
+    except Exception as exc:
+        return _cold_lake_failure_status(exc, storage)
+    close = getattr(store, "close", None)
+    if close is not None:
+        close()
+    if storage.backend_coldlake in ("s3", "minio"):
+        return (
+            f"ok — {type(store).__name__} "
+            f"(bucket={storage.s3_bucket}, endpoint={storage.s3_endpoint})"
+        )
+    return f"ok — {type(store).__name__} ({storage.cold_lake_path})"
+
+
+def _cold_lake_failure_status(exc: Exception, storage: Any) -> str:
+    """Render a failed cold-lake construction as the doctor's honest row.
+
+    A refusal (``AccessDenied``) is the issue-#54 shape: the env-var NAMES
+    are named — from the settings, never the values — beside the error's own
+    details (``str(PaaError)`` carries the bucket, the op, the s3_code) and
+    the identity-mismatch reading, so the row is the fix and not just the
+    fact. Everything else keeps the doctor's existing tone: the error, named.
+    """
+    from paa.core.errors import PaaError
+    from paa.storage.coldlake.errors import AccessDenied
+
+    if isinstance(exc, AccessDenied):
+        return (
+            f"refused — {exc}; credential env names "
+            f"{storage.s3_access_key_env}/{storage.s3_secret_key_env} "
+            "(values are never printed) — compare the credentials the client "
+            "signs with against the identity the server loaded; after editing "
+            ".env recreate the compose containers (restart does not re-read .env)"
+        )
+    if isinstance(exc, PaaError):
+        return f"unavailable — {exc}"
+    return f"failed — {type(exc).__name__}: {exc}"
+
 
 
 def _sandbox_adapter_status(sandbox: Any, facts: Mapping[str, Any]) -> str:
@@ -1309,8 +1398,12 @@ def _render_fact_table(rows: list[Fact], title: str) -> None:
 
 memory_app = typer.Typer(
     name="memory",
-    help="Read and query the memory subsystem (facts, search, signals, drain, world-model).",
+    help="Read and query memory (facts, search, signals, drain, world-model, conflicts).",
 )
+
+from paa.cli.memory_conflicts import app as memory_conflicts_app  # noqa: E402
+
+memory_app.add_typer(memory_conflicts_app, name="conflicts")
 
 
 @memory_app.command("facts")
@@ -1363,10 +1456,104 @@ def search(
     _run(_run_with_runtime(_do))
 
 
+#: Rendered-char ceilings for the default ``memory signals`` table. Six
+#: columns of full ISO timestamps (32 chars each) plus an unbounded
+#: external_id overflow an 80-column terminal, where rich crops every
+#: cell to ``…`` and only the id column stays usable (issue #143). The
+#: default view fits: 8 + 12 + 16 + 11 + 16 content chars plus the table's
+#: box and padding stays at 79 of 80 columns. Status needs all 11 chars
+#: (``unprocessed``/``quarantined`` are the schema CHECK's longest values,
+#: so a legitimate status never truncates — the bound only stops a corrupt
+#: row from blowing the layout). ``--wide`` and ``--json`` carry the
+#: unbounded values.
+_SIGNAL_ID_CHARS = 8
+_SIGNAL_CHANNEL_CHARS = 12
+_SIGNAL_EXTERNAL_ID_CHARS = 16
+_SIGNAL_STATUS_CHARS = 11
+
+#: The one-character cut marker for bounded cells, the house style's marker
+#: (pipelines/journal.py previews, backup/verifier.py digest cuts). Bracket-
+#: free by nature, so the console's markup parser cannot consume it.
+_SIGNAL_CUT = "…"
+
+
+def _bounded_cell(value: str, limit: int) -> str:
+    """Cut ``value`` to ``limit`` rendered chars, marking the cut with ``…``.
+
+    Head and tail survive — a tail is usually what identifies an external
+    id (serial numbers live at the end), so a bounded value stays greppable
+    — and the marker keeps the cut honest rather than silent. Deterministic:
+    the same value and limit always render the same string.
+    """
+    if len(value) <= limit:
+        return value
+    keep = limit - len(_SIGNAL_CUT)
+    head = keep - keep // 2
+    tail = keep // 2
+    return f"{value[:head]}{_SIGNAL_CUT}{value[len(value) - tail:]}"
+
+
+def _compact_signal_time(value: Any) -> str:
+    """Render a stored signal timestamp at minute precision, ``2026-12-21 13:04``.
+
+    ``from_iso`` accepts both shapes the column has on the two substrates
+    (the TEXT ISO string SQLite hands back and the ``datetime`` a Postgres
+    ``TIMESTAMPTZ`` column does), so the default view renders the same on
+    both. A value that does not parse is returned verbatim: a row whose
+    timestamp cannot be parsed is exactly the row an operator needs to see
+    uncut, not fabricated into something plausible.
+    """
+    # Imported here rather than at module top (the ``_do``-body lazy-import
+    # style this file already uses for ``FactRepository`` and friends): one
+    # top-level import line would shift every ``path:line`` citation into
+    # this 2,300-line file by one, and the import cost is one sys.modules
+    # hit per row after the first.
+    from paa.storage.relational.database import from_iso
+
+    try:
+        moment = from_iso(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return moment.strftime("%Y-%m-%d %H:%M")
+
+
+def _signal_json_time(value: Any) -> str | None:
+    """A stored signal timestamp as the ISO string the ``--json`` door prints.
+
+    SQLite stores the column as TEXT and hands the string back verbatim —
+    "as stored" means pass-through. A Postgres ``TIMESTAMPTZ`` column hands
+    back a ``datetime``, which ``json.dumps`` refuses outright, so it is
+    normalised through ``to_iso`` (the substrate's own serialisation) and
+    the record is the same shape on both substrates. ``None`` — the
+    unprocessed row's ``processed_at`` — stays ``null`` in the output.
+    """
+    if value is None:
+        return None
+    # Same lazy-import reason as ``_compact_signal_time`` above.
+    from paa.storage.relational.database import from_iso, to_iso
+
+    if isinstance(value, str):
+        return value
+    return to_iso(from_iso(value))
+
+
 @memory_app.command("signals")
 def signals(
     status: list[str] = typer.Option(
         None, "--status", "-s", help="Filter by sync_status (repeatable)."
+    ),
+    wide: bool = typer.Option(
+        False,
+        "--wide",
+        help=(
+            "Full-detail table: the full id, ISO timestamps, uncut "
+            "external_id, and the processed_at column. Needs a wide terminal."
+        ),
+    ),
+    as_json: bool = typer.Option(
+        False,
+        "--json",
+        help="Print the signals as JSON (takes precedence over --wide).",
     ),
 ) -> None:
     """List cold-lake signals and their processing status."""
@@ -1393,8 +1580,58 @@ def signals(
             + " ORDER BY received_at DESC, id DESC LIMIT 50",
             params,
         )
+        if as_json:
+            # Machine door (the same door ``record``/``thread``/``observe``
+            # open): the six SQL columns the query selected, field order
+            # fixed by the SELECT. The id is ``str()``-ed and the stamps go
+            # through ``_signal_json_time`` because the server substrate
+            # hands back a ``UUID`` and ``datetime`` objects, which
+            # ``json.dumps`` refuses. Zero rows is an empty list, not
+            # prose — a caller parsing this output must never have to
+            # branch on wording.
+            console.print_json(
+                json.dumps(
+                    [
+                        {
+                            "id": str(r["id"]),
+                            "channel": r["channel"],
+                            "external_id": r["external_id"],
+                            "sync_status": r["sync_status"],
+                            "received_at": _signal_json_time(r["received_at"]),
+                            "processed_at": _signal_json_time(r["processed_at"]),
+                        }
+                        for r in rows
+                    ]
+                )
+            )
+            return
         if not rows:
             console.print("[dim]no signals[/dim]")
+            return
+        if wide:
+            # --wide is the operator's explicit choice to spend width: the
+            # full-detail table, id included and nothing cut, which is
+            # exactly the table that overflows an 80-column terminal
+            # (issue #143).
+            table = Table(
+                "id",
+                "channel",
+                "external_id",
+                "status",
+                "received_at",
+                "processed_at",
+                title="cold-lake signals",
+            )
+            for r in rows:
+                table.add_row(
+                    str(r["id"]),
+                    str(r["channel"]),
+                    str(r["external_id"] or "-"),
+                    str(r["sync_status"]),
+                    str(r["received_at"]),
+                    str(r["processed_at"] or "-"),
+                )
+            console.print(table)
             return
         table = Table(
             "id",
@@ -1402,19 +1639,25 @@ def signals(
             "external_id",
             "status",
             "received_at",
-            "processed_at",
             title="cold-lake signals",
         )
         for r in rows:
             table.add_row(
-                str(r["id"])[:8],
-                str(r["channel"]),
-                str(r["external_id"] or "-"),
-                str(r["sync_status"]),
-                str(r["received_at"]),
-                str(r["processed_at"] or "-"),
+                str(r["id"])[:_SIGNAL_ID_CHARS],
+                _bounded_cell(str(r["channel"]), _SIGNAL_CHANNEL_CHARS),
+                _bounded_cell(str(r["external_id"] or "-"), _SIGNAL_EXTERNAL_ID_CHARS),
+                _bounded_cell(str(r["sync_status"]), _SIGNAL_STATUS_CHARS),
+                _compact_signal_time(r["received_at"]),
             )
         console.print(table)
+        # processed_at is deliberately not a default column (``status``
+        # already answers "has it been processed?"), and bounded cells are
+        # cuts — say where the full values live instead of letting the
+        # omission read as "there is no more detail".
+        console.print(
+            "[dim]--wide shows processed_at and full values; "
+            "--json is machine-readable[/dim]"
+        )
 
     _run(_run_with_runtime(_do))
 
@@ -1863,6 +2106,17 @@ app.add_typer(profile_app, name="profile")
 # whole ledger. Defined beside the other commands, registered here with
 # the rest of the groups.
 app.add_typer(ledger_app, name="ledger")
+
+# ``paa backup`` is a group because portability (spec §6.1) is three verbs
+# over one directory format (``paa-backup/1``, INV-09): ``export`` writes
+# the set (snapshot-cut tables + blobs + files, secrets excluded by path
+# and by shape), ``import`` restores it into an empty install idempotently
+# at every durable boundary (fault class 10), and ``verify`` checks a set
+# against its own manifest offline. The ledger's own JSONL consumer-view
+# door (``paa ledger export``) is deliberately separate: two doors, two
+# contracts — the consumer view carries stored digests; the backup set
+# carries the full rows a restore re-seals from.
+app.add_typer(backup_app, name="backup")
 
 
 # ---------------------------------------------------------------------------

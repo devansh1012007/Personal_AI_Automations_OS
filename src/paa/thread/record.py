@@ -137,6 +137,19 @@ class Segment(BaseModel):
     stamped here so ``paa thread show`` sees it without reading the ledger.
     A resume that needed no acknowledge carries ``None``.
     """
+    approve_for_me: bool = False
+    """Whether this stint ran under the explicit Codex approval-preset opt-in.
+
+    Set only when the caller passed ``--approve-for-me`` on a codex segment:
+    the argv took the approval preset (``--approve-for-me``, no explicit
+    sandbox flag) instead of the default ``-s workspace-write`` posture. The
+    same opt-in is journaled on the stint's ``THREAD_SEGMENT_STARTED`` row —
+    the decision is a recorded fact, never free-text optimism — and this
+    stamp is the fast handle's half, so ``paa thread show`` answers what
+    posture a stint took without reading the ledger. ``False`` is the
+    default posture (and the value on records written before the stamp
+    existed).
+    """
     ended_at: str | None = None
     ended_reason: str | None = None
     exit_code: int | None = None

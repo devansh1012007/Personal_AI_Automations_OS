@@ -461,36 +461,61 @@ class EventType(str, enum.Enum):
     #     delegated_write_domain_digest, manifest_digest, evidence_tier_cap,
     #     bypass_paths, budget_reservation_key, timeout_s, started_at}
     #   SUBAGENT_CHILD_FINISHED         {…the STARTED identity keys…,
-    #     evidence_tier_achieved, result_digest?, worktree_before_digest?,
-    #     worktree_after_digest?, bypass_paths, budget_authority,
-    #     usage_note?, started_at, ended_at, timed_out, cancelled,
-    #     exit_state, detail}
+    #     evidence_tier_achieved, result_digest?, transcript_digest?,
+    #     record_run_dir?, record_bundle_digest?, worktree_before_digest?,
+    #     worktree_after_digest?, bypass_paths, budget_authority, usage_note?,
+    #     usage?, started_at, ended_at, timed_out, cancelled, exit_state, detail}
     #   SUBAGENT_CHILD_FAILED           {…, evidence_tier_achieved?,
+    #     transcript_digest?, budget_authority, resume_policy, parked, detail}
+    #   SUBAGENT_CHILD_OUTCOME_UNKNOWN  {…, transcript_digest?,
     #     budget_authority, resume_policy, parked, detail}
-    #   SUBAGENT_CHILD_OUTCOME_UNKNOWN  {…, budget_authority, resume_policy,
-    #     parked, detail}
+    #   SUBAGENT_CHILD_USAGE_LATE       {…the STARTED identity keys…,
+    #     usage, usage_digest, received_at}
     #
     # The §5.4 invocation-record bindings (additive keys over the v1 rows):
     # granted_capabilities and delegated_write_domain_digest journal the
-    # exercised authority the orchestrator's `_exercised_child_authority`
-    # derived for the ASSIGNED row — one derivation, journaled twice, never
-    # a second set-difference; the domain digest is the repo's inline hex
-    # sha256 over the newline-joined sorted domains; manifest_digest is the
-    # inline hex sha256 over the manifest's canonical JSON (sorted declared
-    # fields, frozensets as sorted lists — recomputable from the registry's
-    # row). The terminal rows repeat the STARTED identity keys and add
-    # budget_authority — the assignment's EnforcementObligations
-    # spend_enforced_by (ADR-0060 §4) — and usage_note when the adapter
-    # reported usage, honest-absent otherwise.
+    # ASSIGNED row's exercised authority — `_exercised_child_authority`,
+    # one derivation journaled twice, never a second set-difference; the
+    # domain digest is inline hex sha256 over newline-joined sorted domains;
+    # manifest_digest is inline hex sha256 over the manifest's canonical
+    # JSON (sorted declared fields, frozensets as sorted lists —
+    # recomputable from the registry's row). The terminal rows repeat the
+    # STARTED identity keys and add budget_authority — the obligations'
+    # spend_enforced_by (ADR-0060 §4) — usage_note when reported;
+    # usage? (T-307, INV-06 §(c)) — the typed attestation's verbatim
+    # rendering (prompt/completion/total tokens, None preserved per side,
+    # plus the reported/estimated/unavailable provenance label);
+    # transcript_digest? (C5, INV-07 Option A) and record_run_dir?/
+    # record_bundle_digest? (T3) ride any result-bearing row — all
+    # additive, honest-absent.
     #
     # An unknown external outcome is recorded, never retried: the FAILED and
     # OUTCOME_UNKNOWN rows carry the grant's ``resume_policy`` (none|park)
     # and the ``parked`` fact, and no code path automatically re-executes a
     # parked invocation (spec §5.5).
+    #
+    # SUBAGENT_CHILD_USAGE_LATE (T-307's design; the member is T-309's
+    # half, the emission site is the orchestrator owner's) is the
+    # late-usage correction row: a usage record arriving AFTER the child's
+    # terminal row is evidence, never a charge — the settle is settle-once
+    # (reconcile is idempotent; re-opening it would double count), so the
+    # row journals the attested usage verbatim under the same ``usage``
+    # rendering the terminal row uses, plus the canonical-JSON digest of
+    # that rendering (usage_digest) and the arrival instant (received_at).
+    # Its discriminator embeds the usage digest —
+    # ``subagent-child:<child_task_id>:usage-late:<digest>`` — so an
+    # identical redelivery appends the same discriminator and dedupes
+    # under the ADR-0008 key, while a *different* late record for one
+    # invocation journals as its own row (distinct evidence). Like its
+    # four siblings it is informational, never lifecycle, and never in
+    # TERMINAL_EVENTS; ledger/replay.py's _NO_PHASE_CHANGE claims it, so
+    # the fold projects the row silently — no TaskProjection.unknown_events
+    # entry, no per-row warning; replay never aborts.
     SUBAGENT_CHILD_STARTED = "SUBAGENT_CHILD_STARTED"
     SUBAGENT_CHILD_FINISHED = "SUBAGENT_CHILD_FINISHED"
     SUBAGENT_CHILD_FAILED = "SUBAGENT_CHILD_FAILED"
     SUBAGENT_CHILD_OUTCOME_UNKNOWN = "SUBAGENT_CHILD_OUTCOME_UNKNOWN"
+    SUBAGENT_CHILD_USAGE_LATE = "SUBAGENT_CHILD_USAGE_LATE"
 
     # -- thread control plane (W7 C7.5, ADR-0046 pattern) -------------------
     # Thread events are the audit record of the local-first control plane:

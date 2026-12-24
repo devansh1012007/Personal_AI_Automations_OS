@@ -7,7 +7,7 @@
 - **Main responsibility:** The `paa` Typer command line — the primary human entry point; every command except `serve` is one-shot (build Runtime, do one thing, print, close).
 - **Architectural layer:** Edge
 - **Entrypoints:** `cli/main.py:app` (Typer), `cli/coder.py:register_agent` (`paa agent`), `cli/chat.py:app` (`paa chat`), `cli/mcp.py:app` (`paa mcp`)
-- **Public interfaces:** `app` (`cli/main.py:59`), `register_agent` (`cli/coder.py:85`), `observe` (`cli/observe.py:136`), `record_app` (`cli/record.py:37`)
+- **Public interfaces:** `app` (`cli/main.py:60`), `register_agent` (`cli/coder.py:107`), `observe` (`cli/observe.py:136`), `record_app` (`cli/record.py:39`)
 - **Other modules that depend on it:** `runtime.py` (all commands build `Runtime`), `coder/agent.py` (`paa agent`)
 
 ## Purpose and responsibilities
@@ -40,22 +40,25 @@ the command is inherently long-running):
 
 | Command | Home | Behavior |
 |---|---|---|
-| `paa memory <sub>` | `memory_app` (`cli/main.py:1186`) | `facts`/`search`/`signals`/`drain`/`world-model` reads over the memory subsystem |
+| `paa memory <sub>` | `memory_app` (`cli/main.py:1376`) | `facts`/`search`/`signals`/`drain`/`world-model` plus `conflicts list|resolve` for human contradiction review |
 | `paa observe -- <cmd>` | `cli/observe.py:136` | The T1 observer: run one CLI in a workspace, leave a `paa-observe-bundle/1` with the manifest diff, git changes and transcript (SPEC 2 W7) |
-| `paa record run -- <cmd>` | `cli/record.py:83` | The flight recorder (SPEC 2 W7 C7.3): the harness under a real SandboxSession, tool calls through the MCP policy proxy, the attested bundle at close |
-| `paa record verify <run-dir>` | `cli/record.py:322` | The flight record's own verifier: schema, sequence, every chain link, summary, torn tail, finalised |
-| `paa chat` | `cli/chat.py:229` | The chat surface (SPEC 2 §3.1 C4.4): Textual TUI, or `--plain` for terminals without the `[tui]` extra; `--session`/`--resume` name a lineage; `--model` overrides `PAA_CHAT__MODEL`; `--theme <name>` picks the palette (W9B-4 — builtins or `PAA_HOME/themes/<name>.toml`; the plain loop refuses the flag, it has no palette) |
+| `paa record run -- <cmd>` | `cli/record.py:115` | The flight recorder (SPEC 2 W7 C7.3): the harness under a real SandboxSession, tool calls through the MCP policy proxy, the attested bundle at close |
+| `paa record verify <run-dir>` | `cli/record.py:359` | The flight record's own verifier: schema, sequence, every chain link, summary, torn tail, finalised |
+| `paa chat` | `cli/chat.py:257` | The chat surface (SPEC 2 §3.1 C4.4): Textual TUI, or `--plain` for terminals without the `[tui]` extra; `--session`/`--resume` name a lineage; `--model` overrides `PAA_CHAT__MODEL`; `--theme <name>` picks the palette (W9B-4 — builtins or `PAA_HOME/themes/<name>.toml`; the plain loop refuses the flag, it has no palette) |
 | `paa mcp serve` | `cli/mcp.py:139` | The stdio MCP server (SPEC 2 §3.1 C4.5): JSON-RPC 2.0 over stdin/stdout, spawned by the MCP client; the session is journalled as a `builtin.mcp-host` pipeline run (W9-C9.4, see [`interfaces/mcp-server.md`](../interfaces/mcp-server.md)) |
 
-All one-shot commands use `_build_runtime(run_recovery=False)` (`cli/main.py:116`) —
+All one-shot commands use `_build_runtime(run_recovery=False)` (`cli/main.py:118`) —
 recovery is opt-in per command (an operator decision, `coder/agent.py:139`);
 `serve` also does not run recovery at build (daemon does it at start, `daemon.py:100`).
 
 ### `paa agent` (`coder.py`)
 `--mode ask|plan|accept_edits|bypass`, `--yes` (auto-approve), `--max-steps`,
-`--allow`/`--deny`, `--resume`, `--list-tools`. Confirm callback: `always_yes`
+`--allow`/`--deny`, `--resume`, `--list-tools`, `--verbose` (print the post-hook
+per-step session transcript), `--timeout <seconds>` (opt-in whole-call bound on
+every provider HTTP request; positive and finite, refused otherwise; overrides
+`PAA_MODELS__CALL_TIMEOUT_SECONDS` for this invocation). Confirm callback: `always_yes`
 under `--yes`, else `prompt_yes` (blocks on `input`; EOF → deny)
-(`cli/coder.py:233` — the callbacks at `:441`/`:447`).
+(`cli/coder.py:306` — the callbacks at `:609`/`:615`).
 
 ### `paa init` — the onboarding wizard (`init_wizard.py`)
 
@@ -77,21 +80,21 @@ the asking half of the boundary (`typer.prompt`/`typer.confirm`); the default
 run is non-interactive and idempotent — a re-run reports what is already set
 and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 1 a step refused (named), 2 usage. The door is registered at the end of
-`cli/main.py:1837` with a lazy import, so no cited line above it moves.
+`cli/main.py:2266` with a lazy import, so no cited line above it moves.
 
 ## Runtime behavior
 
 - `submit` default `run=True` (`cli/main.py:152`).
 - `serve` binds loopback only; `api_host` validator enforced at `Settings`
-  construction (`config.py:1354`).
-- Every command closes the `Runtime` in `finally` (`cli/main.py:209`, `:230`, etc.).
+  construction (`config.py:1474`).
+- Every command closes the `Runtime` in `finally` (`cli/main.py:258`, `:280`, etc.).
 
 ## Failure behavior
 
 - Invalid correlation id → `typer.Exit(1)` (`cli/main.py:1152`).
 - Task not awaiting gate → `PaaError` → printed red, exit 1 (`cli/main.py:574-576`).
-- `paa agent` `PaaError` → `[red]error:[/red]`, exit 1 (`cli/coder.py:302-303`).
-- Unknown mode → printed red, exit 1 (`cli/main.py:945-946`, `cli/coder.py:138-142`).
+- `paa agent` `PaaError` → `[red]error:[/red]`, exit 1 (`cli/coder.py:437-445`).
+- Unknown mode → printed red, exit 1 (`cli/main.py:1217-1219`, `cli/coder.py:169-175`).
 
 ## Modification impact
 
@@ -105,7 +108,29 @@ and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 - Batch commands (`paa submit`/`paa run`) print phase lines rather than
   streaming tokens; the chat surface streams reply deltas (`paa chat`).
 - `paa doctor` isolation level reflects the backend's own declaration
-  (`isolation_level`, never aspirational — `sandbox/base.py:782`).
+  (`isolation_level`, never aspirational — `sandbox/base.py:794`).
+
+## External harness state directories
+
+Thread harness bindings pass only the environment variables named in their
+per-harness allowlist. They do not inherit the full operator environment.
+The sandbox continues to own HOME, PATH, temporary directories and loader
+variables; this keeps scratch files in the workspace and avoids exposing
+unrelated host secrets.
+
+For Codex, the binding forwards OPENAI_API_KEY when set and points CODEX_HOME
+at the operator's configured value or the default ~/.codex. For OpenCode, it
+forwards the XDG config, data, state and cache roots, using the operator's
+values or the standard user-home defaults. These app-specific roots let the
+CLIs reuse their own login/configuration without redirecting generic HOME or
+PATH for every child process. Relative state-root overrides are refused
+because they would resolve against the workspace rather than the operator's
+home.
+
+The external CLI still runs under its own vendor permissions and PAA's
+declared evidence cap; forwarding its app-state path is not a claim that PAA
+mediates the CLI's native tools. Do not use a process-isolated vendor harness
+for untrusted packages.
 
 ## Related documents
 
@@ -114,3 +139,62 @@ and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 - [`modules/coder.md`](coder.md) — `paa agent`.
 - [`interfaces/mcp-server.md`](../interfaces/mcp-server.md) — `paa mcp serve` spawn config and tools.
 - [`operations/deployment-and-runtime.md`](../operations/deployment-and-runtime.md) — `paa serve`.
+
+
+## External thread harness setup
+
+The shipped vendor CLI bindings (Claude Code, Codex and OpenCode) execute
+binaries installed on the host. They cannot run inside the default Docker
+sandbox because the container intentionally does not mount the host's program
+installation. For these bindings, select the process backend explicitly:
+
+```bash
+PAA_SANDBOX__BACKEND=subprocess paa thread run <thread-id> --record
+```
+
+This is an explicit containment trade-off: the segment still runs with its
+workspace jail and resource limits, but process isolation does not provide the
+filesystem or network boundary of Docker. Do not use it for untrusted harnesses.
+
+Vendor facts are version-pinned and checked before a segment starts. The Codex
+binding is currently verified against **0.179.0** (`==0.179.0`); install a
+matching version before running it. On a mismatch the CLI reports both the
+required range and the installed version — the first `X.Y.Z` triple the
+version gate itself parsed from the probe output, wherever in the banner
+the vendor put it (`codex-cli 0.180.0` quotes 0.180.0). The quoted token
+is digits and dots only, by construction of the match, so no markup from
+the probe output can ride into the message; the raw output rides in the
+error's details. No version-range override is currently supported, because
+changing the pin without re-verifying vendor flags and environment facts
+would overstate the binding's guarantees.
+
+### External thread task-completion and Codex approval
+
+A successful thread segment currently proves that the **harness process** exited
+cleanly. It does not prove that the task's requested files or other deliverables
+were produced. The human summary therefore labels the process result as
+`harness_exit` and says `task_completion=unverified`; the JSON result adds the
+same explicit `task_completion` status and explanation. Inspect the workspace
+and segment evidence before treating the requested work as complete.
+
+For Codex segments, `paa thread run --approve-for-me` (or the same option on
+`paa thread swap`) opts into the Codex approval-review preset: the argv passes
+`--approve-for-me` and drops the explicit `-s workspace-write` argument, since
+the preset itself is the sandbox-and-approval posture. It is deliberately
+opt-in, is Codex-only, does not enable PAA mediation of Codex's native tools,
+and does not raise the binding's T1 evidence cap. Without it, PAA passes the
+explicit workspace-write sandbox argument the 2026-12-18 probe verified.
+Honesty note (ADR-0060): the preset flag's presence in the pinned codex-cli
+0.179.0 help is pending re-verification — the binding row's fact comment
+carries the dated record. The opt-in itself is a recorded fact on the evidence
+chain: the segment's `THREAD_SEGMENT_STARTED` row carries an additive
+`approve_for_me` key and the thread record's segment is stamped with it.
+
+### Task counts and audit history
+
+The ledger retains non-terminal chat, coder, pipeline, thread and extension
+histories for inspection. These audit-only lineages are not runnable tasks:
+`paa doctor`, `/health`, the dashboard task table and the stall watchdog
+exclude them from task counts. A lineage that mixes task lifecycle events
+with audit events remains a task. Unknown, empty or unreadable histories are
+kept visible rather than silently hidden.

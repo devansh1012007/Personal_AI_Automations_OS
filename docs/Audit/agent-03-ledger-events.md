@@ -55,13 +55,13 @@ Emitter sites read (with 40–90 lines of context each):
   `_execute_steps`, critique)
 - src/paa/context/allocator.py:270-360 (ATTENTION_ALLOCATED → notify)
 - src/paa/models/router.py:778-889 (MODEL_ESCALATED)
-- src/paa/memory/creator.py:2221-2323 (DRAIN_THROTTLED)
+- src/paa/memory/creator.py:2513-2591 (DRAIN_THROTTLED)
 - src/paa/memory/tier.py:175-254 (TIER_* → row UPDATE)
 - src/paa/mcp/server.py:660-819 (auth refusal, `_handle_call_tool`)
 - src/paa/coder/journal.py:478-661 (before/denied/after + `_blobbed`)
 - src/paa/pipelines/journal.py:214-363 (CallJournal)
 - src/paa/pipelines/packages.py:354-423 (_PackageJournal)
-- src/paa/pipelines/conformance.py:1115-1159 (seed lineage)
+- src/paa/pipelines/conformance.py:1117-1161 (seed lineage)
 - src/paa/chat/session.py:280-349; src/paa/chat/extensions.py:132-200
 - src/paa/thread/journal.py:60-139; src/paa/thread/engine.py:230-299
 - src/paa/evals/runner.py:255-314, 435–455; src/paa/cli/coder.py:200-249
@@ -115,7 +115,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
    lineage exemption, interrupted-call closes, human-gate parking, attempts
    ceiling → abandon, workspace reconcile → rollback, requeue, sweep audit
    event with the "latest event is already a sweep event" suppression rule
-   (recovery.py:1270-1310).
+   (recovery.py:1446-1732).
 8. **All 18 emit sites checked** for (a) ADR-0008 key discipline, (b)
    terminal classification, (c) replay mapping, (d) ledger-before-side-effect:
    - ledger-before-effect holds at: `submit` (TASK_QUEUED before queue
@@ -123,7 +123,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
      (STATE_ROLLBACK_TRIGGERED before failure return, orchestrator.py:614-637),
      tier sweeper (event before row UPDATE, tier.py:216-246), allocator
      (ATTENTION_ALLOCATED before notify, allocator.py:313-350), thread engine
-     (grant + THREAD_CREATED before file write, src/paa/thread/engine.py:298-318), coder
+     (grant + THREAD_CREATED before file write, src/paa/thread/engine.py:798-825), coder
      journal `before` (PROPOSED before permission decision and execution,
      src/paa/pipelines/journal.py:434-468), MCP `tools/call` (PROPOSED → gate → execute →
      outcome, src/paa/mcp/server.py:716-773), pipeline `call_proposed` (src/paa/pipelines/journal.py:338-349),

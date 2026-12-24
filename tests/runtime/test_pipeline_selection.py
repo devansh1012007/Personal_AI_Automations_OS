@@ -157,6 +157,39 @@ async def test_a_one_shot_pipeline_is_refused_loudly_not_run_silently(
     assert "builtin.chat" in excinfo.value.message
 
 
+async def test_a_non_json_manager_goal_refusal_names_the_declared_shape(
+    runtime: Runtime,
+) -> None:
+    """The manager door's refusal embeds the declared goal contract (#139).
+
+    The expected decomposition shape is stated once, on the manager's
+    declaration (``goal_contract``), and this door renders it into the
+    refusal — keeping the pinned "must be the JSON decomposition" phrase
+    and the parser's own position detail — so the error is actionable at
+    the runtime door exactly as at the CLI door.
+    """
+    cid = await runtime.submit("not json at all", pipeline="builtin.manager")
+    with pytest.raises(
+        PaaError, match="must be the JSON decomposition"
+    ) as excinfo:
+        await runtime.run(cid)
+    assert "delegations" in excinfo.value.message
+    assert "example" in excinfo.value.message
+    assert "parse failed" in excinfo.value.message
+    assert "line 1 column 1" in excinfo.value.message
+
+
+async def test_a_non_object_manager_goal_refusal_names_the_same_shape(
+    runtime: Runtime,
+) -> None:
+    """JSON that parses but is not an object embeds the same contract."""
+    cid = await runtime.submit("[1, 2]", pipeline="builtin.manager")
+    with pytest.raises(PaaError, match="must be a JSON object") as excinfo:
+        await runtime.run(cid)
+    assert "delegations" in excinfo.value.message
+    assert "example" in excinfo.value.message
+
+
 async def test_a_task_without_selection_records_no_pipeline_key(
     runtime: Runtime,
 ) -> None:

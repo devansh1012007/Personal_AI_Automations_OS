@@ -62,7 +62,7 @@
 
 **Entry points and execution flow today, with `[FACT file:line]`:**
 - Signal lands: `POST /signals` → `SignalRepository.record` → `cold_lake_signals` row `[FACT src/paa/api/app.py:250-250]`.
-- Daemon drains: `_ingestion_loop` → `creator.run_batch(limit=25)` → `process_signal` per signal `[FACT src/paa/daemon.py:173-191]`.
+- Daemon drains: `_ingestion_loop` → `creator.run_batch(limit=25)` → `process_signal` per signal `[FACT src/paa/daemon.py:239-257]`.
 - Creator extracts: `RuleBasedExtractor.extract` (rule-based, no model) → entity resolution → contradiction check → one transaction commit → embedding enqueue `[FACT src/paa/memory/creator.py:1170-1266]`.
 - Context builds: `ContextGatherer` packs facts mechanically under token budget `[FACT src/paa/context/gatherer.py]`.
 
@@ -76,7 +76,7 @@
 - Contradictions never auto-resolved (creator.py, curator.py).
 
 **Conventions to follow:**
-- CLI: one `@app.command()` per verb, `_build_runtime()` + `try/finally rt.close()` pattern `[FACT cli/main.py:143-177]`.
+- CLI: one `@app.command()` per verb, `_build_runtime()` + `try/finally rt.close()` pattern `[FACT cli/main.py:150-261]`.
 - API: `_admit` backpressure gate, `_parse_uuid`, `response_model` schemas `[FACT api/app.py:92-171]`.
 - Tests: asyncio auto mode, tmp_path fixtures, no session-scoped state (AGENTS.md testing conventions).
 
@@ -91,15 +91,15 @@ Add a `paa memory` CLI command group and four memory API routes (`GET /memory/fa
 
 *Before (signal ingestion → fact):*
 1. Operator POSTs to `/signals` → row in `cold_lake_signals` `[api/app.py:175]`.
-2. Daemon `_ingestion_loop` claims row → `MemoryCreator.run_batch` `[daemon.py:173]`.
+2. Daemon `_ingestion_loop` claims row → `MemoryCreator.run_batch` `[daemon.py:239]`.
 3. `RuleBasedExtractor` produces candidates (no model) `[src/paa/memory/creator.py:499]`.
 4. Entity resolution + contradiction check + one-transaction commit `[creator.py:1359-1505]`.
 5. Fact visible via direct DB query only — no CLI, no API.
 
 *After:*
 1. Steps 1-4 unchanged (rule-based default preserved).
-2. Operator runs `paa memory facts <entity>` or `GET /memory/facts?entity=...` → reads `hot_serving_active_facts` via `FactRepository.query_facts` `[facts.py:948]`.
-3. Operator runs `paa memory search <text>` or `GET /memory/search` → `FactRepository.search_facts_by_text` `[facts.py:1003]`.
+2. Operator runs `paa memory facts <entity>` or `GET /memory/facts?entity=...` → reads `hot_serving_active_facts` via `FactRepository.query_facts` `[facts.py:1240]`.
+3. Operator runs `paa memory search <text>` or `GET /memory/search` → `FactRepository.search_facts_by_text` `[facts.py:1295]`.
 4. Operator runs `paa memory drain` or `POST /memory/drain` → triggers `creator.run_batch` on demand.
 5. Opt-in: `PAA_MODELS__EXTRACTION_MODEL` → LLM-backed `FactExtractor` called by `MemoryCreator` instead of `RuleBasedExtractor` for placed facts.
 6. Context building: `ContextGatherer` uses LLM ranking within budget, mechanical fallback.
@@ -200,7 +200,7 @@ Add a `paa memory` CLI command group and four memory API routes (`GET /memory/fa
 | OpenRouter key in exception chain | `models/router.py` | Key scrubbed; errors carry no chain | existing `test_key_secrecy` |
 | No vector store attached | `creator.py:1084` (`VectorEmbeddingSink`) | Facts stay `pending`; recall degrades, never dies | existing |
 | Memory command with no DB | `cli/main.py` | Clean refusal via `_settings_or_refuse` | C01 |
-| Concurrent drain + daemon drain | `creator.py:1336-1363` (`_claim`) | Atomic claim; second caller gets none | existing |
+| Concurrent drain + daemon drain | `creator.py:1536-1563` (`_claim`) | Atomic claim; second caller gets none | existing |
 | LLM summarizer raises | `src/paa/memory/world_model.py:216-226` | Falls back to deterministic path | C06 |
 
 ---
@@ -211,7 +211,7 @@ Add a `paa memory` CLI command group and four memory API routes (`GET /memory/fa
 
 **Backward compatibility:** Fully backward compatible — all changes additive; rule-based extractor remains default; no config fields change meaning; no CLI commands removed.
 
-**Concurrency and error-handling:** Daemon ingestion loop already isolates one poison signal per batch `[daemon.py:173-191]`; LLM extractor runs inside the same one-transaction-per-signal boundary `[creator.py:1454-1505]`.
+**Concurrency and error-handling:** Daemon ingestion loop already isolates one poison signal per batch `[daemon.py:239-257]`; LLM extractor runs inside the same one-transaction-per-signal boundary `[creator.py:1454-1505]`.
 
 **Performance and cost:** LLM extraction is opt-in; default path unchanged (zero cost, zero latency addition). LLM context ranking bounded by existing token budget.
 
@@ -236,7 +236,7 @@ Add a `paa memory` CLI command group and four memory API routes (`GET /memory/fa
 | ID | Type | Description | Likelihood x impact | Mitigation or how to verify | Owner | Status |
 |---|---|---|---|---|---|---|
 | R1 | risk | LLM extractor hallucinates a fact | medium x high | Containment rules apply (stop on suspicion, quarantine, one transaction); rule-based default unchanged | agent | open |
-| R2 | assumption | OpenRouter reachable when `extraction_model` set | medium x medium | Router already has transport retries + 429 handling `[config.py:605-613]`; failure degrades to error, not crash | agent | open |
+| R2 | assumption | OpenRouter reachable when `extraction_model` set | medium x medium | Router already has transport retries + 429 handling `[config.py:780-787]`; failure degrades to error, not crash | agent | open |
 | R3 | question | Should LLM extraction be per-signal opt-in or global config? | — | Global config field (simpler); per-signal can be added later | operator | open |
 
 **Pre-mortem top causes of failure:**

@@ -13,12 +13,17 @@ Two fake bindings ship in this module — ``fake-alpha`` and ``fake-beta`` —
 each bound to one of the scripts in :mod:`paa.thread.fixtures`. They exist
 so the swap demo is real *offline and deterministically*: two distinct
 command lines, two distinct harness identities, one shared workspace, no
-network, no vendor CLI.
+network, no vendor CLI. A third repo-owned row, ``fake-recorded``, carries
+the suite's only T3 cap: its contained runs under the recorder are
+integration-proven (the adapter's recorder-seam test), so a manifest routed
+through it may honestly claim T3 — the one binding in the registry whose
+cap above T1 is backed by a test rather than a vendor docstring.
 
 The real rows exist too: ``claude-code``, ``codex`` and ``opencode`` — one
 row each, carrying the vendor facts that were verified against the
 installed CLI (ADR-0060 §5): the argv and the names-only ``env_allowlist``
-the installed help provably documents, the ``version_range`` those facts
+— CLI-help names where the installed help documents them, OS-convention
+vendor state roots where it does not — the ``version_range`` those facts
 were checked against, the ``evidence_tier_cap`` the binding can prove (T1
 observed for command bindings — PAA holds the manifest and the worktree
 diff; T2 only where ACP or record-proxy mediation is integration-proven,
@@ -35,6 +40,7 @@ it has not marked is a registry that lies about what it can run.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import sys
@@ -92,17 +98,18 @@ class BindingContext:
 
     Deliberately minimal: the workspace the segment runs in, the thread and
     segment identities (for env markers the harness can attribute its
-    output to), and — since delegated command children route through the
-    same registry — the bounded task brief the invocation carries. A thread
-    segment passes none: the workspace's ``TASK.md`` stays the thread's
-    work order. A binding that needed more than this would be a harness
-    that is not a harness.
+    output to), the bounded task brief delegated command children carry,
+    and the one explicit Codex approval preset opt-in. A thread segment
+    passes no task brief: the workspace's ``TASK.md`` stays the work order.
+    A binding that needed more than this would not be a harness.
     """
 
     workspace: Path
     thread_id: str
     segment_id: str
     task_prompt: str = ""
+    approve_for_me: bool = False
+    """Opt into Codex's automatic approval review for this one segment."""
 
     def __post_init__(self) -> None:
         if len(self.task_prompt) > _MAX_TASK_PROMPT_CHARS:
@@ -145,6 +152,40 @@ def _fake_argv(script_name: str) -> tuple[str, ...]:
     bindings stay honest about where they can and cannot run.
     """
     return (sys.executable, str(_fixture_script(script_name)))
+
+
+def _operator_state_directory(name: str, fallback: Path) -> str:
+    """Resolve one explicitly allowlisted vendor state root on the host.
+
+    The sandbox-owned HOME still points at the workspace. App-specific roots
+    let a trusted, host-installed vendor CLI reuse its login/config without
+    inheriting the operator's entire home or ambient environment.
+    """
+    raw = os.environ.get(name)
+    path = fallback if raw is None or not raw.strip() else Path(raw).expanduser()
+    if not path.is_absolute():
+        raise ThreadError(
+            f"the {name} environment variable must be an absolute path",
+            env_var=name,
+        )
+    return str(path)
+
+
+def _default_allowlisted_env_value(name: str) -> str | None:
+    """Build documented host-state defaults for shipped vendor CLIs."""
+    home = Path.home()
+    defaults = {
+        "CODEX_HOME": home / ".codex",
+        "XDG_CONFIG_HOME": home / ".config",
+        "XDG_DATA_HOME": home / ".local" / "share",
+        "XDG_STATE_HOME": home / ".local" / "state",
+        "XDG_CACHE_HOME": home / ".cache",
+    }
+    fallback = defaults.get(name)
+    if fallback is not None:
+        return _operator_state_directory(name, fallback)
+    value = os.environ.get(name)
+    return value if value is not None and value.strip() else None
 
 
 def _marker_env(context: BindingContext) -> dict[str, str]:
@@ -236,24 +277,43 @@ def _claude_argv(context: BindingContext) -> tuple[str, ...]:
 
 
 def _codex_argv(context: BindingContext) -> tuple[str, ...]:
-    """Codex's non-interactive segment command, per the installed 0.179.0 help.
+    """Codex's non-interactive segment command — two postures, one shape.
 
+    The shape both branches share, per the installed 0.179.0 help:
     ``exec`` with ``--json`` (JSONL events on stdout),
     ``--skip-git-repo-check`` (a thread workspace need not be a repo),
-    ``-s workspace-write`` (codex's own sandbox posture for the work) and
-    ``-C`` pinning its working root to the segment's workspace.
+    ``-C`` pinning its working root to the segment's workspace, and the
+    brief as the trailing prompt. The branches differ on the sandbox
+    posture:
+
+    * the default — ``-s workspace-write``, codex's own sandbox posture
+      for the work, the flag the 2026-12-18 probe verified;
+    * the opt-in — ``context.approve_for_me`` passes ``--approve-for-me``
+      (the approval-review preset) *instead of* the explicit sandbox flag:
+      the preset is itself a sandbox posture, so an explicit ``-s``
+      beside it would be two instructions for one slot.
+
+    Honesty note (ADR-0060): ``--approve-for-me``'s presence in the
+    installed 0.179.0 help has NOT been re-verified — the branch was
+    added 2026-12-23 in an environment with no ``codex`` binary to
+    probe. The row's fact comment carries the dated record.
     """
-    return (
+    argv = [
         _vendor_bin("codex"),
         "exec",
         "--json",
         "--skip-git-repo-check",
-        "-s",
-        "workspace-write",
-        "-C",
-        str(context.workspace),
-        _brief(context),
-    )
+    ]
+    if context.approve_for_me:
+        # The opt-in preset replaces the explicit sandbox posture rather
+        # than riding beside it — the preset itself is the sandbox-and-
+        # approval posture, and the flag's presence in the installed
+        # 0.179.0 help is pending re-verification (row fact comment).
+        argv.append("--approve-for-me")
+    else:
+        argv.extend(["-s", "workspace-write"])
+    argv.extend(["-C", str(context.workspace), _brief(context)])
+    return tuple(argv)
 
 
 def _opencode_argv(context: BindingContext) -> tuple[str, ...]:
@@ -261,7 +321,9 @@ def _opencode_argv(context: BindingContext) -> tuple[str, ...]:
 
     ``run`` with ``--format json`` (raw JSON events). The workspace cwd is
     the segment's; model credentials come from opencode's own provider
-    store, so the row needs nothing forwarded from the operator env.
+    store, reached through the XDG state roots the row's allowlist
+    forwards — the store is opencode's own state, not a named operator
+    env var.
     """
     return (_vendor_bin("opencode"), "run", "--format", "json", _brief(context))
 
@@ -398,7 +460,18 @@ class HarnessBinding:
         return self.argv_factory(context)
 
     def env_for(self, context: BindingContext) -> dict[str, str]:
-        return dict(self.env_factory(context)) if self.env_factory is not None else {}
+        """Build thread markers plus values named by this binding's allowlist.
+
+        Ambient inheritance is deliberately not supported: only the row's
+        declared names cross the sandbox boundary. App-state roots use their
+        vendor defaults when the operator has not supplied an override.
+        """
+        env = dict(self.env_factory(context)) if self.env_factory is not None else {}
+        for name in self.env_allowlist:
+            value = _default_allowlisted_env_value(name)
+            if value is not None:
+                env[name] = value
+        return env
 
     async def verify_installed_version(
         self,
@@ -407,10 +480,21 @@ class HarnessBinding:
         binary: str,
         env: dict[str, str] | None = None,
     ) -> str | None:
-        """Probe the installed CLI in a disposable sandbox before launch."""
+        """Probe the installed CLI in a disposable sandbox before launch.
+
+        A mismatch refusal names the observed version *in its message* — the
+        string the CLI prints unescaped as rich markup — so the token it
+        quotes is the one the gate itself parsed: the first dotted ``X.Y.Z``
+        triple anywhere in the probe output, read by the same parser
+        (:func:`~paa.evals.harnesses.parse_reported_version`) the range
+        check decides on. Digits and dots only, by construction of the
+        match, so no bracket from the output can ride into the message; the
+        raw output keeps riding in the error's details, exactly where it
+        always has.
+        """
         if not self.version_range:
             return None
-        from paa.evals.harnesses import version_in_range
+        from paa.evals.harnesses import parse_reported_version, version_in_range
 
         with tempfile.TemporaryDirectory(prefix="paa-harness-version-") as scratch:
             try:
@@ -430,7 +514,7 @@ class HarnessBinding:
                     error_type=type(exc).__name__,
                 ) from exc
 
-        output = (result.stdout + "\\n" + result.stderr).strip()
+        output = (result.stdout + "\n" + result.stderr).strip()
         if result.timed_out:
             raise ThreadError(
                 "harness version probe timed out", harness=self.name, timeout_seconds=10
@@ -442,19 +526,30 @@ class HarnessBinding:
                 exit_code=result.exit_code,
             )
         try:
-            supported = version_in_range(output, self.version_range)
+            observed = parse_reported_version(output)
         except ValueError as exc:
             raise ThreadError(
                 "harness version probe returned no parseable version",
                 harness=self.name,
                 version_range=self.version_range,
             ) from exc
-        if not supported:
+        # The gate receives the parsed token itself: the first X.Y.Z triple
+        # of a bare triple is the triple, so this is the same decision the
+        # raw output would have produced — and the refusal below quotes, by
+        # construction, the exact version the range was checked against.
+        if not version_in_range(observed, self.version_range):
+            message = (
+                f"installed {self.name!r} harness version {observed} is "
+                f"outside the verified range {self.version_range}; update "
+                "the CLI to a version in that range and retry"
+            )
             raise ThreadError(
-                "installed harness version is outside the verified range",
+                message,
                 harness=self.name,
                 version_range=self.version_range,
+                observed=observed,
                 actual=output[:160],
+                hint=f"required version range: {self.version_range}",
             )
         return output
 
@@ -494,10 +589,13 @@ class HarnessBinding:
             f"the {self.name!r} harness runs from the host install, which the "
             f"{sandbox.name!r} sandbox ({sandbox.isolation_level.name} isolation) "
             "cannot see: its argv names host paths and the child would fail "
-            "to start inside that filesystem view",
+            "to start inside that filesystem view; select the process backend "
+            "with PAA_SANDBOX__BACKEND=subprocess or use a container-visible "
+            "harness binding",
             harness=self.name,
             sandbox=sandbox.name,
             isolation_level=sandbox.isolation_level.name,
+            hint="PAA_SANDBOX__BACKEND=subprocess",
         )
 
 
@@ -571,6 +669,18 @@ CLAUDE_CODE = HarnessBinding(
 #: --help`` and the ``exec`` config docs: ``OPENAI_API_KEY`` (the
 #: ``--with-api-key`` example reads it via ``printenv``) and
 #: ``CODEX_HOME``.
+#:
+#: 2026-12-23 addendum, per ADR-0060 §5 (facts are verified per installed
+#: version, and this comment is the verification record): ``_codex_argv``
+#: grew an opt-in branch — a context with ``approve_for_me`` passes
+#: ``--approve-for-me`` (the approval-review preset) and drops the
+#: explicit ``-s workspace-write``. That flag's presence in the installed
+#: codex-cli 0.179.0 help has NOT been re-verified: the environment that
+#: made the change has no ``codex`` binary on PATH (probed with ``which
+#: codex`` → not found, so no ``codex exec --help`` could be read). The
+#: unconditional flags, the version pin and the env allowlist remain the
+#: 2026-12-18 probe's facts; re-verify the preset flag against an
+#: installed 0.179.0 before relying on the opt-in branch.
 CODEX = HarnessBinding(
     name="codex",
     description=(
@@ -601,11 +711,17 @@ CODEX = HarnessBinding(
 #: mediation against it is not integration-proven, and ADR-0060 §5 asks
 #: for the field names checked against the live spec *and* the installed
 #: CLI before any T2 claim — so the row stays a command binding capped at
-#: T1, with the ``acp`` surface as the named upgrade path. Env: the help's
-#: only env names are the attach-time basic-auth pair
-#: (``OPENCODE_SERVER_USERNAME``/``OPENCODE_SERVER_PASSWORD``); model
-#: credentials ride opencode's own provider store (``opencode
-#: providers``), so the allowlist is honestly empty.
+#: T1, with the ``acp`` surface as the named upgrade path. Env: the
+#: help's only env names are the attach-time basic-auth pair
+#: (``OPENCODE_SERVER_USERNAME``/``OPENCODE_SERVER_PASSWORD``), names
+#: this command binding does not need; the allowlist instead carries
+#: the four XDG state-root names (``XDG_CONFIG_HOME``/``XDG_DATA_HOME``/
+#: ``XDG_STATE_HOME``/``XDG_CACHE_HOME``) — not names the CLI's help
+#: documents, but the OS-convention vendor state directories opencode
+#: keeps its config, auth and cache under, deliberately allowlisted so
+#: a host-installed CLI reuses its own login without inheriting the
+#: operator's entire home or ambient environment. Model credentials
+#: still ride opencode's own provider store (``opencode providers``).
 OPENCODE = HarnessBinding(
     name="opencode",
     description=(
@@ -616,7 +732,12 @@ OPENCODE = HarnessBinding(
     argv_factory=_opencode_argv,
     env_factory=_marker_env,
     host_path_argv=True,
-    env_allowlist=(),
+    env_allowlist=(
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+    ),
     version_range="==1.19.6",
     evidence_tier_cap="T1",
     known_bypass_paths=(
@@ -628,12 +749,39 @@ OPENCODE = HarnessBinding(
     verified_at="2026-12-18",
 )
 
+#: ``fake-recorded``: the offline fake harness whose contained runs are
+#: proven under the recorder — the repo-owned T3 row (INV-07, ADR-0060 §5).
+#: Its argv is deliberately the ``fake-alpha`` fixture (offline,
+#: deterministic, host-interpreter): the row's distinguishing fact is not
+#: the script's behaviour but the evidence claim — runs of this argv
+#: through the live SandboxSession under ``RecorderCore`` (flight record +
+#: observe bundle) are integration-proven to attest T3, and the proof is
+#: the test that runs them
+#: (``tests/agents/test_command_adapter_recorder.py``), which re-verifies
+#: the row's facts on every run of the suite the way the other fakes'
+#: repo-owned facts are re-verified. A cap is the tier the binding can
+#: *prove*; this row's proof exists, the T1-capped rows' does not.
+FAKE_RECORDED = HarnessBinding(
+    name="fake-recorded",
+    description=(
+        "offline fake harness: the recorder-contained run — the fake-alpha "
+        "fixture under the live SandboxSession + flight record + observe "
+        "bundle, integration-proven; command binding, tier cap T3"
+    ),
+    argv_factory=lambda context: _fake_argv("fake-alpha"),
+    env_factory=_marker_env,
+    host_path_argv=True,
+    evidence_tier_cap="T3",
+    verified=True,  # repo-owned facts: the recorder integration test re-proves them
+)
+
 #: The registry itself. Grow-by-one-row: adding a real harness is a named
 #: binding here plus whatever facts its row can verify — nothing else in
 #: the control plane changes.
 _REGISTRY: dict[str, HarnessBinding] = {
     FAKE_ALPHA.name: FAKE_ALPHA,
     FAKE_BETA.name: FAKE_BETA,
+    FAKE_RECORDED.name: FAKE_RECORDED,
     CLAUDE_CODE.name: CLAUDE_CODE,
     CODEX.name: CODEX,
     OPENCODE.name: OPENCODE,

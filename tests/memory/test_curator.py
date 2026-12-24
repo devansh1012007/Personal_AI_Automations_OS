@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from paa.memory.curator import CurationPhase, MemoryCurator
+from paa.memory.domains import MemoryDomain
 from paa.memory.facts import FactRepository
 from paa.storage.relational.database import Database, to_iso, utc_now
 
@@ -73,12 +74,27 @@ class TestEdgePruning:
 
 class TestConsolidation:
     async def test_exact_duplicates_merge(self, db: Database, repo: FactRepository) -> None:
+        """The curator merges duplicates the write path cannot create any more.
+
+        ``add_fact`` collapses an exact duplicate at write time (issue #141),
+        so the rows this phase exists to merge are the ones that arrive by
+        another route: rows written before that collapse, or by a
+        cross-backend import with FK enforcement off. Those are seeded the
+        same way the orphan fixture seeds its danglers — raw rows, bypassing
+        the repository's write path.
+        """
         eid = await repo.upsert_entity("project", "Alpha")
-        original_ids = [
-            await repo.add_fact(eid, "status", "active", confidence=0.9),
-            await repo.add_fact(eid, "status", "active", confidence=0.7),
-            await repo.add_fact(eid, "status", "active", confidence=0.5),
-        ]
+        stamp = to_iso(utc_now())
+        original_ids = []
+        for confidence in (0.9, 0.7, 0.5):
+            fact_id = str(uuid.uuid4())
+            original_ids.append(fact_id)
+            await db.execute(
+                "INSERT INTO hot_serving_active_facts "
+                "(id, entity_id, predicate, object_value, initial_confidence, "
+                " created_at, last_queried_at) VALUES (?,?,?,?,?,?,?)",
+                (fact_id, eid, "status", "active", confidence, stamp, stamp),
+            )
 
         report = await MemoryCurator(db).run_maintenance()
 
@@ -117,6 +133,78 @@ class TestConsolidation:
             "SELECT COUNT(*) FROM hot_serving_active_facts WHERE superseded_by IS NULL"
         )
         assert rows == 2, "the curator auto-resolved a contradiction — it must not"
+
+    async def test_the_reinforced_row_survives_the_consolidation(
+        self, db: Database, repo: FactRepository
+    ) -> None:
+        """The write path and the curator keep the same row.
+
+        ``add_fact`` used to reinforce the *oldest* duplicate while this
+        phase keeps the *highest-confidence* one, so a re-assertion's
+        bump and evidence log landed on a row this phase then retired —
+        the reinforcement never reached the live belief. The write path
+        now mirrors this phase's order, so after a re-assertion and a
+        nightly run the survivor is exactly the row that was reinforced,
+        evidence log and all.
+        """
+        eid = await repo.upsert_entity("project", "Alpha")
+        stamp = utc_now()
+        old_id, strong_id = str(uuid.uuid4()), str(uuid.uuid4())
+        for fact_id, confidence, created in (
+            (old_id, 0.5, stamp),
+            (strong_id, 0.9, stamp + timedelta(seconds=1)),
+        ):
+            await db.execute(
+                "INSERT INTO hot_serving_active_facts "
+                "(id, entity_id, predicate, object_value, initial_confidence, "
+                " created_at, last_queried_at) VALUES (?,?,?,?,?,?,?)",
+                (fact_id, eid, "status", "active", confidence,
+                 to_iso(created), to_iso(created)),
+            )
+
+        reinforced = await repo.add_fact(eid, "status", "active", confidence=0.7)
+        assert reinforced == strong_id, (
+            "the write path reinforced a row this phase would retire"
+        )
+
+        report = await MemoryCurator(db).run_maintenance()
+
+        assert report.duplicates_merged == 1
+        fact = await repo.get_fact(strong_id)
+        assert fact is not None and fact.superseded_by is None, (
+            "the curator retired the row the write path reinforced"
+        )
+        writes = fact.provenance.get("duplicate_writes")
+        assert writes and writes[-1]["confidence"] == pytest.approx(0.7), (
+            "the re-assertion's evidence must live on the surviving row"
+        )
+
+    async def test_cross_domain_duplicates_fold_at_night(
+        self, db: Database, repo: FactRepository
+    ) -> None:
+        """The write path's domain/scope boundary is a write-time choice.
+
+        ``add_fact`` refuses to collapse a differing domain or scope — the
+        caller chose that decay regime and applicability boundary on
+        purpose. This phase's key is ``(entity, predicate, object)``
+        alone, so the nightly run folds such a pair under the broader
+        key. That is the documented consequence of the deliberately
+        stricter write path — the cross-domain duplicate collapses, but
+        only at night — pinned here so the two writers' relationship
+        cannot rot undocumented.
+        """
+        eid = await repo.upsert_entity("project", "Alpha")
+        await repo.add_fact(eid, "status", "active", domain=MemoryDomain.SEMANTIC)
+        await repo.add_fact(eid, "status", "active", domain=MemoryDomain.EPISODIC)
+        assert await repo.count_facts() == 2, "the write path keeps both"
+
+        report = await MemoryCurator(db).run_maintenance()
+
+        assert report.duplicates_merged == 1
+        assert await repo.count_facts() == 1, (
+            "the nightly key must fold the cross-domain pair the write "
+            "path refused to collapse"
+        )
 
 
 class TestOrphans:
@@ -242,6 +330,131 @@ class TestNaiveNowRefused:
         """
         with pytest.raises(ValueError, match="now must be timezone-aware"):
             await MemoryCurator(db).run_maintenance(now=datetime(2026, 1, 1))
+
+
+class _PreviewVectors:
+    """Vector-store double for the reconcile preview: counts, never deletes.
+
+    ``count`` mirrors the daemon suite's fake (a non-empty collection) so the
+    phase's empty-store guard never short-circuits the preview path under
+    test; ``retain_only`` records calls so a test can prove a preview tick
+    never reached the write hook.
+    """
+
+    def __init__(self, stale: int) -> None:
+        self.stale = stale
+        self.count_stale_live: set[str] | None = None
+        self.retain_only_calls: int = 0
+
+    async def count(self, name: str) -> int:
+        return 2
+
+    async def count_stale(self, name: str, live: set[str]) -> int:
+        self.count_stale_live = set(live)
+        return self.stale
+
+    async def retain_only(self, name: str, live: set[str]) -> int:
+        self.retain_only_calls += 1
+        return self.stale
+
+
+class TestReconcilePreview:
+    """Issue #91: the reconcile phase previews its drop volume in dry run.
+
+    The dry-run preview must report the number of points a deleting pass
+    would drop — through the store's read-only ``count_stale`` hook — like
+    every other delete phase, instead of silently reporting 0.
+    """
+
+    async def test_dry_run_reports_the_would_drop_count(
+        self, db: Database, repo: FactRepository
+    ) -> None:
+        fid = await _fact(db, repo, "PreviewLive", "status", "indexed")
+        await db.execute(
+            "UPDATE hot_serving_active_facts SET embedding_status = 'indexed' "
+            "WHERE id = ?",
+            (fid,),
+        )
+
+        fake = _PreviewVectors(stale=3)
+        report = await MemoryCurator(db, vector_store=fake).run_maintenance(dry_run=True)
+
+        assert report.vectors_reconciled == 3
+        assert fake.retain_only_calls == 0  # a preview deletes nothing
+        assert fake.count_stale_live is not None and fid in fake.count_stale_live
+
+    async def test_the_live_set_excludes_superseded_and_unindexed_facts(
+        self, db: Database, repo: FactRepository
+    ) -> None:
+        """Preview and delete share one live-set query; pin its shape so the
+        two halves cannot drift apart."""
+        live = await _fact(db, repo, "Live", "status", "indexed")
+        superseded = await _fact(db, repo, "Chain", "status", "old")
+        pending = await _fact(db, repo, "Pending", "status", "queued")
+        await db.execute(
+            "UPDATE hot_serving_active_facts SET embedding_status = 'indexed' "
+            "WHERE id IN (?, ?)",
+            (live, superseded),
+        )
+        await db.execute(
+            "UPDATE hot_serving_active_facts SET superseded_by = ? WHERE id = ?",
+            (live, superseded),
+        )
+
+        fake = _PreviewVectors(stale=0)
+        await MemoryCurator(db, vector_store=fake).run_maintenance(dry_run=True)
+
+        assert fake.count_stale_live is not None
+        assert live in fake.count_stale_live
+        assert superseded not in fake.count_stale_live
+        assert pending not in fake.count_stale_live
+
+    async def test_a_store_without_count_stale_previews_as_zero(
+        self, db: Database, repo: FactRepository
+    ) -> None:
+        """A store from before the count_stale hook degrades, not errors:
+        the preview reports 0 and the pass still completes (an out-of-tree
+        ``VectorStore`` implementor must not gain a failing maintenance pass).
+        """
+
+        class _OldContractVectors:
+            async def count(self, name: str) -> int:
+                return 2
+
+            async def retain_only(self, name: str, live: set[str]) -> int:
+                return 1
+
+        report = await MemoryCurator(
+            db, vector_store=_OldContractVectors()
+        ).run_maintenance(dry_run=True)
+
+        assert report.vectors_reconciled == 0
+        assert report.completed_fully
+
+    async def test_a_store_outage_during_preview_is_best_effort(
+        self, db: Database, repo: FactRepository
+    ) -> None:
+        """A store outage during preview degrades to no report; the pass
+        completes fully so the maintenance loop advances.
+
+        The daemon only marks the preview done when the pass completed
+        fully, so an error here would brick every later delete phase —
+        the loop would stay in preview forever. Degrade is the contract,
+        the deleting pass's own best-effort guarantee applied to the
+        preview tick.
+        """
+
+        class _ExplodingVectors:
+            async def count(self, name: str) -> int:
+                raise RuntimeError("store unreachable")
+
+        report = await MemoryCurator(
+            db, vector_store=_ExplodingVectors()
+        ).run_maintenance(dry_run=True)
+
+        assert report.errors == 0
+        assert report.vectors_reconciled == 0
+        assert CurationPhase.RECONCILE_VECTORS in report.completed_phases
 
 
 class TestRobustness:

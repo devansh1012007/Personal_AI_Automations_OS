@@ -11,4 +11,4 @@
   6. **Default off.** Nothing runs unattended until each trigger is an explicit config row. The digest is the default outbound; push is reserved for blocked-on-you, failure, and needs-approval cases (config-driven; quiet hours supported).
   7. **v1 shape: single-user, multi-input.** Many channels and triggers, one operator identity. Multi-user tenancy stays behind the gate in `docs/plans/2026-11-27-multi-user-design.md` (single-user daily use must be proven first — G1's spirit).
 - **Consequences:** the ambient module is auditable event-by-event; injection attempts are visible as refused `ELIGIBILITY_DECIDED` rows; the corpus test is the module's honesty lock.
-- **References:** `docs/plans/archive/2026-12-18-ambient-orchestrator.md` §2.2; `docs/plans/archive/2026-11-09-next-spec.md` decision D-1 (archived); `docs/plans/2026-11-27-multi-user-design.md`.
+- **References:** `docs/plans/archive/2026-12-18-ambient-orchestrator.md` §2.2 (archived 2026-12-21); `docs/plans/archive/2026-11-09-next-spec.md` decision D-1 (archived); `docs/plans/2026-11-27-multi-user-design.md`.

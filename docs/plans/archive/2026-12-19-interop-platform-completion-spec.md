@@ -1,10 +1,10 @@
 > **Status:** ARCHIVED 2026-12-21 — fully implemented and merged as PR #70 (merged 2026-12-21, merge commit 35783ab6; wave modules dispatch.py, rpc_host.py, specialist_package/installer/runtime, discovery/negotiation, typed multimodal adapter blocks; harness-conformance report CONFORMANT, routing corpus 50/50). Honestly still owed: the §10.5 vendor OpenCode credential smoke and any operator-gated live evidence; the §16 "no stale documentation anchors" item completes with the 2026-12-21 docs truth sweep. See docs/plans/2026-12-19-paa-master-completion-spec.md.
 # Interoperability Platform Completion Specification
 
-- **Status:** Ready for implementation planning; not yet an implementation approval for every phase.
+- **Status:** Executed 2026-12-18 → 2026-12-21 as the interop campaign; merged as PR #70 (merge commit 35783ab6, 2026-12-21; final head ec78ab40, CI green). §5–§10 are implemented with the named residual debt; the live vendor evidence items (§10.5/§16.7) remain operator-gated. Completion links live in the master spec §5.1–§5.7.
 - **Prepared:** 2026-12-19.
 - **Target branch:** feat/interop-manifest-dispatch-harness-conformance.
-- **Current implementation PR:** #49 — Connect manifest dispatch and OpenCode ACP execution.
+- **Current implementation PR:** #49 (merged 2026-12-19) — the platform completion built on it merged as **PR #70** (35783ab6, 2026-12-21).
 - **Primary decisions:** ADR-0050 through ADR-0053, ADR-0055, ADR-0059, ADR-0060 and ADR-0062. The accepted ADRs outrank this execution spec if a conflict is found.
 - **Purpose:** Give a coding agent and its subagents a bounded, testable plan for finishing the interop platform without weakening PAA's authority, audit, recovery, or evidence guarantees.
 
@@ -52,6 +52,8 @@ The work must be sequenced. Persisted mandate scope and budget enforcement are t
 - Ledger events, mandates, policy profiles, projections and replay: src/paa/core/types.py, src/paa/ledger/profiles.py, src/paa/ledger/replay.py and the existing mandate producer/consumer paths.
 
 ### 2.3 Known limitations that must remain visible
+
+**Post-merge status (2026-12-21, PR #70):** the first eight items below (external dispatch through ChiefOrchestrator, the persisted delegated write-domain, budget enforcement authority, the end-to-end capability contract, call_agent/gate/policy.check on the wire, the specialist package loader, discovery + typed multimodal, and the cross-harness conformance corpus) are implemented and merged; each carries named residual debt — see the master spec §5.1–§5.7 completion links. The last item (live vendor evidence separation) remains operator-gated and unmet.
 
 - ChiefOrchestrator currently dispatches internal Python implementations. External ACP and command harnesses are still launched through thread/ACP paths, not through the orchestrator's manifest dispatch route.
 - The current orchestrator adapts write scope from the active PolicyProfile. This is a compatibility bridge, not a substitute for a first-class delegated write-domain set on the persisted mandate.

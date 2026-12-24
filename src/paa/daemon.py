@@ -12,7 +12,10 @@ boot recovery:
    message reclaimable, so no task is silently dropped.
 3. **The ingestion loop** drains raw signals into hot serving via the memory
    creator, isolating one poison signal from the batch.
-4. **The maintenance loop** runs memory curation on its interval.
+4. **The maintenance loop** runs memory curation on its interval, then a
+   retention tick (spec §6.2's lifecycle, T-306): the two share the loop
+   but not the lock — retention never touches ``hot_serving_active_facts``,
+   so it runs *after* the curation pass, outside ``_curation_lock``.
 5. **The reflection loop** runs the weekly reflection pass when due, serialized
    after the maintenance prune by a shared lock (never parallel to it).
 6. **The allocation loop** (PLAN:integration-fix:P007, ADR-0036) runs one
@@ -30,7 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -43,6 +46,7 @@ if TYPE_CHECKING:
     from paa.context.allocator import AllocationResult
     from paa.memory.creator import MemoryCreator
     from paa.memory.curator import CurationPhase, CurationReport
+    from paa.retention.sweeper import RetentionReport
     from paa.runtime import Runtime
 
 __all__ = ["Daemon"]
@@ -92,6 +96,12 @@ class Daemon:
         # dry-run preview; later ticks delete. In-memory only — a daemon
         # restart previews again (documented limit, R-W2-005).
         self._curate_preview_done: bool = False
+        # Same first-tick preview discipline for the retention tick (T-306):
+        # the first retention pass in this daemon's lifetime is a dry-run
+        # report even when the operator has flipped
+        # ``RetentionSettings.dry_run`` off — the deletes then run from the
+        # second tick on. In-memory only; a daemon restart previews again.
+        self._retention_preview_done: bool = False
         self._stop = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
 
@@ -263,6 +273,16 @@ class Daemon:
                     await self._run_curation_tick()
             except Exception as exc:
                 log.error("daemon.maintenance_failed", error=redact(str(exc)))
+            # T-306 (spec §6.2): the retention tick runs after curation, in
+            # its own supervisor-visible try — a failing retention phase must
+            # never cost the next curation tick, and vice versa. Outside the
+            # curation lock on purpose: retention never touches
+            # hot_serving_active_facts, so it cannot interleave with the
+            # curator's own DELETE phases on that table (INV-10's design).
+            try:
+                await self._run_retention_tick()
+            except Exception as exc:
+                log.error("daemon.retention_failed", error=redact(str(exc)))
             await self._sleep(self._maintenance_interval)
 
     async def _reflection_loop(self) -> None:
@@ -404,6 +424,117 @@ class Daemon:
             log.warning("daemon.memory_creator_unavailable", error=redact(str(exc)))
             return None
 
+    def _archive_writer(self) -> Any:
+        """The decay-eviction archive writer: the cold-lake signals recorder.
+
+        INV-10 F-2's fix: evicted facts are compressed to a one-line
+        ``memory_eviction`` signal in the cold lake *before* deletion, so the
+        decay docstring's "nothing is truly lost" is what production does.
+        The recorder needs the shared db and a blob store; the store comes
+        from the same factory as :meth:`_cold_lake_store`, built once per
+        tick (a maintenance-tick cadence, not a hot path). Degrade to
+        ``None`` — never raise — on an unavailable lake: the curator's decay
+        phase then deletes without summaries exactly as it did before this
+        wiring existed, and the warning below says so.
+        """
+        try:
+            from paa.storage.coldlake import get_blob_store
+            from paa.storage.coldlake.signals import SignalRepository
+
+            cas = get_blob_store(self._rt.settings.storage)
+            return SignalRepository(self._rt.db, cas)
+        except Exception as exc:
+            log.warning("daemon.archive_writer_unavailable", error=redact(str(exc)))
+            return None
+
+    async def _run_retention_tick(self) -> RetentionReport | None:
+        """Run one retention sweep (spec §6.2, T-306), gated and previewed.
+
+        Gated by ``RetentionSettings.enabled`` (off = exactly today's
+        behaviour); first tick in a daemon's lifetime is a forced dry-run
+        preview (the curator's own discipline — these deletes run for the
+        first time in production); later ticks follow the operator's
+        ``dry_run``. The preview is consumed only when the report's summed
+        domain errors are zero: the sweeper never raises (failures are
+        isolated into ``report.<domain>.errors``), so a domain erroring on
+        every tick keeps the daemon in preview — the curation tick's own
+        ``completed_fully and errors == 0`` gate, mirrored — and logs
+        ``daemon.retention_preview_incomplete`` so the liveness trap is
+        visible rather than silent. Observability mirrors curation: one
+        ``daemon.retention_started`` and one ``daemon.retention_completed``
+        per tick, carrying the full ``RetentionReport.summary()`` — preview
+        counts are would-delete counts.
+
+        The sweeper is built from the runtime's own parts: the shared db,
+        the queue (``None``-able — a degraded tick reports it and moves on,
+        like every optional backend here), the runs repository, the cold-lake
+        blob store (the same factory the runtime's recovery wiring uses,
+        degrade-never-raise), and ``home`` for the vacuum marker. A raising
+        sweep propagates to the maintenance loop, which logs
+        ``daemon.retention_failed`` and keeps the daemon alive.
+        """
+        from paa.retention import RetentionSweeper
+
+        settings = self._rt.settings.retention
+        if not settings.enabled:
+            return None
+        dry_run = settings.dry_run or not self._retention_preview_done
+        log.info("daemon.retention_started", dry_run=dry_run)
+        sweeper = RetentionSweeper(
+            self._rt.db,
+            settings,
+            queue=self._rt.queue,
+            runs=self._rt.runs,
+            blob_store=self._cold_lake_store(),
+            home=self._rt.settings.home,
+        )
+        report = await sweeper.sweep(dry_run=dry_run)
+        domain_errors = sum(
+            domain.errors
+            for domain in (
+                report.queue_done,
+                report.queue_dead,
+                report.recovery_marks,
+                report.execution_runs,
+                report.cold_lake,
+                report.db_maintenance,
+            )
+        )
+        if dry_run and domain_errors == 0:
+            # Consume the preview after a tick whose every domain succeeded —
+            # the curation tick's own gate (``completed_fully and
+            # errors == 0``) mirrored. The sweeper never raises: a failing
+            # domain is isolated into ``report.<domain>.errors``, so "returned
+            # without raising" says nothing about whether the preview was
+            # clean, and a domain erroring on every tick would otherwise
+            # graduate the tick to wet without that domain ever having
+            # previewed cleanly — preview-forever is the safe direction, and
+            # the warning below makes it visible. With the operator's own
+            # ``dry_run`` still set the ticks stay dry anyway (the class-level
+            # flag governs); once it is flipped off, the next tick runs wet.
+            self._retention_preview_done = True
+        elif dry_run:
+            log.warning("daemon.retention_preview_incomplete", errors=domain_errors)
+        log.info("daemon.retention_completed", **report.summary())
+        return report
+
+    def _cold_lake_store(self) -> Any:
+        """The cold-lake blob store, degrade-never-raise.
+
+        The same factory the runtime's recovery wiring uses
+        (``_try_blob_store``); a second instance over the same directory is
+        the intended use (the CAS is stateless over its root). Unavailable
+        here means the retention tick sweeps the DB domains and reports the
+        cold-lake domain degraded — never a failed boot.
+        """
+        try:
+            from paa.storage.coldlake import get_blob_store
+
+            return get_blob_store(self._rt.settings.storage)
+        except Exception as exc:
+            log.warning("daemon.cold_lake_unavailable", error=redact(str(exc)))
+            return None
+
     async def _run_curation_tick(self) -> CurationReport | None:
         """Run one curation pass, degrading to a bare decay sweep if needed.
 
@@ -429,10 +560,19 @@ class Daemon:
         Wiring is read from the real runtime: settings from
         ``runtime.settings.memory`` and the vector store from
         ``runtime.vector_store`` (``None``-able by the degrade-never-raise
-        factory — reconcile then no-ops). Runtime exposes no archive writer,
-        so ``archive_writer`` is resolved as ``None`` (eviction deletes without
-        the cold-lake summary; restore when a writer is wired). The decay phase
-        still runs inside the curator.
+        factory — reconcile then no-ops). The archive writer is the
+        cold-lake signals recorder built over the same blob-store factory
+        (T-306's fix for INV-10 F-2: the old wiring resolved
+        ``getattr(runtime, "archive_writer", None)`` — an attribute Runtime
+        never exposed — so every production eviction deleted without the
+        cold-lake summary the decay docstring promises; the recorder speaks
+        exactly the ``record(channel=..., raw_payload=..., external_id=...)``
+        protocol ``_archive_batch`` calls, and its ``(channel,
+        external_id)`` idempotency means a repeated eviction of the same
+        fact id is a no-op, not a duplicate row). A recorder that cannot be
+        built (an unreachable S3 lake) warns and degrades to ``None`` — the
+        eviction path then behaves as it did before this fix, visibly. The
+        decay phase still runs inside the curator.
 
         R3 safety: the delete phases run for the first time in production, so
         the first tick is a dry-run preview — counts are logged, nothing is
@@ -479,7 +619,7 @@ class Daemon:
                 settings=settings,
                 cost_gate=self._rt.settings.cost_gate,
                 vector_store=self._rt.vector_store,
-                archive_writer=getattr(self._rt, "archive_writer", None),
+                archive_writer=self._archive_writer(),
             )
         except Exception as exc:
             log.warning("daemon.curator_unavailable", error=redact(str(exc)))

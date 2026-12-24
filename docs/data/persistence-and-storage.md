@@ -16,7 +16,7 @@ are **never imported at module scope in a core path** (`AGENTS.md:59`).
 | Queue (durable messages) | SQLite | Redis | — (SQLite is the only alternative) | `storage/queue/__init__.py:get_queue` |
 | Cold lake (immutable blobs) | Filesystem CAS | S3 | — (filesystem is the only alternative) | `storage/coldlake/__init__.py:get_blob_store` |
 
-Settings (`src/paa/config.py:59`):
+Settings (`src/paa/config.py:79`):
 - `backend_relational` (`sqlite`\|`postgres`, default `sqlite`)
 - `backend_vector` (`auto`\|`qdrant_local`\|`qdrant_server`\|`numpy`, default `auto`)
 - `backend_graph` (`auto`\|`kuzu`\|`sqlite`, default `sqlite`)
@@ -80,11 +80,11 @@ Write-once intake for raw external events:
   `release` (back to `unprocessed` only if currently `processing`).
 
 Consumers: API `POST /signals` (`api/app.py:175`), daemon ingestion loop
-(`daemon.py:173` → `MemoryCreator`).
+(`daemon.py:239` → `MemoryCreator`).
 
 ## 3. Vector — `src/paa/storage/vector/`
 
-`get_vector_store(settings)` (`storage/vector/__init__.py:96`):
+`get_vector_store(settings)` (`storage/vector/__init__.py:108`):
 - `"auto"`: Qdrant if `qdrant-client` importable, else `NumpyVectorStore` with
   a warning. Never raises in auto mode.
 - Explicit `"qdrant_server"` without `qdrant_url` → `StorageError`.
@@ -98,7 +98,7 @@ Embeddings (`models/embeddings.py` → `storage/vector/embeddings.py`):
 
 Collections (`store.py`): `ACTIVE_FACTS` and `RFC_COLLECTIONS`.
 
-Consumers: `Runtime._try_vector` (`runtime.py:760`), `MemoryCreator` (embeds
+Consumers: `Runtime._try_vector` (`runtime.py:1020`), `MemoryCreator` (embeds
 new facts, `creator.py:1516`), context gatherer semantic search
 (`context_agents.py:191`).
 
@@ -151,13 +151,13 @@ recovery requeue (`recovery.py:1333`), API backpressure gate
 Every optional-backend factory (`_try_vector`, `_try_graph`, `_try_queue`,
 `get_blob_store`) catches `Exception` and returns `None`/fallback with a logged
 warning — never raises for a missing optional backend in `auto` mode
-(`runtime.py:760`–`:780`). The runtime must boot on a laptop with only core
+(`runtime.py:1289`–`:1319`). The runtime must boot on a laptop with only core
 dependencies installed (`AGENTS.md:60`).
 
 Degradation impact:
 - No vector → context gatherer semantic search returns `[]` (`context_agents.py:263-267`).
 - No graph → graph neighbours returns `[]` (`context_agents.py:412-422`).
-- No queue → orchestrator submit skips enqueue (`src/paa/agents/orchestrator.py:300`); daemon dispatch sleeps (`daemon.py:154`).
+- No queue → orchestrator submit skips enqueue (`src/paa/agents/orchestrator.py:300`); daemon dispatch sleeps (`daemon.py:182`).
 - No S3 → cold lake uses local CAS (`storage/coldlake/__init__.py:68`).
 
 ## 8. Consistency and parity

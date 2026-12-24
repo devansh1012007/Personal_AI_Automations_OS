@@ -43,9 +43,19 @@ Anything shorter is **T1** observed.
 v1 deferrals, stated plainly: one turn per invocation (the client's own
 v1-minimal surface — no ``session/load``, no modes, no elicitation); the
 child's streamed transcript is observed as a bounded preview and never
-persisted (the recorder's job); no transcript digest (nothing is attested
-that was not kept); usage is unknown (external children report no step
-counts; the orchestrator reconciles the reservation as the charge).
+persisted (the recorder's job) — but the *whole observed stream* is
+attested by a running digest: one sha256 over ``canonical_json`` of every
+``session/update`` params object received, in arrival order, hashed before
+any shape filtering, so the transcript attestation covers malformed frames
+the bounded preview deliberately skips (INV-07 Option A). Usage is attested
+as the explicit ``unavailable`` claim (T-307, INV-06 §(a)1): the v1-minimal
+ACP wire carries no usage vocabulary at all — ``session/update`` streams
+``agent_message_chunk`` frames only, and nothing in the protocol names a
+token or cost count — so the honest attestation is "no usage attested",
+never an invented count; the orchestrator still reconciles the reservation
+as the charge (the unknown-usage rule), and the typed claim retires this
+adapter's leg of the settle's note-parse bridge: ``usage`` is read first,
+and it says ``unavailable`` on every exit path alike.
 """
 
 from __future__ import annotations
@@ -63,8 +73,10 @@ from paa.agents.invocation import (
     InvocationContext,
     InvocationOutcome,
     InvocationResult,
+    InvocationUsage,
 )
 from paa.core.errors import PaaError
+from paa.ledger.events import canonical_json
 
 if TYPE_CHECKING:  # pragma: no cover - import for type checking only
     from paa.coder.permissions import ToolPermissionPolicy
@@ -97,7 +109,9 @@ _TIERS: Final = ("T1", "T2", "T3")
 
 #: The cap on the child's collected streamed text, and on the detail string.
 #: Full transcripts are the recorder's job; the adapter keeps a bounded
-#: preview and attests its digest over exactly the bytes it kept.
+#: preview and attests two digests over it and over the whole observed
+#: stream — ``result_digest`` over exactly the bytes it kept,
+#: ``transcript_digest`` over every frame it observed (kept or not).
 _MAX_RESULT_CHARS: Final = 4000
 _MAX_DETAIL_CHARS: Final = 300
 
@@ -230,6 +244,7 @@ class AcpSubagentAdapter:
         turn_in_flight = False
         turn_answered = False
         result_text_parts: list[str] = []
+        transcript = _TranscriptAttestation()
         outcome = InvocationOutcome.OUTCOME_UNKNOWN
         exit_state: str | None = None
         detail = ""
@@ -258,7 +273,7 @@ class AcpSubagentAdapter:
                 lambda: client.prompt(
                     session_id,
                     ctx.task_prompt,
-                    on_update=_text_collector(result_text_parts),
+                    on_update=_text_collector(result_text_parts, transcript),
                     timeout_seconds=max(0.0, budget_s - (self.clock() - started_at)),
                 ),
                 budget_s,
@@ -307,10 +322,17 @@ class AcpSubagentAdapter:
                 else None
             ),
             result_text=result_text,
-            transcript_digest=None,
+            transcript_digest=transcript.digest,
             bypass_paths=frozenset(ctx.manifest.known_bypass_paths)
             | frozenset(binding.known_bypass_paths),
             exit_state=exit_state,
+            # The typed usage attestation (T-307): the ACP wire carries no
+            # usage vocabulary, so the claim is the explicit no-attestation
+            # one — identical in behaviour to the pre-field ``usage_note=None``
+            # (the settle charges the reservation as unknown usage), but the
+            # typed vocabulary now says so instead of saying nothing, and the
+            # note-parse bridge no longer carries this adapter's traffic.
+            usage=InvocationUsage(provenance="unavailable"),
             started_at=started_at,
             ended_at=ended_at,
             detail=detail,
@@ -494,16 +516,73 @@ def _achieved_tier(
     return _TIERS[min(_TIERS.index(achieved), _TIERS.index(manifest_tier))]
 
 
-def _text_collector(parts: list[str]) -> Callable[[dict[str, Any]], Awaitable[None]]:
+class _TranscriptAttestation:
+    """The running digest over the *observed* update stream (INV-07 Option A).
+
+    Every received ``session/update`` params object is fed to a sha256 as
+    ``canonical_json(params) + b"\\n"`` in arrival order — **before** any
+    shape filtering — so the digest attests the whole observed stream, not
+    just the usable text the bounded preview keeps (the collector's
+    tolerance skips malformed updates; the digest must not). O(1) memory:
+    one hasher plus a frame count, never a list of frames — a hostile child
+    streaming unbounded updates grows nothing. Honest-None when zero frames
+    were observed, and the digest of exactly the frames observed when the
+    run died mid-stream (timeout, lost pipe, agent error alike): a partial
+    stream is attested as the partial stream it was.
+    """
+
+    __slots__ = ("_frames", "_hasher")
+
+    def __init__(self) -> None:
+        self._hasher = hashlib.sha256()
+        self._frames = 0
+
+    def observe(self, params: dict[str, Any]) -> None:
+        """Fold one observed frame into the running digest."""
+        self._hasher.update(_frame_bytes(params))
+        self._frames += 1
+
+    @property
+    def digest(self) -> str | None:
+        """Hex when at least one frame was observed, else honest-absent."""
+        return self._hasher.hexdigest() if self._frames else None
+
+
+def _frame_bytes(params: dict[str, Any]) -> bytes:
+    """The bytes one observed update frame contributes to the digest.
+
+    ``canonical_json`` (the payload-hashing vocabulary the ledger's own
+    chain uses) makes structurally equal frames byte-identical, and the
+    trailing newline delimits adjacent frames so two short frames can never
+    concatenate into a third, different frame. Not reachable from the wire
+    — the client hands the sink JSON-decoded params — but a caller that
+    hands the sink a non-JSON-native object still gets a deterministic,
+    honest fold: the frame is counted and its container's type named, never
+    its uncanonicalizable content guessed (``repr`` would embed addresses
+    and break replay determinism).
+    """
+    try:
+        return canonical_json(params).encode("utf-8") + b"\n"
+    except TypeError:
+        return f'{{"unserializable_frame": {type(params).__name__!r}}}\n'.encode()
+
+
+def _text_collector(
+    parts: list[str], transcript: _TranscriptAttestation
+) -> Callable[[dict[str, Any]], Awaitable[None]]:
     """A streaming-update sink that keeps the agent's text chunks, bounded.
 
-    Tolerant by shape, not by trust: only string text on the update's
-    content object is kept, the total is capped, and a malformed update is
-    skipped — a renderer must not kill the mediation (the client's own sink
-    rule), and the result keeps a bounded preview, not a transcript.
+    The attestation fold happens first, on the whole params object, before
+    any shape filtering — the digest attests the observed stream; the
+    preview below is tolerant by shape, not by trust: only string text on
+    the update's content object is kept, the total is capped, and a
+    malformed update is skipped from the *preview* — a renderer must not
+    kill the mediation (the client's own sink rule), and the result keeps a
+    bounded preview, not a transcript.
     """
 
     async def sink(params: dict[str, Any]) -> None:
+        transcript.observe(params)
         kept = "".join(parts)
         if len(kept) >= _MAX_RESULT_CHARS:
             return

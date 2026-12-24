@@ -347,11 +347,40 @@ services:
     # `server -s3` runs the master, the volume server, the filer and the S3
     # gateway in one process — the all-in-one mode, which is what a
     # single-service deployment wants.
-    command: ["server", "-s3", "-dir=/data", "-ip=0.0.0.0"]
+    #
+    # `-s3.config` loads the gateway's identity file (issue #54). Without an
+    # explicit identity, SeaweedFS builds one from its own AWS_* environment
+    # — and that environment is whatever the container was *created* with,
+    # which is exactly what can drift: edit .env, recreate the runtime, and
+    # the store still holds the old credential unless it was recreated too.
+    # Every signed request then answers 403 while both containers report
+    # healthy. With the file, the identity the store honours is written into
+    # the deployment itself, interpolated from the same guarded S3_ROOT_*
+    # variables the runtime's env mapping uses, so the two can never
+    # disagree — and because the identity is a config, a changed credential
+    # changes the rendered content and `docker compose up -d` recreates this
+    # container to load it.
+    command:
+      [
+        "server",
+        "-s3",
+        "-s3.config=/etc/seaweedfs/s3.json",
+        "-dir=/data",
+        "-ip=0.0.0.0",
+      ]
+    configs:
+      # The identity file, rendered from the top-level `configs:` block below.
+      - source: seaweed-s3-config
+        target: /etc/seaweedfs/s3.json
     environment:
       # The same credentials the runtime uses, and the same required-variable
       # guard: an unset variable here would start a store that rejects the
       # runtime's own client, which is a worse failure than refusing to start.
+      #
+      # Kept even though the s3.config identity above now carries the values:
+      # these are what make an unset credential a *loud* compose failure
+      # before anything starts, and they interpolate the same guarded text as
+      # the config content, so the two spellings cannot drift apart.
       AWS_ACCESS_KEY_ID: ${S3_ROOT_USER:?S3_ROOT_USER must be set — see .env.example}
       AWS_SECRET_ACCESS_KEY: ${S3_ROOT_PASSWORD:?S3_ROOT_PASSWORD must be set — see .env.example}
     volumes:
@@ -362,8 +391,9 @@ services:
     # reachable only from `paa` over the internal network.
     #
     # The health check asks the *master* (9333) rather than the S3 gateway
-    # (8333). An unauthenticated request to the S3 root answers 403 — the
-    # gateway is up and refusing an unsigned request — which is a perfectly
+    # (8333). The gateway enforces authentication — the s3.config identity
+    # turns it on — so an unsigned request to the S3 root answers 403: the
+    # gateway is up and refusing an unsigned request, which is a perfectly
     # good liveness signal but a failing health check. The master's cluster
     # status answers 200 and says whether it is the leader, which is what
     # "ready" actually means here.
@@ -373,6 +403,32 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+
+configs:
+  # The seaweedfs gateway's identity file, as an inline config (issue #54).
+  #
+  # Compose's `content:` form (v2.23.0+; older `docker compose` binaries must
+  # upgrade) renders the value at up time and mounts it into the container at
+  # the target the `seaweedfs` service names. Two properties make it the fix
+  # for the credential drift rather than just a restatement of the AWS_* env:
+  #
+  #   * it is ONE text for BOTH containers — the runtime's credentials come
+  #     from the same interpolation, so the client and the server cannot
+  #     disagree about the identity, whatever order they were created in;
+  #   * it is part of the container's CONFIGURATION: a changed S3_ROOT_*
+  #     changes the rendered content, which Compose sees as a config change,
+  #     so the next `docker compose up -d` recreates the store — the
+  #     `docker compose restart` trap (it does not re-read .env) cannot
+  #     leave the old identity running behind a new credential.
+  #
+  # The `:?` guards are the same text the env mappings use. They catch *unset*
+  # variables, and as with the DSN above, they cannot catch malformed ones:
+  # the values are rendered into a JSON document, so a `"` or a `\` in
+  # S3_ROOT_USER / S3_ROOT_PASSWORD breaks the file — pick values that need
+  # neither (the .env.example defaults do).
+  seaweed-s3-config:
+    content: |
+      {"identities": [{"name": "paa-root", "credentials": [{"accessKey": "${S3_ROOT_USER:?S3_ROOT_USER must be set — see .env.example}", "secretKey": "${S3_ROOT_PASSWORD:?S3_ROOT_PASSWORD must be set — see .env.example}"}], "actions": ["Admin", "Read", "Write", "List", "Tagging"]}]}
 
 networks:
   # The runtime and its substrate. Not internal, because the runtime needs

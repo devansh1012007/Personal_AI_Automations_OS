@@ -10,14 +10,18 @@ Configuration precedence: explicit kwargs > environment (``PAA_*``) >
 
 from __future__ import annotations
 
+import contextlib
+import math
 import os
+import stat
+import tempfile
 import warnings
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from dotenv import dotenv_values
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from paa.core.types import ComplexityModality, PermissionMode
@@ -40,6 +44,7 @@ __all__ = [
     "ModelSettings",
     "PolicySettings",
     "ReflectionSettings",
+    "RetentionSettings",
     "SandboxSettings",
     "Settings",
     "SpecialistsSettings",
@@ -51,6 +56,7 @@ __all__ = [
     "get_settings",
     "reset_dotenv_cache",
     "reset_settings_cache",
+    "resolved_env_or_dotenv",
 ]
 
 Probability = Annotated[float, Field(ge=0.0, le=1.0)]
@@ -104,6 +110,16 @@ class StorageSettings(BaseModel):
 
     qdrant_path: Path = Field(default_factory=lambda: _default_home() / "state" / "qdrant")
     qdrant_url: str | None = None
+    #: SPEC DEVIATION (docs/adr/0002): the server-mode API key is read from
+    #: this named environment variable at construction, never stored in
+    #: config or the ledger — the same indirection S3 credentials
+    #: (``s3_access_key_env``) and the model keys use.
+    qdrant_api_key_env: str = "PAA_QDRANT_API_KEY"
+    # S105: this is the *name* of an environment variable, not a secret value.
+    #: Client timeout for the Qdrant server. Matches the backend
+    #: constructor's own default (30.0), so a bare config and a direct
+    #: ``QdrantVectorStore(url=...)`` construction agree on the wire.
+    qdrant_timeout_seconds: float = Field(default=30.0, gt=0)
 
     kuzu_path: Path = Field(default_factory=lambda: _default_home() / "state" / "graph")
 
@@ -749,7 +765,12 @@ class ModelSettings(BaseModel):
     #: ``"none"`` to disable escalation entirely (air-gapped operation).
     escalation_provider: str = "anthropic"
     escalation_model: str = "claude-sonnet-5"
-    escalation_api_key_env: str = "ANTHROPIC_API_KEY"
+    #: The NAME of the environment variable the escalation credential is read
+    #: from — never the key itself. An empty name names no variable, so it is
+    #: refused here, at the configuration boundary, instead of threading
+    #: ``""`` into a provider to surface as a refusal message that quotes an
+    #: empty string.
+    escalation_api_key_env: str = Field(default="ANTHROPIC_API_KEY", min_length=1)
     escalation_base_url: str | None = None
     #: Base-URL override for a registry-selected escalation provider. ``None``
     #: uses the platform's published endpoint.
@@ -775,6 +796,25 @@ class ModelSettings(BaseModel):
     #: this, one 429 or 5xx from a hosted gateway ends the whole run, and
     #: escalation policy can forbid the fallback that would have absorbed it.
     max_transport_retries: int = Field(default=2, ge=0)
+
+    #: Opt-in wall-clock bound on ONE provider HTTP call — the wire request
+    #: *and* the transport retries it is allowed to make inside it. ``None``
+    #: (the default) leaves the behaviour exactly as it was: the loop's
+    #: budget is ``request_timeout_seconds * (max_transport_retries + 1)``
+    #: and httpx bounds each attempt per-read-chunk (ADR-0021). Setting it
+    #: replaces that budget with a single hard deadline, so a provider that
+    #: dribbles bytes — resetting httpx's read timer on every chunk — is cut
+    #: anyway, the cut is retried within whatever deadline is left, and
+    #: exhaustion raises a typed terminal failure (issue #136).
+    #:
+    #: It is opt-in on purpose and by the owner's decision: no default bound
+    #: is introduced for deployments that did not ask for one. Environment
+    #: spelling: ``PAA_MODELS__CALL_TIMEOUT_SECONDS``; ``paa agent
+    #: --timeout`` maps onto this setting for that one invocation. Note the
+    #: bound covers one ``_post_json``, not the whole logical turn — the
+    #: structured-repair loop can still spend ``(max_retries + 1)`` times the
+    #: knob, which is documented scope, not a bug.
+    call_timeout_seconds: float | None = Field(default=None, gt=0)
 
     #: Embedding model. 384 dimensions matches the RFC's Qdrant collections.
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
@@ -821,6 +861,26 @@ class ModelSettings(BaseModel):
     #: assigns each a ``package:<id>@<sha256(file bytes)>`` source, and never
     #: imports or executes anything found there (§8.1 prohibitions).
     provider_discovery_package_dirs: tuple[str, ...] = ()
+
+    @field_validator("call_timeout_seconds")
+    @classmethod
+    def _finite_call_timeout(cls, value: float | None) -> float | None:
+        """Refuse a non-finite bound — the daemon's only knob boundary.
+
+        ``gt=0`` already refuses ``nan`` (no comparison with it is True),
+        negatives and zero; ``inf`` — and spellings that overflow to it,
+        like ``1e400`` — compares positive and passes it. An infinite
+        deadline never expires, so the knob would announce itself as armed
+        and cut nothing. The env spelling has no CLI flag to catch the typo
+        first, so the field is where it is refused (the constructor of the
+        HTTP providers refuses the same values at its own boundary).
+        """
+        if value is not None and not math.isfinite(value):
+            raise ValueError(
+                "call_timeout_seconds must be a finite number of seconds or None, "
+                f"got {value}"
+            )
+        return value
 
 
 class QueueSettings(BaseModel):
@@ -895,6 +955,107 @@ class TierSettings(BaseModel):
     #: column and the deterministic T2 backfill ship regardless; this flag
     #: gates only the deleting ticks.
     dry_run: bool = True
+
+
+class RetentionSettings(BaseModel):
+    """Data retention / compaction policy v1 (spec §6.2; INV-10's design).
+
+    The one rule that out ranks every knob below: **the ledger is never
+    pruned.** ``system_state_ledger`` is the source of truth and stays
+    append-only — the tick reports a ledger census (events, bytes, oldest
+    event) and deletes nothing. Every other domain is bounded by a knob here
+    and swept by :class:`paa.retention.sweeper.RetentionSweeper` on the
+    daemon's maintenance loop (after curation, outside its lock — retention
+    never touches ``hot_serving_active_facts``).
+
+    Per-domain defaults, stated once (the spec §6.2 exit criterion):
+
+    * **ledger** — never deleted (above); archival is ``paa ledger export``
+      plus INV-09's backup/restore, an operator action, not a sweep.
+    * **cold-lake blobs** — GC is gated by a reference census and ships
+      ``off``; a blob referenced by ``cold_lake_signals``,
+      ``cold_lake_artifacts_archive`` (either ``blob_uri`` or
+      ``sha256_checksum`` — the digest *is* the address) or a blobbed ledger
+      payload stub is never a candidate. The census is a superset of what
+      ``paa backup import`` verifies, so a GC pass cannot leave a future
+      backup unrestorable.
+    * **indexes** (vector/graph) — the curator's floors and ``retain_only``
+      own them; no knob here duplicates theirs.
+    * **queues + leases** — done/dead row retention below; lease reaping
+      stays where it is (every dispatch cycle + boot).
+    * **WAL / DB** — ``vacuum_interval_hours`` schedules
+      ``integrity_check`` *then* ``vacuum`` (never inside a transaction;
+      a failed integrity check blocks the vacuum, fail-closed).
+    * **TUI / local state** — v1 decision: no knob. ``runtime.log``
+      rotation needs ``cli/chat.py`` (outside this wave's write-set);
+      shipping an unwired knob would repeat the dead-knob finding
+      ``trace_retention_days`` already is (INV-10 F-4).
+    * **workspace / thread artifacts** — v1 decision: no knob, no deletion.
+      Workspaces can be the operator's only copy of results (INV-10 F-8);
+      only the drift-mirror GC (M9) runs, unchanged.
+    * **evidence bundles / CI artifacts** — content-addressed and
+      operator-pathed; no in-repo accumulation to bound (INV-10 M14).
+
+    The tick's first run in a daemon's lifetime is a dry-run preview even
+    when ``dry_run`` is off (the curator's first-tick discipline); this
+    class-level ``dry_run`` keeps the whole feature report-only until the
+    operator opts in.
+    """
+
+    #: Master switch. ``False`` (or a daemon that never runs a maintenance
+    #: tick) is exactly today's behaviour: nothing is archived, deleted or
+    #: vacuumed by this subsystem.
+    enabled: bool = True
+
+    #: Report-only until flipped. The default is deliberately the safe
+    #: direction (INV-10: "off = today's behaviour, exactly"); a deployment
+    #: that wants its done-queue rows actually deleted says so once, in env
+    #: (``PAA_RETENTION__DRY_RUN=0``), after reading a dry-run report.
+    dry_run: bool = True
+
+    #: Finished execution-run traces (``hot_serving_execution_runs``) older
+    #: than this are purged by the sweep (unfinished runs are never purged —
+    #: an ancient in-flight row is evidence of an unresolved crash; enforced
+    #: inside ``RunsStore.purge_older_than``). This knob is the enforcer the
+    #: pre-existing ``ObservabilitySettings.trace_retention_days`` never had
+    #: (INV-10 F-4's dead-knob finding); the value matches its default.
+    execution_runs_retention_days: int = Field(default=30, ge=1)
+
+    #: ``queue_messages`` rows in ``done`` state older than this are deleted
+    #: by the sweep, in bounded batches with one observable log line per
+    #: sweep. Done rows are invisible to ``depth()``/backpressure, so
+    #: deleting them changes no dispatch behaviour — only the unbounded
+    #: growth (INV-10 F-1).
+    queue_done_retention_days: int = Field(default=7, ge=1)
+
+    #: Dead-letter rows are evidence of work the runtime gave up on, so they
+    #: outlive done rows; each removed id is logged at WARNING before the
+    #: delete (the log line is the audit trail — INV-10's rule).
+    queue_dead_retention_days: int = Field(default=30, ge=1)
+
+    #: Recovery marks per *terminal* lineage to keep (newest K by
+    #: ``state_version``). Marks of open lineages are live restore material
+    #: and are never touched; a terminal lineage's older marks are dead
+    #: weight (INV-10 F-3).
+    recovery_marks_retention_per_correlation: int = Field(default=3, ge=1)
+
+    #: Hours between ``integrity_check`` + ``VACUUM`` passes. The check runs
+    #: first and a failed check blocks the vacuum (fail-closed: reclaiming
+    #: space in a corrupt file destroys the evidence). The cadence is stamped
+    #: in ``<PAA_HOME>/retention_vacuum.json`` — file-based like the
+    #: reflection marker, because no retention EventType exists and inventing
+    #: one for bookkeeping is exactly what ADR-0008 warns against.
+    vacuum_interval_hours: int = Field(default=24, ge=1)
+
+    #: Cold-lake blob GC posture. ``off``: no blob census, no blob deletion
+    #: (v1 default) — the crash-orphan staging ``.part`` sweep still runs on
+    #: wet ticks (``clear_staging`` runs before this knob is consulted; the
+    #: junk it removes is by definition abandoned, not policy-relevant).
+    #: ``dry-run``: census + report, no deletion. ``on``: census,
+    #: double-checked reference gate, deletion. Enumeration is
+    #: filesystem-CAS only (``iter_blobs``); an S3 cold lake reports
+    #: unsupported and skips rather than pretending.
+    cold_lake_gc: Literal["off", "dry-run", "on"] = "off"
 
 
 class CostGateSettings(BaseModel):
@@ -1185,6 +1346,12 @@ class ChatSettings(BaseModel):
     #: network (SPEC 2 §3.2 "Offline-first").
     model: str = "echo"
 
+    #: Whether ``/model save`` may persist the current model into the CWD
+    #: ``.env`` as ``PAA_CHAT__MODEL``. Default off: rewriting a config file
+    #: is the operator's word, not a side effect of a slash command — flip it
+    #: on deliberately (env or ``.env``) and the save door stops refusing.
+    save_model_choice: bool = False
+
     #: Hard token ceiling for the chat context bundle (C4.3). ``None`` (the
     #: default) resolves from the context engine's existing planner ceiling
     #: (:attr:`ContextSettings.token_ceiling`) at use time, so the chat
@@ -1245,6 +1412,7 @@ class Settings(BaseSettings):
     observability: ObservabilitySettings = Field(default_factory=ObservabilitySettings)
     allocator: AllocatorSettings = Field(default_factory=AllocatorSettings)
     tier: TierSettings = Field(default_factory=TierSettings)
+    retention: RetentionSettings = Field(default_factory=RetentionSettings)
     cost_gate: CostGateSettings = Field(default_factory=CostGateSettings)
 
     #: The recorder's spend-ceiling price table (P2-4): per-million-token
@@ -1429,8 +1597,8 @@ def dotenv_value(name: str) -> str | None:
     ``os.environ`` for the whole process, including test runs, so the file is
     parsed into a cache and consulted on demand.
 
-    Values already exported in the environment are expected to win; callers
-    check ``os.environ`` first and fall back here.
+    Values already exported in the environment are expected to win; the
+    two-hop composition lives one function up (:func:`resolved_env_or_dotenv`).
     """
     global _DOTENV_CACHE
     if _DOTENV_CACHE is None:
@@ -1440,6 +1608,26 @@ def dotenv_value(name: str) -> str | None:
         # stays ``dict[str, str]`` and ``KEY=`` means the same as an absent key.
         _DOTENV_CACHE = {k: v for k, v in parsed.items() if v}
     return _DOTENV_CACHE.get(name)
+
+
+def resolved_env_or_dotenv(name: str) -> str | None:
+    """Value of ``name`` from the environment, else the CWD ``.env``.
+
+    The two hops every provider credential takes, stated once: an exported
+    value wins, and ``./.env`` in the current working directory answers only
+    when the environment does not (:func:`dotenv_value`, which never writes
+    ``os.environ``). This is the recipe the model layer used to re-implement
+    per site — the registry spec, the openai family, Anthropic and Gemini —
+    and a recipe in five copies is five chances to disagree on the order, the
+    empty-value contract, or the file to read; the disagreement is exactly
+    what issue #144 was (a lookup that skipped the second hop and surfaced as
+    the provider's own unexplained 401).
+
+    An empty exported value counts as unset — the same contract
+    :func:`dotenv_value` states for ``KEY=`` — so ``FOO=`` in the environment
+    falls through to the ``.env`` hop rather than answering with ``""``.
+    """
+    return os.environ.get(name) or dotenv_value(name)
 
 
 @lru_cache(maxsize=1)
@@ -1457,6 +1645,169 @@ def reset_dotenv_cache() -> None:
     """Forget the parsed ``.env``. Tests use this after changing directory."""
     global _DOTENV_CACHE
     _DOTENV_CACHE = None
+
+
+# ---------------------------------------------------------------------------
+# Chat-model resolution (issue #56): one documented precedence, one truth
+# ---------------------------------------------------------------------------
+
+#: The ``.env`` key ``/model save`` persists the chat model under.
+CHAT_MODEL_ENV_KEY = "PAA_CHAT__MODEL"
+
+#: Where the effective chat model came from. ``"cli-flag"`` is ``paa chat
+#: --model``; ``"chat-env"`` is an explicitly configured ``PAA_CHAT__MODEL``
+#: (or an explicitly constructed ``ChatSettings(model=...)``);
+#: ``"models-local-provider"`` is the runtime layer's provider, adopted
+#: because chat itself was left at its default; ``"default-echo"`` is the
+#: offline fallback nobody configured away.
+ChatModelSource = Literal[
+    "cli-flag", "chat-env", "models-local-provider", "default-echo"
+]
+
+
+def resolve_chat_model(
+    cli_model: str | None,
+    chat: ChatSettings,
+    models: ModelSettings,
+) -> tuple[str, ChatModelSource]:
+    """Resolve the effective chat model and *which* configuration chose it.
+
+    Issue #56: chat used to read only :attr:`ChatSettings.model` while the
+    ``paa init`` wizard writes ``PAA_MODELS__LOCAL_PROVIDER`` — an operator's
+    provider choice silently never reached chat. The documented precedence
+    (highest first):
+
+    1. ``cli_model`` — the ``paa chat --model`` flag wins over everything.
+    2. An explicitly configured ``chat.model`` — detected via
+       ``model_fields_set``, so an explicit ``PAA_CHAT__MODEL=echo`` keeps
+       echo rather than being mistaken for "not configured".
+    3. ``models.local_provider`` when it names a known, non-echo registry
+       row — chat *adopts* the provider the wizard already configured.
+    4. The ``"echo"`` default.
+
+    Pure: no I/O, no mutation. The one warning case — an adopted
+    ``local_provider`` the registry does not know — falls back to echo
+    loudly (a :class:`UserWarning`, never a crash): boot must survive a
+    typo in the runtime layer's slot, and the doctor / ``/model`` rows tell
+    the same story to humans.
+    """
+    if cli_model is not None:
+        return cli_model, "cli-flag"
+    if chat.model != "echo" or "model" in chat.model_fields_set:
+        return chat.model, "chat-env"
+    provider = models.local_provider
+    if provider == "echo":
+        return "echo", "default-echo"
+    from paa.models.registry import UnknownProviderError, resolve_spec
+
+    try:
+        resolve_spec(provider)
+    except UnknownProviderError:
+        warnings.warn(
+            f"chat fell back to the offline echo model: "
+            f"PAA_MODELS__LOCAL_PROVIDER names {provider!r}, which the model "
+            "registry does not know. Fix that value, or pick a chat model "
+            "with `paa chat --model` / PAA_CHAT__MODEL.",
+            UserWarning,
+            stacklevel=2,
+        )
+        return "echo", "default-echo"
+    return provider, "models-local-provider"
+
+
+def chat_model_source_label(source: str | None) -> str:
+    """Human attribution for a chat-model source, for ``/model`` and doctor.
+
+    ``None`` (a wiring built without source tracking) renders as ``""`` —
+    the surfaces omit the parenthetical rather than invent an attribution.
+    """
+    if source is None:
+        return ""
+    return {
+        "cli-flag": "from --model",
+        "chat-env": "from PAA_CHAT__MODEL",
+        "models-local-provider": "from PAA_MODELS__LOCAL_PROVIDER",
+        "default-echo": "default; configure with paa init or --model",
+        "in-session": "set in-session via /model",
+    }.get(source, "")
+
+
+def _format_env_line(key: str, value: str) -> str:
+    """One ``KEY=value`` line, quoted exactly when dotenv would misread it.
+
+    The same rule the init wizard applies: python-dotenv starts an inline
+    comment at an unquoted `` #`` and ends the value at the newline, so a
+    value carrying quotes, whitespace or ``#`` must be quoted (and escaped)
+    to survive the round trip.
+    """
+    if any(ch in value for ch in ('"', "#", " ", "'")):
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        return f'{key}="{escaped}"'
+    return f"{key}={value}"
+
+
+def set_env_key(path: Path, key: str, value: str) -> None:
+    """Set ``KEY=value`` in the dotenv file at ``path`` — update or append.
+
+    ``/model save``'s writer (issue #56). The minimal honest contract: only
+    ``key`` is touched, every other line (comments included) survives
+    byte-for-byte, the write is atomic (a temp file in the same directory
+    + :func:`os.replace`, so a crash mid-write cannot truncate the
+    operator's ``.env``), and a file that does not exist yet is created
+    with a one-line provenance comment.
+
+    :raises ValueError: when ``key`` is not a plausible dotenv key.
+    :raises OSError: when the file (or its directory) is not writable.
+    """
+    if not key or key.strip() != key or "=" in key or "\n" in key:
+        raise ValueError(f"not a dotenv key: {key!r}")
+    line = _format_env_line(key, value)
+    if path.is_file():
+        body = path.read_text(encoding="utf-8")
+        out: list[str] = []
+        replaced = False
+        for existing in body.splitlines():
+            stripped = existing.strip()
+            if (
+                not replaced
+                and stripped
+                and not stripped.startswith("#")
+                and stripped.split("=", 1)[0].strip() == key
+            ):
+                out.append(line)
+                replaced = True
+            else:
+                out.append(existing)
+        if not replaced:
+            out.append("")
+            out.append("# written by `paa chat` (/model save)")
+            out.append(line)
+        text = "\n".join(out)
+        if not text.endswith("\n"):
+            text += "\n"
+    else:
+        text = f"# written by `paa chat` (/model save)\n{line}\n"
+    # A fresh .env contains credentials as well as the model choice: keep
+    # it owner-only by default, and preserve a deliberately stricter or
+    # broader mode on an existing operator-managed file.
+    mode = stat.S_IMODE(path.stat().st_mode) if path.is_file() else 0o600
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    tmp = Path(tmp_name)
+    try:
+        os.chmod(tmp, mode)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+            fd = -1  # ownership transferred to the file object
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        with contextlib.suppress(FileNotFoundError):
+            tmp.unlink()
 
 
 # ---------------------------------------------------------------------------

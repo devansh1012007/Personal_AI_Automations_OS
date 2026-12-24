@@ -9,13 +9,14 @@
 #
 # REQUIREMENTS (host, not container):
 #   * Linux. gVisor is a Linux user-space kernel; it does not exist on Windows
-#     or macOS. With `runtime: runsc` below, a host where runsc is not
-#     registered cannot create the container at all: `docker compose up`
-#     fails at create time with `runtime 'runsc' not found` — the stack does
-#     NOT come up degraded. The honest NAMESPACE-instead-of-VM reporting
-#     belongs to the *worker* path (DockerSandbox probes `docker info` and
-#     gates `--runtime` on the result), and is reachable only when
-#     `runtime: runsc` itself is commented out.
+#     or macOS. The daemon's `runtime: runsc` line below is a commented
+#     escape hatch, not an active requirement. If an operator deliberately
+#     uncomments it, a host where runsc is not registered cannot create the
+#     daemon container: `docker compose up` fails at create time with
+#     `runtime 'runsc' not found` — it does NOT come up degraded. By default
+#     the daemon stays on Docker's normal runtime; the separate worker path
+#     probes `docker info`, gates `--runtime` on the result, and honestly
+#     reports NAMESPACE rather than VM when runsc is unavailable.
 #   * runsc installed and registered with the Docker daemon. Verify with:
 #         docker info --format '{{json .Runtimes}}'   # must list "runsc"
 #     Install per https://gvisor.dev/docs/user_guide/install/ and add to
@@ -45,10 +46,25 @@
 #     deploy/docker/daemon.json carries the same `--host-uds=all` entry —
 #     keep them in step.
 #
-#   * The `paa` daemon container itself runs under gVisor here. gVisor
-#     implements its own syscall policy, and Docker's default seccomp profile
-#     can conflict with it. If the container fails to start with a seccomp
-#     error, add:
+#   * The SANDBOX WORKER containers run under gVisor. The `paa` daemon itself
+#     deliberately does NOT — the daemon has to resolve the backing services
+#     (`postgres`, `redis`, `qdrant`, `seaweedfs`) by name, and under gVisor's
+#     sandbox network stack it cannot reach Docker's embedded DNS resolver at
+#     127.0.0.11, the only server that answers container names on the
+#     user-defined `paa_net` bridge (issue #52, measured on
+#     release-20261012.0). A daemon under runsc fails its name lookups and
+#     crash-loops at boot:
+#         error connecting in 'pool-1': failed to resolve host 'postgres':
+#         [Errno -3] Temporary failure in name resolution
+#     A `dns:` entry does not substitute: on a user-defined network the
+#     container's resolv.conf points at 127.0.0.11 regardless of `dns:` (the
+#     entry only sets what the embedded resolver forwards EXTERNAL queries
+#     to), and no upstream DNS server knows Docker's service names. See
+#     docs/deployment/docker.md, "Why the daemon container is not under
+#     runsc".
+#     If a future gVisor can reach the embedded resolver under its sandbox
+#     netstack, uncomment `runtime: runsc` below for defence in depth, and
+#     add:
 #         security_opt:
 #           - seccomp=unconfined
 #     That is safe *because* gVisor is the syscall boundary — Docker's seccomp
@@ -60,21 +76,28 @@
 #     DockerSandbox only *uses* runsc when the daemon reports it is registered,
 #     and reports VM-level isolation only then — it never overstates containment
 #     (see paa/sandbox/docker_backend.py and tests/sandbox/test_docker_backend.py).
-#   * Runs the paa container itself under runsc. This is defence in depth for
-#     the daemon process; the security-critical boundary is the worker
-#     containers, which the runtime controls via the setting above.
+#   * The security-critical boundary is the worker containers, and those are
+#     what runsc covers here. The daemon keeps its normal (namespace)
+#     isolation — and, with it, its DNS.
 #
-# NOTE: `runtime:` here applies to the *paa* container. The workers it spawns get
-# their runtime from PAA_SANDBOX__CONTAINER_RUNTIME, which is why both are set.
-# The workers are started by the *host's* dockerd, so they run under the
-# host's runsc directly — gVisor is not nested inside gVisor.
+# NOTE: `runtime:` is NOT set on the `paa` service (see the DNS note above —
+# under runsc the daemon cannot resolve its backing services). The workers it
+# spawns get their runtime from PAA_SANDBOX__CONTAINER_RUNTIME, which is why
+# that is set. The workers are started by the *host's* dockerd, so they run
+# under the host's runsc directly — gVisor is not nested inside gVisor.
 # =====================================================================
 
 services:
   paa:
-    # Run the daemon itself under gVisor. Comment out to keep only the worker
-    # containers under runsc (the minimal, sufficient hardening).
-    runtime: runsc
+    # The daemon itself stays OFF runsc: gVisor's sandbox netstack cannot
+    # reach Docker's embedded DNS (127.0.0.11) on a user-defined network, so
+    # the daemon could not resolve `postgres`/`redis`/`qdrant`/`seaweedfs`
+    # and crash-looped at boot (issue #52). Keeping only the worker
+    # containers under runsc is the minimal, sufficient hardening — the
+    # security-critical boundary is the workers. Uncomment `runtime: runsc`
+    # ONLY on a host whose gVisor reaches the embedded resolver, and add
+    # `security_opt: [seccomp=unconfined]` (see the header).
+    # runtime: runsc
     environment:
       # The worker containers the runtime launches will request runsc.
       # Interpolated, so an operator can still choose: the value in this

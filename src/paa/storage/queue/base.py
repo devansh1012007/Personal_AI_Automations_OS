@@ -257,6 +257,92 @@ class MessageQueue(abc.ABC):
         """Delete every message on a stream. Returns the count removed."""
 
     @abc.abstractmethod
+    async def purge_done_older_than(self, cutoff: datetime, *, limit: int = 500) -> int:
+        """Delete up to ``limit`` ``done`` rows completed before ``cutoff``.
+
+        Retention's bounded sweep primitive (spec §6.2): one call deletes at
+        most ``limit`` rows so a single statement never carries an unbounded
+        work unit, and the caller loops until a call returns 0. Returns the
+        count removed; a re-run over an already-swept queue removes 0
+        (idempotent). Rows in ``ready``/``claimed``/``dead`` are never
+        touched — only work that finished before the cutoff.
+
+        The Redis backend answers 0 unconditionally: its ``ack`` removes
+        the entry outright, so no ``done`` rows exist to purge — an honest
+        no-op, not an unimplemented one.
+        """
+
+    @abc.abstractmethod
+    async def purge_dead_older_than(self, cutoff: datetime, *, limit: int = 500) -> int:
+        """Delete up to ``limit`` dead letters completed before ``cutoff``.
+
+        Deleting a dead letter destroys evidence — the message that exhausted
+        its attempt budget — so every removed id is logged at WARNING before
+        its row goes (the log line is the audit trail; the export-then-delete
+        variant is deliberately not v1). Same batching contract as
+        :meth:`purge_done_older_than`.
+        """
+
+    @abc.abstractmethod
+    async def count_dead_older_than(self, cutoff: datetime) -> int:
+        """Count the dead letters :meth:`purge_dead_older_than` would delete.
+
+        Retention's dry-run census: the *same* predicate the purge deletes
+        by, with no ``limit``, so the count is the whole backlog a looping
+        purge retires rather than one bounded batch. A backend whose dead
+        letters do not live in the relational ``queue_messages`` table (the
+        Redis topology keeps them on per-stream keys and never writes that
+        table) answers from its own substrate — the census must see what the
+        purge acts on, never a table the purge does not act on, or a dry-run
+        preview reports a false zero beside real wet deletions.
+        """
+
+    @abc.abstractmethod
+    async def requeue_if_absent(
+        self,
+        stream: StreamName,
+        payload: dict[str, Any],
+        *,
+        correlation_id: uuid.UUID | None = None,
+        session_id: uuid.UUID | None = None,
+        delay_seconds: float = 0.0,
+        max_attempts: int | None = None,
+    ) -> QueueMessage | None:
+        """Enqueue only when no live message drives ``correlation_id``.
+
+        The queue-layer correlation idempotency the recovery sweep's requeue
+        needs (T-302's deferred redis leg): a *still-live* (``ready`` or
+        ``claimed``) message for this ``(stream, correlation_id)`` means the
+        lineage is already in flight, and a second copy would drive the task
+        twice. Returns ``None`` when suppressed, the enqueued message
+        otherwise. A ``None`` correlation has nothing to dedupe on and
+        enqueues unconditionally — callers that mean to dedupe always have
+        the lineage id.
+
+        Deliberately *not* folded into :meth:`enqueue`: ordinary publishes
+        legitimately repeat a correlation (an attention-allocation notify
+        rides the same lineage as the task it notifies), so blanket dedupe
+        would silently drop real messages. Only an explicit caller — the
+        recovery requeue — wants the guarded form.
+
+        Admission is atomic on the substrates the queue owns, not
+        check-then-act: the SQLite backend runs the live-check and the
+        insert inside one ``BEGIN IMMEDIATE`` transaction (an atomicity
+        that derives from the SQLite relational backend's write lock),
+        and the Redis backend admits through a ``SET NX EX`` marker
+        before the enqueue (one key, one command — cluster-safe, no
+        Lua), so two concurrent requeues for one lineage cannot both be
+        admitted. Scope, honestly: the sqlite queue's transaction rides
+        whatever relational backend built it — against a PostgreSQL
+        relational backend (a supported server topology) the transaction
+        is a plain READ COMMITTED one with no unique index, so the
+        count-then-insert interleave remains possible there. The redis
+        marker is TTL-bounded: a requeuer that dies between the marker
+        and the enqueue suppresses rivals for the marker's TTL, never
+        longer.
+        """
+
+    @abc.abstractmethod
     async def close(self) -> None:
         """Release resources this queue itself opened. Idempotent."""
 

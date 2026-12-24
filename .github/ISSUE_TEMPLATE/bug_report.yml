@@ -1,0 +1,23 @@
+name: Bug report
+description: Something is broken
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Remove any keys or tokens from output before pasting.
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Version, OS and sandbox backend
+    validations:
+      required: true

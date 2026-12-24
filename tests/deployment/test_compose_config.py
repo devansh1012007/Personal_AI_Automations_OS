@@ -221,6 +221,65 @@ def _rendered(value: str) -> str:
     )
 
 
+def _service_block(path: Path, service: str) -> str:
+    """A service's block, as raw text.
+
+    Read as text, like every other reader in this directory: a service is a
+    key at two-space indent under ``services:``, its own keys are at four,
+    and the block ends where the next two-space key (the next service) or
+    the next column-zero key (the next top-level block) begins. A service
+    entry at four-space indent therefore never matches the boundary, and
+    neither does a deeper one.
+
+    The block includes the explanatory comments the compose files carry —
+    callers that need to distinguish a live line from a discussion pin the
+    *quoted* literal they mean, the way the command pins below do.
+    """
+    lines = path.read_text(encoding="utf-8").splitlines()
+    in_services = False
+    start: int | None = None
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not line[0].isspace():
+            if start is not None:
+                return "\n".join(lines[start:index])
+            in_services = stripped == "services:"
+            continue
+        if not in_services:
+            continue
+        named = _SERVICE_KEY.match(line)
+        if named is not None:
+            if named.group(1) == service:
+                start = index
+            elif start is not None:
+                return "\n".join(lines[start:index])
+    if start is not None:
+        return "\n".join(lines[start:])
+    raise AssertionError(f"{path.name} declares no {service!r} service")
+
+
+def _top_level_block(path: Path, key: str) -> str:
+    """A top-level block, as raw text: ``key:`` at column zero onward.
+
+    The block ends where the next column-zero key begins. An indented key
+    of the same name (the seaweedfs service's own ``configs:`` entry) never
+    matches, which is the whole point of reading top-level blocks at all.
+    """
+    lines = path.read_text(encoding="utf-8").splitlines()
+    start: int | None = None
+    for index, line in enumerate(lines):
+        if start is None:
+            if re.match(rf"^{re.escape(key)}:\s*(#.*)?$", line):
+                start = index
+        elif re.match(r"^\S", line):
+            return "\n".join(lines[start:index])
+    if start is not None:
+        return "\n".join(lines[start:])
+    raise AssertionError(f"{path.name} declares no top-level {key!r} block")
+
+
 def test_every_compose_paa_variable_lands_in_a_settings_field() -> None:
     """A ``PAA_*`` variable with no field is a variable nobody reads.
 
@@ -432,3 +491,385 @@ def test_the_boot_probe_bound_is_longer_than_the_backends_own_timeout() -> None:
     from paa.sandbox.docker_backend import _HEALTHCHECK_TIMEOUT_SECONDS
 
     assert _SANDBOX_PROBE_BOUND_SECONDS > _HEALTHCHECK_TIMEOUT_SECONDS
+
+
+# ---------------------------------------------------------------------------
+# The S3 identity (issue #54)
+#
+# The compose stack's cold lake is SeaweedFS, and issue #54 was a credential
+# drift between the two containers that hold it: the runtime signed with one
+# credential while the store honoured another (SeaweedFS builds its implicit
+# admin identity from whichever AWS_* environment its container was created
+# with), and every signed request answered 403 with both containers
+# "healthy". The fix in the compose file is an explicit identity file,
+# rendered from the same guarded S3_ROOT_* variables both containers
+# interpolate, mounted into the store, and loaded with `-s3.config`. These
+# tests pin that arrangement in the raw text, because the arrangement IS
+# the fix: one quoted literal drifting away from another is the same drift
+# back.
+# ---------------------------------------------------------------------------
+
+
+def test_the_seaweedfs_gateway_loads_an_explicit_identity_file() -> None:
+    """The deployment command names the identity file, and the mount carries it.
+
+    Two half-pins would pass separately and fix nothing together: a command
+    that loads ``-s3.config`` with no file mounted reads a missing path, and
+    a file mounted where no command loads it is dead weight. The command is
+    pinned by its *quoted* literals (``"-s3"``, ``"-s3.config=…"``), which
+    appear only on the live line — the block's own prose discusses the same
+    flags unquoted, and a discussion is not a command.
+    """
+    block = _service_block(COMPOSE, "seaweedfs")
+
+    assert '"-s3"' in block, (
+        "the seaweedfs command no longer runs the S3 gateway in the "
+        "all-in-one mode the deployment depends on"
+    )
+    assert '"-s3.config=/etc/seaweedfs/s3.json"' in block, (
+        "the seaweedfs command does not load an explicit identity file — the "
+        "store falls back to an implicit admin identity built from its "
+        "container's environment, which is the credential drift issue #54 "
+        "is about"
+    )
+    assert "- source: seaweed-s3-config" in block, (
+        "the seaweedfs service mounts no identity config — the file the "
+        "command names would be missing"
+    )
+    assert "target: /etc/seaweedfs/s3.json" in block, (
+        "the identity config is mounted somewhere other than the path the "
+        "command loads"
+    )
+
+
+def test_the_seaweedfs_healthcheck_still_asks_the_master() -> None:
+    """The health probe stays on 9333, never on the S3 gateway it guards.
+
+    The gateway enforces authentication (the identity file turns it on), so
+    an unsigned request to the S3 root answers 403 — a perfectly good
+    liveness signal and a failing health check. The master's cluster status
+    answers 200 and says whether it is the leader. A healthcheck that moved
+    to 8333 would flip the store's readiness on a refusal, and the
+    deployment would gate its runtime on a 403.
+    """
+    block = _service_block(COMPOSE, "seaweedfs")
+    match = re.search(r'test: \["CMD-SHELL", "([^"]+)"\]', block)
+    assert match is not None, (
+        "the seaweedfs service has no shell healthcheck — the readiness the "
+        "paa service's depends_on gates on is gone"
+    )
+    probe = match.group(1)
+    assert "http://localhost:9333/cluster/status" in probe, (
+        "the healthcheck no longer asks the master for the cluster status: "
+        f"{probe!r}"
+    )
+    assert "8333" not in probe, (
+        f"the healthcheck asks the S3 gateway ({probe!r}) — with the "
+        "identity file loaded the gateway answers unsigned probes with 403, "
+        "and the deployment would wait forever for a readiness that never "
+        "comes"
+    )
+
+
+def test_the_s3_root_credentials_are_mapped_on_both_services() -> None:
+    """Both containers take their credential from the same two variables.
+
+    The runtime reads its values through the indirection config names
+    (``PAA_S3_ACCESS_KEY`` / ``PAA_S3_SECRET_KEY``), the store through its
+    own ``AWS_*`` names — and if the two mappings interpolate *different*
+    variables, the drift issue #54 reports is written into the deployment
+    itself. The mapping keys are pinned beside their guarded interpolations,
+    so neither the indirection nor the guard can quietly move.
+    """
+    paa = _service_block(COMPOSE, "paa")
+    seaweedfs = _service_block(COMPOSE, "seaweedfs")
+
+    assert (
+        "PAA_S3_ACCESS_KEY: ${S3_ROOT_USER:?S3_ROOT_USER must be set — see "
+        ".env.example}" in paa
+    ), "the runtime's access-key indirection is not mapped from the guarded S3_ROOT_USER"
+    assert (
+        "PAA_S3_SECRET_KEY: ${S3_ROOT_PASSWORD:?S3_ROOT_PASSWORD must be set — "
+        "see .env.example}" in paa
+    ), "the runtime's secret-key indirection is not mapped from the guarded S3_ROOT_PASSWORD"
+    assert (
+        "AWS_ACCESS_KEY_ID: ${S3_ROOT_USER:?S3_ROOT_USER must be set — see "
+        ".env.example}" in seaweedfs
+    ), "the store's access-key env is not mapped from the guarded S3_ROOT_USER"
+    assert (
+        "AWS_SECRET_ACCESS_KEY: ${S3_ROOT_PASSWORD:?S3_ROOT_PASSWORD must be set — "
+        "see .env.example}" in seaweedfs
+    ), "the store's secret-key env is not mapped from the guarded S3_ROOT_PASSWORD"
+
+
+def test_the_s3_root_credentials_use_one_guarded_interpolation_everywhere() -> None:
+    """Client, server and identity file interpolate the same guard text.
+
+    The `:?` guard is what makes an unset credential a loud compose failure
+    instead of an empty key that boots and cannot reach anything. If the
+    identity file's copy drifted to a bare ``${S3_ROOT_USER}`` (or to a
+    differently-worded guard), the file would render silently while the env
+    mappings still refused — or worse, both would render empty and the
+    deployment would come up looking healthy with no identity at all. One
+    literal, three places, pinned here.
+    """
+    guarded = {
+        "the paa service's access key": "PAA_S3_ACCESS_KEY: ${S3_ROOT_USER:?",
+        "the paa service's secret key": "PAA_S3_SECRET_KEY: ${S3_ROOT_PASSWORD:?",
+        "the seaweedfs service's access key": "AWS_ACCESS_KEY_ID: ${S3_ROOT_USER:?",
+        "the seaweedfs service's secret key": "AWS_SECRET_ACCESS_KEY: ${S3_ROOT_PASSWORD:?",
+        "the identity file's access key": '"accessKey": "${S3_ROOT_USER:?',
+        "the identity file's secret key": '"secretKey": "${S3_ROOT_PASSWORD:?',
+    }
+    for where, fragment in guarded.items():
+        assert fragment in COMPOSE.read_text(encoding="utf-8"), (
+            f"{where} does not interpolate through the `:?` guard — an unset "
+            "credential must fail compose loudly, and a drifted copy would "
+            "let one consumer start with an empty key the others refuse"
+        )
+
+
+def test_the_top_level_configs_block_renders_the_seaweedfs_identity() -> None:
+    """The identity file exists, is inline, and is a SeaweedFS identity.
+
+    The top-level ``configs:`` block is the single copy of the identity the
+    service mounts: a ``content:`` block (Compose v2.23.0+), not a
+    ``file:`` reference — inline is what makes the content part of the
+    rendered deployment, so a changed S3_ROOT_* changes the content and
+    Compose recreates the store to load it. The JSON's shape is pinned by
+    its keys: an ``identities`` list with a named identity carrying
+    ``credentials`` and the ``actions`` the runtime's client needs
+    (Admin to manage, Read/Write/List to move blobs, Tagging for the
+    metadata the store writes).
+    """
+    configs = _top_level_block(COMPOSE, "configs")
+
+    assert re.search(r"^  seaweed-s3-config:", configs, re.MULTILINE), (
+        "no seaweed-s3-config entry under the top-level configs block — the "
+        "seaweedfs service's mount would name a config that does not exist"
+    )
+    assert "content: |" in configs, (
+        "the identity is not an inline content block — a file reference is "
+        "not part of the rendered deployment, so a changed credential would "
+        "not force the store's recreation"
+    )
+    assert "v2.23" in configs, (
+        "the configs block no longer records the minimum Compose version — "
+        "inline content: needs v2.23.0+, and an operator on an older binary "
+        "gets an unreadable-key error with no hint why"
+    )
+    for member in (
+        '"identities"',
+        '"name": "paa-root"',
+        '"credentials"',
+        '"accessKey"',
+        '"secretKey"',
+        '"actions"',
+        '"Admin"',
+        '"Read"',
+        '"Write"',
+        '"List"',
+        '"Tagging"',
+    ):
+        assert member in configs, (
+            f"the rendered identity is missing {member} — the file the "
+            "seaweedfs service loads is not the identity the deployment "
+            "needs"
+        )
+
+
+# ---- the gVisor override (issue #52) -------------------------------------
+#
+# Under gVisor's sandbox network stack a container cannot reach Docker's
+# embedded DNS resolver at ``127.0.0.11`` — the only server that answers
+# container names on the user-defined ``paa_net`` bridge. When the override
+# put the ``paa`` daemon itself under ``runsc``, the daemon could not resolve
+# ``postgres``/``redis``/``qdrant``/``seaweedfs`` and crash-looped at boot
+# (``failed to resolve host 'postgres': [Errno -3] Temporary failure in name
+# resolution``). A ``dns:`` entry does not substitute: on a user-defined
+# network the container's resolv.conf points at ``127.0.0.11`` regardless of
+# ``dns:``, and no upstream DNS server knows Docker's service names. The
+# override therefore keeps runsc for the *worker* containers — the boundary
+# that matters — and leaves the daemon on the default runtime. These tests
+# pin that shape, so the daemon going back under runsc is a deliberate act
+# that fails here loudly rather than a line that drifts in.
+
+#: A service key at two-space indent, its own keys at four.
+_OVERRIDE_SERVICE = re.compile(r"^  ([A-Za-z0-9_.-]+):\s*$")
+_OVERRIDE_KEY = re.compile(r"^    ([A-Za-z0-9_.-]+):\s*(.*?)\s*$")
+
+
+def _override_service_keys(path: Path) -> dict[str, dict[str, str]]:
+    """Every service's *direct* keys (four-space indent) in a compose file.
+
+    Read as text, like every other reader in this directory: PyYAML is not a
+    dependency of this project. Only keys of the service itself are
+    collected — anything nested one level deeper (``environment:`` entries at
+    six spaces) has a longer indent and does not match.
+    """
+    services: dict[str, dict[str, str]] = {}
+    service = ""
+    in_services = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not line[0].isspace():
+            in_services = stripped == "services:"
+            service = ""
+            continue
+        if not in_services:
+            continue
+        named = _OVERRIDE_SERVICE.match(line)
+        if named is not None:
+            service = named.group(1)
+            services[service] = {}
+            continue
+        if not service:
+            continue
+        entry = _OVERRIDE_KEY.match(line)
+        if entry is not None:
+            services[service][entry.group(1)] = entry.group(2)
+    return services
+
+
+def test_the_gvisor_override_does_not_put_the_daemon_under_runsc() -> None:
+    """runsc cannot reach Docker's embedded DNS, so the daemon stays on runc.
+
+    The override used to set ``runtime: runsc`` on the ``paa`` service, and
+    the daemon crash-looped: its resolver could not reach ``127.0.0.11``,
+    where the ``postgres``/``redis``/``qdrant``/``seaweedfs`` names live and
+    nowhere else does. The line remains in the file only as a commented
+    escape hatch for a host whose gVisor reaches the embedded resolver —
+    commented, so re-enabling it is a deliberate edit and not the default.
+    """
+    services = _override_service_keys(COMPOSE_GVISOR)
+    assert "paa" in services, "the gvisor override has no paa service"
+    for name, keys in services.items():
+        assert "runtime" not in keys, (
+            f"{name} is put under an explicit runtime ({keys['runtime']!r}) by "
+            "the gvisor override — a daemon under runsc cannot reach Docker's "
+            "embedded DNS (127.0.0.11) and crash-loops resolving its backing "
+            "services (issue #52). Re-enabling it requires the documented "
+            "evidence that the runsc host resolves container names."
+        )
+    # The escape hatch must stay discoverable: the file explains WHY the
+    # daemon is off runsc, and keeps the line commented for a deliberate
+    # re-enable on a host that can do it.
+    text = COMPOSE_GVISOR.read_text(encoding="utf-8")
+    assert "127.0.0.11" in text, (
+        "the gvisor override no longer explains the embedded-DNS limitation "
+        "that keeps the daemon off runsc"
+    )
+    assert re.search(r"^\s*#\s*runtime: runsc\s*$", text, re.MULTILINE), (
+        "the commented `runtime: runsc` escape hatch is gone from the gvisor "
+        "override — restore it, commented, so the re-enable path is visible"
+    )
+
+
+def test_the_gvisor_override_still_puts_the_worker_containers_under_runsc() -> None:
+    """The DNS limitation must not be read as a reason to drop runsc entirely.
+
+    The security-critical boundary is the *worker* containers the runtime
+    spawns, and those are selected by ``PAA_SANDBOX__CONTAINER_RUNTIME``, not
+    by the daemon's own ``runtime:`` key. The override still pins that
+    variable to ``runsc`` — interpolated, so an operator can choose, with the
+    safe default intact — and still pins the backend to ``docker`` so an
+    "auto" probe cannot silently degrade it.
+    """
+    environment = _paa_environment(COMPOSE_GVISOR)
+    runtime = environment.get("PAA_SANDBOX__CONTAINER_RUNTIME")
+    assert runtime is not None, (
+        "the gvisor override no longer sets PAA_SANDBOX__CONTAINER_RUNTIME — "
+        "the worker containers would silently fall back to the base stack's "
+        "default (runc), losing the gVisor boundary entirely"
+    )
+    assert "${" in runtime, (
+        "PAA_SANDBOX__CONTAINER_RUNTIME is hard-coded in the gvisor override, "
+        "so .env cannot override it — the safe default has to be interpolated"
+    )
+    assert _rendered(runtime) == "runsc", (
+        f"the gvisor override defaults the worker runtime to "
+        f"{_rendered(runtime)!r}, not runsc"
+    )
+    backend = environment.get("PAA_SANDBOX__BACKEND")
+    assert backend is not None and "${" in backend, (
+        "the gvisor override no longer declares an interpolated "
+        "PAA_SANDBOX__BACKEND value — the operator's explicit backend "
+        "selection must remain available"
+    )
+    assert _rendered(backend) == "docker", (
+        "the gvisor override no longer defaults PAA_SANDBOX__BACKEND to "
+        f"'docker' — it defaults to {_rendered(backend)!r}, so an 'auto' "
+        "probe could silently degrade to host-process execution"
+    )
+
+
+def test_the_gvisor_override_is_structurally_valid_yaml() -> None:
+    """The override stays a file Compose can read.
+
+    PyYAML is not a dependency of this project, so this is a structural
+    read, not a parse: YAML forbids tab characters outright, every top-level
+    key sits at column zero, and the service names sit one level (two
+    spaces) under ``services:``. Those checks would catch the accidents a
+    hand edit produces — a tab pasted in, a key un-indented, a service
+    dropped out of the map — without adding a dependency the runtime does
+    not carry.
+    """
+    for path in COMPOSE_FILES:
+        text = path.read_text(encoding="utf-8")
+        tabbed = [
+            number
+            for number, line in enumerate(text.splitlines(), start=1)
+            if "\t" in line and not line.lstrip().startswith("#")
+        ]
+        assert not tabbed, (
+            f"{path.name} carries tab characters on lines {tabbed} — YAML "
+            "forbids tabs in indentation and Compose would refuse the file"
+        )
+        top_level = [
+            line for line in text.splitlines()
+            if line and not line.startswith("#") and not line[0].isspace()
+        ]
+        assert top_level, f"{path.name} has no top-level keys"
+        assert any(key.rstrip() == "services:" for key in top_level), (
+            f"{path.name} declares no services: map"
+        )
+        for key in top_level:
+            # A top-level line is either a bare key (`services:`) or a key
+            # with a scalar value (`name: paa`) — never anything else.
+            assert re.match(r"^[A-Za-z0-9_.-]+:(\s|$)", key), (
+                f"{path.name} has a non-key line at the top level: {key!r}"
+            )
+    services = _override_service_keys(COMPOSE_GVISOR)
+    assert "paa" in services, "the gvisor override declares no paa service"
+
+
+def test_the_deployment_guide_agrees_the_daemon_stays_off_runsc() -> None:
+    """The guide's gVisor section must match what the override actually does.
+
+    The guide used to say the override ran the daemon under runsc "as defence
+    in depth" and told the operator to comment that line out — the opposite
+    of what the file now does. A reader who followed the guide would
+    re-enable the crash. This pins the documented claim to the file's shape:
+    the guide explains the embedded-DNS limitation, and no longer instructs
+    anyone to comment the runtime line in.
+    """
+    guide = (REPO_ROOT / "docs" / "deployment" / "docker.md").read_text(
+        encoding="utf-8"
+    )
+    assert "127.0.0.11" in guide, (
+        "docs/deployment/docker.md no longer explains Docker's embedded-DNS "
+        "limitation under runsc — restore the explanation the compose "
+        "override's correctness depends on"
+    )
+    assert "comment that line out" not in guide, (
+        "docs/deployment/docker.md still tells the operator to comment out "
+        "`runtime: runsc` — the override now ships it commented already, so "
+        "the instruction re-enables the issue #52 crash"
+    )
+    assert "itself under runsc as defence in depth" not in guide, (
+        "docs/deployment/docker.md still claims the override runs the paa "
+        "daemon under runsc — the daemon stays on the default runtime (issue "
+        "#52)"
+    )

@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -43,10 +44,31 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from paa.coder.completion import verify_requested_artifacts
 from paa.coder.permissions import PermissionMode
 from paa.coder.shell_tools import BASH_TOOL_NAME
 from paa.core.errors import PaaError
 from paa.core.types import ComplexityModality
+
+
+def _print_transcript(session: Any) -> None:
+    """Render the durable, post-hook transcript as a compact step trace."""
+    console.print("[bold]session transcript[/bold]")
+    for turn in session.turns:
+        role = getattr(turn.role, "value", str(turn.role))
+        if role == "tool_call":
+            detail = json.dumps(turn.tool_arguments, sort_keys=True, ensure_ascii=False)
+            label = f"tool -> {turn.tool_name or 'unknown'}"
+        elif role == "tool_result":
+            detail = turn.content
+            label = f"tool <- {turn.tool_name or 'unknown'}"
+        else:
+            detail = turn.content
+            label = role
+        if len(detail) > 2_000:
+            detail = detail[:2_000] + "... [truncated]"
+        console.print(f"[cyan]{escape(label)}[/cyan] {escape(detail)}")
+
 
 __all__ = ["register_agent"]
 
@@ -101,6 +123,9 @@ def register_agent(app: typer.Typer) -> None:
             help="Auto-approve every ASK. Without this the agent stops and waits.",
         ),
         max_steps: int = typer.Option(25, "--max-steps", help="Cap on think→act cycles."),
+        verbose: bool = typer.Option(
+            False, "--verbose", help="Print the post-hook per-step session transcript."
+        ),
         allow: list[str] = typer.Option(
             None, "--allow", help="Pre-allow a rule, e.g. `read_ledger`."
         ),
@@ -122,6 +147,14 @@ def register_agent(app: typer.Typer) -> None:
         ),
         list_tools: bool = typer.Option(
             False, "--list-tools", help="Print the tool catalogue and exit."
+        ),
+        timeout: float | None = typer.Option(
+            None,
+            "--timeout",
+            help="Whole-call bound on every provider HTTP request this run "
+            "(seconds). Opt-in; without it no timeout is introduced. "
+            "Must be a positive, finite number. Overrides "
+            "PAA_MODELS__CALL_TIMEOUT_SECONDS for this invocation.",
         ),
         workspace: str | None = typer.Option(
             None,
@@ -147,6 +180,32 @@ def register_agent(app: typer.Typer) -> None:
         if max_steps < 0:
             console.print(
                 f"[red]--max-steps must be non-negative[/red] — got {max_steps}"
+            )
+            raise typer.Exit(1)
+
+        # The opt-in bound is a wall clock, so a non-positive value is a
+        # mistake, not a request for the tightest possible timeout. Refused
+        # before anything is built, exactly like ``--max-steps`` above — and
+        # the settings field behind it is ``gt=0`` for the same reason.
+        if timeout is not None and timeout <= 0:
+            console.print(
+                f"[red]--timeout must be a positive number of seconds[/red] "
+                f"— got {timeout}"
+            )
+            raise typer.Exit(1)
+
+        # A non-finite value is the same class of mistake by a different
+        # route, and the guard above cannot catch either: every comparison
+        # with ``nan`` is False, and ``inf`` compares positive. ``nan`` would
+        # cut every attempt instantly; ``inf`` (or anything that overflows
+        # to it, like ``1e400``) arms a bound that can never fire. Refused
+        # at this boundary — the same refusal the settings field's
+        # validator makes on the daemon's env-only spelling of the knob,
+        # which has no CLI guard of its own.
+        if timeout is not None and not math.isfinite(timeout):
+            console.print(
+                f"[red]--timeout must be a finite number of seconds[/red] "
+                f"— got {timeout}"
             )
             raise typer.Exit(1)
 
@@ -188,6 +247,20 @@ def register_agent(app: typer.Typer) -> None:
             from paa.config import get_settings
 
             settings = get_settings()
+            if timeout is not None:
+                # The flag maps onto the durable setting for THIS invocation
+                # (issue #136): an explicit ``--timeout`` beats the ambient
+                # ``PAA_MODELS__CALL_TIMEOUT_SECONDS`` the way any explicit
+                # flag beats its setting, and the providers built below read
+                # one knob either way. ``model_copy`` rather than mutating:
+                # the cached settings object is shared process-wide.
+                settings = settings.model_copy(
+                    update={
+                        "models": settings.models.model_copy(
+                            update={"call_timeout_seconds": float(timeout)}
+                        )
+                    }
+                )
             transcript_dir = settings.home / "sessions"
             session = None
             if resume:
@@ -243,6 +316,18 @@ def register_agent(app: typer.Typer) -> None:
                         f"(tier {router.local.tier.name}){frontier}[/dim]"
                     )
 
+                # The opt-in bound, announced before the first model call — a
+                # stall is only observable as "still nothing on stdout", so
+                # the operator has to know a bound exists before it fires,
+                # not after (issue #136). The effective knob is printed (env
+                # set but no flag shows the line too — that is the point).
+                if settings.models.call_timeout_seconds is not None:
+                    console.print(
+                        f"[dim]call timeout: "
+                        f"{settings.models.call_timeout_seconds:g}s "
+                        "(PAA_MODELS__CALL_TIMEOUT_SECONDS / --timeout)[/dim]"
+                    )
+
                 if list_tools:
                     _print_tools(built.tools)
                     return
@@ -284,16 +369,69 @@ def register_agent(app: typer.Typer) -> None:
                 )
 
                 result = await built.ask(prompt or "")
+                if verbose:
+                    _print_transcript(built.session)
                 console.print()
-                # The model's final text is data: escaped so a stray
-                # bracketed fragment in the answer cannot MarkupError-crash
-                # the CLI after the run's tokens were spent (escape("") is
-                # "", so the no-text fallback below is unchanged).
+                # A model final turn is a loop stop reason, not a proof that
+                # explicit file deliverables exist. Check only unambiguous
+                # requested paths; never infer content correctness.
+                verification = verify_requested_artifacts(
+                    prompt or "", resolved_workspace
+                )
+                # PLAN mode refuses the mutating tools by design, so a named
+                # deliverable legitimately does not exist after a plan run:
+                # its absence is the mode doing its job, not an incomplete
+                # request. The verification is therefore downgraded to a note
+                # — the same honesty, without a false failure — rather than
+                # counted against the exit code. The note itself is gated on
+                # incompleteness: the presence check runs in this operator
+                # process in every mode, so a requested file that already
+                # existed was verified present even under PLAN, and the
+                # blanket "not created or verified" would overclaim there.
+                incomplete = (
+                    verification is not None
+                    and not verification.complete
+                    and resolved_mode is not PermissionMode.PLAN
+                )
+                if verification is not None:
+                    if resolved_mode is PermissionMode.PLAN and not verification.complete:
+                        console.print(
+                            "[dim]plan mode is read-only: requested file "
+                            "deliverables are not created or verified[/dim]"
+                        )
+                    elif verification.workspace_unavailable:
+                        console.print(
+                            "[red]deliverables unverifiable[/red]: "
+                            "named file targets require --workspace"
+                        )
+                    else:
+                        console.print(
+                            f"[{'yellow' if incomplete else 'green'}]deliverables: "
+                            f"{len(verification.present)}/{len(verification.requested)} "
+                            "requested files present[/]"
+                        )
+                        if verification.missing:
+                            missing = ", ".join(verification.missing)
+                            console.print(
+                                f"[yellow]missing: {escape(missing)}[/yellow]"
+                            )
+                        else:
+                            console.print(
+                                "[dim]file presence checked; content and semantic "
+                                "correctness are not independently verified[/dim]"
+                            )
+                # The model's final text is data: escape it before Rich renders.
                 console.print(escape(result.final_text) or "[dim](no final text)[/dim]")
                 console.print(
                     f"[dim]{result.steps} steps, {result.tool_calls} tool calls, "
                     f"{result.denied_calls} denied, stopped: {result.stopped_reason}[/dim]"
                 )
+                if incomplete:
+                    console.print(
+                        "[red]incomplete request: one or more explicit file "
+                        "deliverables are missing; resume the session to continue[/red]"
+                    )
+                    raise typer.Exit(1)
             except PaaError as exc:
                 # A model failure (timeout, provider down, modality blocked) must be
                 # reported cleanly rather than dumped as a traceback. The agent's
@@ -372,6 +510,36 @@ def _render_error(exc: PaaError, *, floor: str | None = None) -> None:
     if status is not None:
         bullets.append(f"provider status: {status}")
         consumed.add("underlying_status_code")
+
+    # The opt-in whole-call bound's own detail (issue #136): named as a
+    # timeout — with the knob's two spellings — rather than falling into the
+    # generic leftover rendering, so the operator reading the failure learns
+    # both *that* a bound fired and *how* to change it. Covers the router's
+    # ``underlying_timeout_seconds`` wrapping and the provider's own
+    # top-level ``timeout_seconds`` for the paths that surface it directly.
+    timeout_seconds = details.get("underlying_timeout_seconds", details.get("timeout_seconds"))
+    if timeout_seconds is not None:
+        # Whose timeout fired decides which knob the hint names. The
+        # opt-in bound's error says so in its own message ("model call
+        # exceeded the opt-in call timeout", copied verbatim into
+        # ``underlying_message`` by the router's wrapping); the legacy
+        # per-attempt httpx timeout carries a different message and is
+        # governed by the *request* timeout setting. Naming the wrong knob
+        # would point the operator at a setting that cannot change the
+        # failure being reported — the hint has to name the seconds that
+        # actually ran out.
+        failure_message = str(details.get("underlying_message") or exc.message)
+        if "opt-in call timeout" in failure_message:
+            bullets.append(
+                f"call timed out after {timeout_seconds}s "
+                "(PAA_MODELS__CALL_TIMEOUT_SECONDS / --timeout)"
+            )
+        else:
+            bullets.append(
+                f"request timed out after {timeout_seconds}s "
+                "(PAA_MODELS__REQUEST_TIMEOUT_SECONDS)"
+            )
+        consumed.update({"timeout_seconds", "underlying_timeout_seconds"})
 
     provider = details.get("provider")
     underlying_provider = details.get("underlying_provider")

@@ -19,6 +19,22 @@ The sequence is:
 
 Design rule: recovery is **idempotent**. Running the sweep twice must produce
 the same end state, because a crash *during* recovery is entirely possible.
+That rule now has two legs, and both are enforced here rather than assumed:
+the *ledger* side was always idempotent (appends dedupe by discriminator,
+repeated sweeps suppress their own audit rows), and the *queue* side is made
+idempotent by :meth:`RecoveryEngine._requeue`, which refuses to enqueue a
+lineage a still-live queue message already drives — a re-queue of an
+already-queued lineage is a no-op, not a second drive.
+
+Single-flight rule (D1 / fault class 6): :meth:`RecoveryEngine.boot_sweep`
+takes a cross-process TTL lease (``lock:sweep:boot`` in the shared
+``queue_locks`` substrate) before scanning anything, so a ``paa serve``
+daemon and a CLI command booting against the same home cannot both drive
+the sweep — and cannot drive the same open task twice through it. A boot
+that finds the lease held by a live holder *skips* the sweep visibly
+(``skipped_reason`` on the report) instead of waiting: the CLI one-shot
+cannot deadlock against the daemon, and the daemon's sweep (or the next
+boot, after lease expiry) does the work either way.
 
 Scope note (the Sad Path's filesystem half): steps 3-4 — the drift compare and
 the rollback — run only when the host wires a :class:`WorkspaceSnapshotter`.
@@ -34,8 +50,10 @@ verified one.
 from __future__ import annotations
 
 import enum
+import os
 import uuid
 from collections.abc import Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -64,6 +82,7 @@ __all__ = [
     "RecoveryEngine",
     "RecoveryOutcome",
     "RecoveryReport",
+    "SweepLease",
     "WorkspaceSnapshotter",
     "classify_interrupted",
     "close_interrupted_calls",
@@ -105,6 +124,35 @@ class Requeuer(Protocol):
     """Anything that can put a recovered task back into flight."""
 
     async def enqueue(self, stream: Any, payload: dict[str, Any], **kwargs: Any) -> Any: ...
+
+
+@runtime_checkable
+class SweepLease(Protocol):
+    """The cross-process TTL lease that makes ``boot_sweep`` single-flight.
+
+    Structural typing, the same decoupling :class:`WorkspaceSnapshotter`
+    and :class:`Requeuer` use: recovery needs *some* ownership-checked
+    lease, and the shipped implementation is the queue substrate's
+    ``SqliteDistributedLock`` over the shared ``queue_locks`` table (RFC
+    §1.4 ``lock:entity:*`` — the row is written by the storage layer's own
+    write serialisation, so it holds across processes sharing the database
+    file, not merely across coroutines in one interpreter). The three
+    methods are the ownership-checked subset; a lease without
+    holder-verified release is unsafe to build on (a stalled holder whose
+    lease expired would delete the *new* owner's lock on wake-up).
+    """
+
+    async def acquire(self, key: str, holder: str, ttl: float) -> bool:
+        """Take the lease. Returns ``False`` if a live holder has it."""
+        ...
+
+    async def release(self, key: str, holder: str) -> bool:
+        """Release only if ``holder`` still owns the lease."""
+        ...
+
+    async def refresh(self, key: str, holder: str, ttl: float) -> bool:
+        """Extend a lease we hold. ``False`` once it lapsed or moved on."""
+        ...
 
 
 class RecoveryOutcome(str, enum.Enum):
@@ -340,6 +388,18 @@ class RecoveryReport:
     scanned: int = 0
     recoveries: list[CorrelationRecovery] = field(default_factory=list)
     chain_problems: dict[str, list[str]] = field(default_factory=dict)
+    skipped_reason: str | None = None
+    """Set when this sweep did not run at all because another live sweep
+    owned the single-flight lease (D1 / fault class 6). Names the holder,
+    so "someone else's sweep is running" is a fact a report can state —
+    a CLI boot that deferred to the daemon's in-flight sweep says so here
+    instead of presenting an empty scan as a completed one."""
+
+    lease_lost: bool = False
+    """True when this sweep stopped early because its lease lapsed or was
+    taken over mid-sweep. The lineages already recovered stay recovered
+    (the sweep is idempotent by design); the remainder is the next boot's
+    work, and this flag is what keeps the report honest about that."""
 
     @property
     def duration_seconds(self) -> float:
@@ -359,12 +419,20 @@ class RecoveryReport:
         return sum(len(r.interrupted) for r in self.recoveries)
 
     def summary(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "scanned": self.scanned,
             "duration_seconds": round(self.duration_seconds, 4),
             "outcomes": {o.value: self.count(o) for o in RecoveryOutcome if self.count(o)},
             "chain_problems": len(self.chain_problems),
         }
+        # The deferred/lost-lease keys are added only when set, so a normal
+        # sweep's logged dict keeps its frozen shape while a skipped or
+        # truncated one cannot hide behind it.
+        if self.skipped_reason is not None:
+            out["skipped_reason"] = self.skipped_reason
+        if self.lease_lost:
+            out["lease_lost"] = True
+        return out
 
 
 # ---------------------------------------------------------------------------
@@ -800,19 +868,24 @@ async def close_interrupted_calls(
     return calls
 
 
-def _is_coder_only_lineage(events: list[LedgerEvent]) -> bool:
+def _is_coder_only_lineage(kinds: AbstractSet[EventType]) -> bool:
     """Whether a lineage is coder/mandate audit, never task work.
 
-    Every non-neutral event type must be in :data:`_CODER_EVENT_TYPES`
-    and there must be at least one: an empty history (a stale head whose
-    rows were never written) is not evidence of anything, and a pure
-    ``RECOVERY_REPLAY_COMPLETED`` history is not a coder lineage.
+    ``kinds`` is the lineage's kind set — the distinct event types in
+    its history — and it is all the determination ever reads, so a
+    caller can answer this from the store's bounded DISTINCT-kind
+    query instead of selecting and deserialising every event row of
+    the lineage. Every non-neutral kind must be in
+    :data:`_CODER_EVENT_TYPES` and there must be at least one: an empty
+    history (a stale head whose rows were never written) is not
+    evidence of anything, and a pure ``RECOVERY_REPLAY_COMPLETED``
+    history is not a coder lineage.
     """
-    kinds = {e.event_type for e in events} - _CODER_NEUTRAL_TYPES
-    return bool(kinds) and kinds <= _CODER_EVENT_TYPES
+    non_neutral = kinds - _CODER_NEUTRAL_TYPES
+    return bool(non_neutral) and non_neutral <= _CODER_EVENT_TYPES
 
 
-def _is_chat_only_lineage(events: list[LedgerEvent]) -> bool:
+def _is_chat_only_lineage(kinds: AbstractSet[EventType]) -> bool:
     """Whether a lineage is chat/memory-consult audit, never task work.
 
     Same shape as :func:`_is_coder_only_lineage`, deliberately: one rule
@@ -820,11 +893,11 @@ def _is_chat_only_lineage(events: list[LedgerEvent]) -> bool:
     lineage mixing chat rows with task rows is *not* exempt — the task
     half decides, and the ordinary path recovers it.
     """
-    kinds = {e.event_type for e in events} - _CHAT_NEUTRAL_TYPES
-    return bool(kinds) and kinds <= _CHAT_EVENT_TYPES
+    non_neutral = kinds - _CHAT_NEUTRAL_TYPES
+    return bool(non_neutral) and non_neutral <= _CHAT_EVENT_TYPES
 
 
-def _is_pipeline_only_lineage(events: list[LedgerEvent]) -> bool:
+def _is_pipeline_only_lineage(kinds: AbstractSet[EventType]) -> bool:
     """Whether a lineage is pipeline-platform audit, never task work.
 
     Same shape as the coder/chat determinations, deliberately. A run's
@@ -832,11 +905,11 @@ def _is_pipeline_only_lineage(events: list[LedgerEvent]) -> bool:
     ``TASK_*`` rows is a task lineage the ordinary path recovers, and
     the phase-inert PIPELINE rows disturb nothing there.
     """
-    kinds = {e.event_type for e in events} - _PIPELINE_NEUTRAL_TYPES
-    return bool(kinds) and kinds <= _PIPELINE_EVENT_TYPES
+    non_neutral = kinds - _PIPELINE_NEUTRAL_TYPES
+    return bool(non_neutral) and non_neutral <= _PIPELINE_EVENT_TYPES
 
 
-def _is_thread_only_lineage(events: list[LedgerEvent]) -> bool:
+def _is_thread_only_lineage(kinds: AbstractSet[EventType]) -> bool:
     """Whether a lineage is thread control-plane audit, never task work.
 
     Same shape as the coder/chat/pipeline determinations, deliberately. A
@@ -844,11 +917,11 @@ def _is_thread_only_lineage(events: list[LedgerEvent]) -> bool:
     mixing these rows with ``TASK_*`` rows is a task lineage the ordinary
     path recovers, and the phase-inert THREAD rows disturb nothing there.
     """
-    kinds = {e.event_type for e in events} - _THREAD_NEUTRAL_TYPES
-    return bool(kinds) and kinds <= _THREAD_EVENT_TYPES
+    non_neutral = kinds - _THREAD_NEUTRAL_TYPES
+    return bool(non_neutral) and non_neutral <= _THREAD_EVENT_TYPES
 
 
-def _is_extension_only_lineage(events: list[LedgerEvent]) -> bool:
+def _is_extension_only_lineage(kinds: AbstractSet[EventType]) -> bool:
     """Whether a lineage is extension-surface audit, never task work.
 
     Same shape as the coder/chat/pipeline/thread determinations,
@@ -857,11 +930,11 @@ def _is_extension_only_lineage(events: list[LedgerEvent]) -> bool:
     task lineage the ordinary path recovers, and the phase-inert
     EXTENSION rows disturb nothing there.
     """
-    kinds = {e.event_type for e in events} - _EXTENSION_NEUTRAL_TYPES
-    return bool(kinds) and kinds <= _EXTENSION_EVENT_TYPES
+    non_neutral = kinds - _EXTENSION_NEUTRAL_TYPES
+    return bool(non_neutral) and non_neutral <= _EXTENSION_EVENT_TYPES
 
 
-def _is_pipeline_package_only_lineage(events: list[LedgerEvent]) -> bool:
+def _is_pipeline_package_only_lineage(kinds: AbstractSet[EventType]) -> bool:
     """Whether a lineage is pipeline-package audit, never task work.
 
     The fifth mirror of the same determination (W8, C8.6): a package
@@ -869,8 +942,8 @@ def _is_pipeline_package_only_lineage(events: list[LedgerEvent]) -> bool:
     these rows with ``TASK_*`` rows is a task lineage the ordinary path
     recovers, and the phase-inert package rows disturb nothing there.
     """
-    kinds = {e.event_type for e in events} - _PIPELINE_PACKAGE_NEUTRAL_TYPES
-    return bool(kinds) and kinds <= _PIPELINE_PACKAGE_EVENT_TYPES
+    non_neutral = kinds - _PIPELINE_PACKAGE_NEUTRAL_TYPES
+    return bool(non_neutral) and non_neutral <= _PIPELINE_PACKAGE_EVENT_TYPES
 
 
 def _discriminator_call_seq(event: LedgerEvent) -> int | None:
@@ -1074,6 +1147,22 @@ class RecoveryEngine:
     #: cheaper to fold than to store, so they write nothing.
     _SNAPSHOT_MIN_VERSION: Final = 50
 
+    #: The single-flight lease key (D1 / fault class 6). RFC §1.4's
+    #: ``lock:entity:*`` family: one row in the shared ``queue_locks``
+    #: substrate stands for "the boot sweep", and every process that boots
+    #: against the same database contends for the same row.
+    _SWEEP_LOCK_KEY: Final = "lock:sweep:boot"
+
+    #: Default lease TTL, seconds. Sized to dominate one lineage's sweep
+    #: work (the fold, the appends, the checkpoint) by an order of
+    #: magnitude, because the lease is refreshed before *every* lineage
+    #: and again after the chain-verification phase — the TTL is the
+    #: crash-recovery bound for a holder that died without releasing, so
+    #: a longer TTL buys mid-sweep exclusivity at the cost of a longer
+    #: wedge after a holder crash. 120 s keeps both sides honest for a
+    #: sweep whose per-lineage work is milliseconds.
+    _SWEEP_LOCK_TTL_SECONDS: Final = 120.0
+
     def __init__(
         self,
         store: LedgerStore,
@@ -1084,6 +1173,7 @@ class RecoveryEngine:
         max_attempts: int = 3,
         verify_chains: bool = True,
         blob_store: BlobStoreLike | None = None,
+        sweep_lock_ttl: float = _SWEEP_LOCK_TTL_SECONDS,
     ) -> None:
         self._store = store
         self._db = db
@@ -1096,6 +1186,28 @@ class RecoveryEngine:
         # row's seq through the sealed discriminator, so an unwired
         # runtime loses resolution fidelity, never correctness.
         self._blob_store = blob_store
+        self._sweep_lock_ttl = sweep_lock_ttl
+        # The single-flight lease, taken from the queue substrate's
+        # ownership-checked lock over the shared ``queue_locks`` table.
+        # Deferred import for the same reason :meth:`_requeue` defers
+        # ``StreamName``: ``ledger.recovery`` must stay importable in an
+        # install without the queue package — and in that install there is
+        # no requeuer either, so there is no queue-side double-drive for a
+        # lease to prevent; the ledger side is idempotent by design.
+        # Degrade (lease unavailable) is a loud one-time warning, not a
+        # silent lock-less sweep.
+        lease: SweepLease | None = None
+        try:
+            from paa.storage.queue.sqlite_backend import SqliteDistributedLock
+
+            lease = SqliteDistributedLock(db)
+        except Exception as exc:
+            log.warning(
+                "recovery.sweep_lock_unavailable",
+                detail="boot sweep will run without cross-process mutual exclusion",
+                error=str(exc),
+            )
+        self._lease = lease
 
     # -- checkpointing -----------------------------------------------------
 
@@ -1165,11 +1277,94 @@ class RecoveryEngine:
 
     # -- the sweep ---------------------------------------------------------
 
+    async def _sweep_holder(self) -> str | None:
+        """Who currently holds the single-flight lease row, if anyone.
+
+        Read straight off the substrate (not through the lock API) because
+        the losing boot wants to *name* the winner in its skip reason —
+        "another sweep owns the boot lease" is observability, and a row
+        read cannot fail the sweep.
+        """
+        try:
+            row = await self._db.fetch_one(
+                "SELECT holder FROM queue_locks WHERE lock_key = ?", (self._SWEEP_LOCK_KEY,)
+            )
+        except Exception:
+            return None
+        return str(row["holder"]) if row is not None else None
+
     async def boot_sweep(self, *, limit: int = 1000) -> RecoveryReport:
-        """Scan every open lineage and bring the runtime back to a sane state."""
+        """Scan every open lineage and bring the runtime back to a sane state.
+
+        Single-flight (D1 / fault class 6): the whole method runs under the
+        cross-process lease above, so a daemon boot and a CLI boot against
+        the same home cannot both drive the sweep — the loser returns a
+        report that says so (``skipped_reason`` names the live holder)
+        instead of waiting, so the CLI one-shot can never deadlock against
+        the daemon, and it can never re-queue a task the daemon's sweep is
+        already re-queuing.
+        """
         started = utc_now()
         report = RecoveryReport(started_at=started, finished_at=started)
+        # The pagination bound is minted *before* anything runs (chain
+        # verification included): a lineage the live system touches from
+        # here on is later in the ordering than the bound and drops out of
+        # the scan, becoming the next boot's work instead of being swept
+        # while it is being written.
+        before = to_iso(started)
 
+        lease = self._lease
+        holder: str | None = None
+        if lease is not None:
+            holder = f"sweep:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+            if not await lease.acquire(self._SWEEP_LOCK_KEY, holder, self._sweep_lock_ttl):
+                other = await self._sweep_holder()
+                report.skipped_reason = (
+                    "another live sweep owns the boot lease "
+                    f"(holder={other!r}); this boot deferred to it"
+                )
+                log.info(
+                    "recovery.sweep_deferred",
+                    lock_key=self._SWEEP_LOCK_KEY,
+                    holder=other,
+                )
+                return report
+        try:
+            await self._sweep_under_lease(
+                report, limit=limit, lease=lease, holder=holder, before=before
+            )
+        finally:
+            if lease is not None and holder is not None:
+                # Ownership-checked: a lease that lapsed mid-sweep and was
+                # taken over is *not* deleted here — only one we still own.
+                await lease.release(self._SWEEP_LOCK_KEY, holder)
+        report.finished_at = utc_now()
+        log.info("recovery.sweep_completed", **report.summary())
+        return report
+
+    async def _sweep_under_lease(
+        self,
+        report: RecoveryReport,
+        *,
+        limit: int,
+        lease: SweepLease | None,
+        holder: str | None,
+        before: str,
+    ) -> None:
+        """The sweep body, already holding the single-flight lease.
+
+        The lease is refreshed before *every* lineage (one UPDATE on the
+        lock row, negligible next to that lineage's fold and appends), and
+        once more at the phase boundary — after chain verification, before
+        the first page fetch — so the TTL bounds a crash *between* work
+        units, never one slow unit: the acquire's first window otherwise
+        has to cover ``verify_all_chains`` too, and a verification phase
+        that eats it aborts every boot's sweep at lineage 0, recovering
+        nothing. If the refresh ever fails — the lease lapsed, or someone
+        took the key over — the sweep stops where it is: continuing would
+        break the single-flight rule the lease exists to enforce, and the
+        sweep's own idempotence means the next boot finishes the remainder.
+        """
         if self._verify_chains:
             # A broken hash chain means history was edited or truncated. That
             # is reported, never auto-repaired — silently "fixing" tampered
@@ -1182,6 +1377,23 @@ class RecoveryEngine:
                     detail={k[:8]: v[:2] for k, v in list(report.chain_problems.items())[:5]},
                 )
 
+        # The phase boundary: whatever of the acquire's TTL window the
+        # verification phase consumed, the page-and-recovery phase starts
+        # from a full one. A failed refresh here is the same honest stop
+        # the per-lineage refresh performs.
+        if (
+            lease is not None
+            and holder is not None
+            and not await lease.refresh(self._SWEEP_LOCK_KEY, holder, self._sweep_lock_ttl)
+        ):
+            report.lease_lost = True
+            log.warning(
+                "recovery.sweep_lease_lost",
+                lock_key=self._SWEEP_LOCK_KEY,
+                scanned_so_far=report.scanned,
+            )
+            return
+
         # Keyset pagination over the *whole* open set (RFC §17.4): none of
         # the audit vocabularies is terminal, and every SKIPPED_* branch
         # writes no ledger event, so a skipped lineage freezes at its last
@@ -1192,7 +1404,8 @@ class RecoveryEngine:
         # abandoned — silently, on every boot. Paging with the
         # ``(updated_at, correlation_id)`` cursor walks past them all:
         # ``limit`` sizes a page, it does not cap the scan.
-        before = to_iso(started)
+        # (``before`` arrives from the caller — see its minting site for the
+        # ordering rationale.)
         seen: set[uuid.UUID] = set()
         page = await self._store.open_correlations(
             limit=limit, newest_first=True, before=before
@@ -1200,7 +1413,8 @@ class RecoveryEngine:
         while page:
             report.scanned += len(page)
             log.info("recovery.sweep_started", open_correlations=len(page))
-            for head in page:
+            lease_lost = False
+            for index, head in enumerate(page):
                 # Belt-and-braces double-visit guard: the ordering is now
                 # deterministic (the store tie-breaks on correlation_id), but
                 # a clock with zero resolution could otherwise re-serve a
@@ -1208,6 +1422,26 @@ class RecoveryEngine:
                 # twice is one lineage whose report lies.
                 if head.correlation_id in seen:
                     continue
+                if (
+                    lease is not None
+                    and holder is not None
+                    and not await lease.refresh(
+                        self._SWEEP_LOCK_KEY, holder, self._sweep_lock_ttl
+                    )
+                ):
+                    # Lease lapsed or was taken over: stop, honestly. The
+                    # page was counted whole above, so subtract the lineages
+                    # this early stop never reached — a report must state
+                    # the scan it did, not the scan it intended.
+                    report.scanned -= len(page) - index
+                    report.lease_lost = True
+                    lease_lost = True
+                    log.warning(
+                        "recovery.sweep_lease_lost",
+                        lock_key=self._SWEEP_LOCK_KEY,
+                        scanned_so_far=report.scanned,
+                    )
+                    break
                 seen.add(head.correlation_id)
                 try:
                     report.recoveries.append(await self.recover_correlation(head))
@@ -1223,7 +1457,7 @@ class RecoveryEngine:
                             detail=f"{type(exc).__name__}: {exc}",
                         )
                     )
-            if len(page) < limit:
+            if lease_lost or len(page) < limit:
                 break
             last = page[-1]
             # ``before`` stays pinned to the sweep's own start, so a lineage
@@ -1236,10 +1470,6 @@ class RecoveryEngine:
                 before=before,
                 after=(to_iso(last.updated_at), str(last.correlation_id)),
             )
-
-        report.finished_at = utc_now()
-        log.info("recovery.sweep_completed", **report.summary())
-        return report
 
     async def recover_correlation(self, head: CorrelationHead) -> CorrelationRecovery:
         """Recover one lineage. Idempotent.
@@ -1298,8 +1528,13 @@ class RecoveryEngine:
             )
 
         events = await self._store.read_correlation(cid)
+        # The sweep holds the events anyway (the interrupted-call scan
+        # needs them), so the kind set is derived in place; the
+        # classifiers take only that set, which is the same answer the
+        # bounded store query hands a /health poll or TUI rebuild.
+        kinds = {e.event_type for e in events}
         interrupted = find_interrupted_calls(events)
-        if _is_coder_only_lineage(events):
+        if _is_coder_only_lineage(kinds):
             # Coder/mandate audit only (ADR-0046): never task work. No
             # workspace reconcile — a blanket rollback would discard
             # applied edits the model must be told about (D-6) — no
@@ -1318,7 +1553,7 @@ class RecoveryEngine:
                 interrupted=interrupted,
             )
 
-        if _is_chat_only_lineage(events):
+        if _is_chat_only_lineage(kinds):
             # Chat/memory-consult audit only (W4): never task work, for the
             # same reason a coder lineage is not — all eight types are
             # phase-inert, so without the exemption every open session
@@ -1340,7 +1575,7 @@ class RecoveryEngine:
                 interrupted=interrupted,
             )
 
-        if _is_pipeline_only_lineage(events):
+        if _is_pipeline_only_lineage(kinds):
             # Pipeline-platform audit only (W6, C6.2): never task work. A
             # journalled run resumes by replaying its call journal
             # (paa.pipelines.replay), never by re-queuing it as a task;
@@ -1364,7 +1599,7 @@ class RecoveryEngine:
                 interrupted=interrupted,
             )
 
-        if _is_thread_only_lineage(events):
+        if _is_thread_only_lineage(kinds):
             # Thread control-plane audit only (W7, C7.5): never task work.
             # A thread is resumed by opening the next segment under it,
             # never by re-queuing it as a task; no workspace reconcile (a
@@ -1382,7 +1617,7 @@ class RecoveryEngine:
                 interrupted=interrupted,
             )
 
-        if _is_extension_only_lineage(events):
+        if _is_extension_only_lineage(kinds):
             # Chat extension-surface audit only (W8, C8.4): never task
             # work. An install is re-driven by the operator running the
             # installer again, never by re-queuing it as a task; the
@@ -1398,7 +1633,7 @@ class RecoveryEngine:
                 interrupted=interrupted,
             )
 
-        if _is_pipeline_package_only_lineage(events):
+        if _is_pipeline_package_only_lineage(kinds):
             # Pipeline-package audit only (W8, C8.6): never task work.
             # The same operator-action rule the extension surface states,
             # for the kind that carries a capability review and a
@@ -1438,7 +1673,7 @@ class RecoveryEngine:
                 interrupted=interrupted,
             )
 
-        drifted, restored = await self._reconcile_workspace(projection)
+        drifted, restored, residual = await self._reconcile_workspace(projection)
 
         if drifted:
             await self._record_rollback(projection, drifted, restored)
@@ -1450,11 +1685,37 @@ class RecoveryEngine:
         # sandbox may mutate the workspace the moment execution resumes,
         # and without a mark the next crash's drift has no baseline to be
         # measured against (see _checkpoint_for_resume).
-        await self._checkpoint_for_resume(projection)
+        if residual:
+            # A raced restore must NOT become the new baseline. The
+            # checkpoint is taken after *successful* reconciliation for the
+            # same reason it is taken after reconciliation at all: a mark
+            # over the raced tree would launder the concurrent writer's
+            # surviving write into "known-good", and the drift the next
+            # sweep should have measured would have vanished into the
+            # baseline. The old mark stands, the residual is named above,
+            # and the next sweep settles it against that same mark.
+            log.warning(
+                "recovery.checkpoint_skipped_after_raced_restore",
+                correlation_id=str(cid),
+                residual=len(residual),
+            )
+        else:
+            await self._checkpoint_for_resume(projection)
         await self._requeue(projection)
         await self._record_sweep(projection, outcome, drifted)
         detail: str | None = None
-        if (
+        if residual:
+            # A concurrent writer raced the restore (D3 / fault class 7):
+            # name it, never absorb it. The paths listed are the ones the
+            # *next* sweep will measure against the same mark and roll
+            # back, so the operator reading this record can tell a
+            # completed rollback from a raced one.
+            detail = (
+                "workspace restore raced a concurrent writer; "
+                f"{len(residual)} path(s) still drift from the checkpoint: "
+                f"{', '.join(residual[:5])}"
+            )
+        elif (
             outcome is RecoveryOutcome.RESUMED
             and projection.workspace_path
             and self._snapshotter is None
@@ -1535,11 +1796,15 @@ class RecoveryEngine:
         reconciliation, never before: a pre-reconcile mark would overwrite
         the existing baseline with the drifted tree it is about to fix,
         and after a restore the re-written manifest is the restored one,
-        so the baseline survives intact. Tasks with no workspace (the
-        common case) and engines with no snapshotter checkpoint nothing,
-        exactly as :meth:`checkpoint`'s own degradation rules say. The
-        first sweep of a lineage cannot detect drift — no baseline exists
-        yet — and this call is what establishes it.
+        so the baseline survives intact. A restore that a concurrent
+        writer *raced* (residual drift in :meth:`_reconcile_workspace`'s
+        return) is the one case the caller must not checkpoint at all —
+        see the raced-restore note at the call site. Tasks with no
+        workspace (the common case) and engines with no snapshotter
+        checkpoint nothing, exactly as :meth:`checkpoint`'s own
+        degradation rules say. The first sweep of a lineage cannot detect
+        drift — no baseline exists yet — and this call is what
+        establishes it.
         """
         if self._snapshotter is None or not projection.workspace_path:
             return
@@ -1551,33 +1816,36 @@ class RecoveryEngine:
 
     async def _reconcile_workspace(
         self, projection: TaskProjection
-    ) -> tuple[list[str], list[str]]:
+    ) -> tuple[list[str], list[str], list[str]]:
         """Compare disk against the last checkpoint; restore on divergence.
 
-        Returns ``(drifted_paths, restored_paths)``. Both empty means the
-        filesystem matched the ledger's view and nothing was touched.
+        Returns ``(drifted_paths, restored_paths, residual_paths)``. Both of
+        the first two empty means the filesystem matched the ledger's view
+        and nothing was touched; ``residual_paths`` is non-empty only when a
+        writer raced the restore (see below) and names what still differs
+        from the checkpoint after it.
         """
         cid = uuid.UUID(projection.correlation_id)
         if self._snapshotter is None or not projection.workspace_path:
-            return [], []
+            return [], [], []
 
         mark = await self._latest_mark(cid)
         if mark is None:
             # Nothing was ever checkpointed, so nothing can have drifted from
             # a checkpoint. Not an error — tasks that never touched disk are
             # the common case.
-            return [], []
+            return [], [], []
 
         root = Path(mark["workspace_path"])
         if not root.exists():
             log.warning("recovery.workspace_missing", correlation_id=str(cid), path=str(root))
-            return [], []
+            return [], [], []
 
         expected: dict[str, str] = mark["manifest"]
         actual = self._snapshotter.manifest(root)
 
         if self._snapshotter.manifest_hash(actual) == mark["manifest_hash"]:
-            return [], []
+            return [], [], []
 
         drifted = sorted(
             set(expected) ^ set(actual)
@@ -1591,7 +1859,34 @@ class RecoveryEngine:
         )
         restored = self._snapshotter.restore(root, expected)
         log.info("recovery.workspace_restored", correlation_id=str(cid), restored=len(restored))
-        return drifted, restored
+
+        # Post-restore verification (D3 / fault class 7): the sweep reports
+        # the tree it actually left, never the tree it intended to leave. A
+        # concurrent writer that lands during or right after the restore
+        # survives it — the restore only rewrites what the *pre-restore*
+        # manifest read saw — and without this re-read the sweep would
+        # claim a rollback that did not hold, silently absorbing the
+        # racing write. Single-writer-per-lineage during the reconcile
+        # window is a documented precondition; violating it is *detected*
+        # here (the residual is named, logged, and carried on the recovery
+        # record) and settled by the next sweep, which measures the drift
+        # against the same mark and rolls it back with a ledger row. One
+        # verification, no retry loop: a writer that keeps writing is
+        # unbounded, and the honest reconcile is detect-name-settle-next.
+        post = self._snapshotter.manifest(root)
+        if self._snapshotter.manifest_hash(post) == mark["manifest_hash"]:
+            return drifted, restored, []
+        residual = sorted(
+            set(expected) ^ set(post)
+            | {p for p in set(expected) & set(post) if expected[p] != post[p]}
+        )
+        log.warning(
+            "recovery.workspace_restore_raced",
+            correlation_id=str(cid),
+            residual=len(residual),
+            sample=residual[:5],
+        )
+        return drifted, restored, residual
 
     async def _record_rollback(
         self, projection: TaskProjection, drifted: Sequence[str], restored: Sequence[str]
@@ -1673,6 +1968,26 @@ class RecoveryEngine:
         Enqueue failure is logged but non-fatal: the ledger already records the
         task as open, so a later sweep will retry. Losing the queue message is
         recoverable; losing the sweep is not.
+
+        The re-queue is idempotent (D2 / fault class 6, the sequential leg):
+        the call goes through the queue layer's ``requeue_if_absent``
+        (T-306's primitive, both backends), which suppresses the enqueue
+        when a *still-live* message for this lineage already drives it — a
+        ``status IN ('ready', 'claimed')`` row on the sqlite substrate, a
+        scan of the still-present stream entries plus the delayed side
+        table on the redis topology. The queue's plain ``enqueue`` has no
+        correlation dedupe of its own, so this guarded form is the only
+        thing standing between a re-sweep and a task driven twice; without
+        it every fresh boot of any process re-enqueued every open lineage,
+        in direct violation of this module's own idempotence design rule.
+
+        A requeuer without the guarded method — a test double; the
+        ``Requeuer`` protocol only promises ``enqueue`` — keeps the raw
+        enqueue contract, and the single-flight lease remains its
+        mutual-exclusion story. The guarded form's own admission is atomic
+        (one write transaction on the sqlite substrate, a ``SET NX``
+        marker on redis), so *concurrent requeues* cannot double-enqueue;
+        repeated *boots* are what this door makes idempotent.
         """
         if self._requeuer is None:
             return
@@ -1683,17 +1998,38 @@ class RecoveryEngine:
         except Exception:  # queue package not present in a minimal install
             stream = "orchestrator:core"  # type: ignore[assignment]
 
+        payload = {
+            "correlation_id": projection.correlation_id,
+            "session_id": projection.session_id,
+            "resume_phase": projection.phase.value,
+            "resume_step_index": projection.current_step_index,
+            "recovered": True,
+        }
+        # ``Any`` on purpose: the declared attribute type is the broad
+        # ``Requeuer`` protocol (enqueue-only), and the guarded form is an
+        # optional capability resolved at the call site — the runtime wires
+        # the real queue here, and a ``getattr`` keeps the fallback
+        # structural instead of an isinstance against a queue class this
+        # module must stay importable without (the substrate-neutral probe
+        # this replaces was exactly that coupling, and answered "no live
+        # message" for every non-sqlite requeuer — the redis re-sweep
+        # double-enqueue R-W3-001 named).
+        requeuer: Any = self._requeuer
+        requeue_if_absent: Any = getattr(requeuer, "requeue_if_absent", None)
         try:
-            await self._requeuer.enqueue(
-                stream,
-                {
-                    "correlation_id": projection.correlation_id,
-                    "session_id": projection.session_id,
-                    "resume_phase": projection.phase.value,
-                    "resume_step_index": projection.current_step_index,
-                    "recovered": True,
-                },
-                correlation_id=projection.correlation_id,
+            if requeue_if_absent is not None:
+                message = await requeue_if_absent(
+                    stream, payload, correlation_id=projection.correlation_id
+                )
+                if message is None:
+                    log.info(
+                        "recovery.requeue_suppressed",
+                        correlation_id=projection.correlation_id,
+                        reason="a live queue message already drives this lineage",
+                    )
+                return
+            await requeuer.enqueue(
+                stream, payload, correlation_id=projection.correlation_id
             )
         except Exception as exc:
             log.error(
@@ -1723,12 +2059,8 @@ async def _is_system_tier_lineage(store: LedgerStore, cid: uuid.UUID) -> bool:
 
     if cid != TIER_SWEEPER_CORRELATION_ID:
         return False
-    events = await store.read_correlation(cid)
-    return bool(events) and all(
-        event.event_type
-        in (EventType.TIER_DEMOTED, EventType.TIER_ARCHIVED)
-        for event in events
-    )
+    kinds = await store.read_correlation_event_types(cid)
+    return bool(kinds) and kinds <= _TIER_SWEEP_KINDS
 
 
 def _session_uuid(projection: TaskProjection) -> uuid.UUID | None:
@@ -1758,3 +2090,143 @@ def _session_uuid(projection: TaskProjection) -> uuid.UUID | None:
     the same class of mistake.
     """
     return uuid.UUID(projection.session_id) if projection.session_id else None
+
+
+#: The tier sweeper's whole vocabulary, in one place: its single
+#: deterministic lineage is exempted from task surfaces and from the
+#: sweep only while it holds TIER rows and nothing else.
+_TIER_SWEEP_KINDS = frozenset({EventType.TIER_DEMOTED, EventType.TIER_ARCHIVED})
+
+
+_TASK_AUDIT_CANDIDATE_TYPES = (
+    _CODER_EVENT_TYPES
+    | _CHAT_EVENT_TYPES
+    | _PIPELINE_EVENT_TYPES
+    | _THREAD_EVENT_TYPES
+    | _EXTENSION_EVENT_TYPES
+    | _PIPELINE_PACKAGE_EVENT_TYPES
+    | _CODER_NEUTRAL_TYPES
+    | _CHAT_NEUTRAL_TYPES
+    | _PIPELINE_NEUTRAL_TYPES
+    | _THREAD_NEUTRAL_TYPES
+    | _EXTENSION_NEUTRAL_TYPES
+    | _PIPELINE_PACKAGE_NEUTRAL_TYPES
+    | _TIER_SWEEP_KINDS
+)
+
+
+def is_task_lineage(correlation_id: uuid.UUID, kinds: AbstractSet[EventType]) -> bool:
+    """Return whether an open lineage represents task work.
+
+    ``kinds`` is the lineage's kind set — the distinct event types in its
+    history — and classification never needs more than that: the caller
+    reads it from the store's bounded DISTINCT-kind query
+    (:meth:`LedgerStore.read_correlation_event_types`) instead of
+    selecting and deserialising every event row of the lineage, so a
+    /health poll, a TUI rebuild or a watchdog check classifies audit
+    heads without an O(events) read per head.
+
+    Only the audit-only vocabularies already used by the recovery sweep are
+    exempted. Mixed histories and unknown future event types remain visible
+    as tasks (fail closed against hiding real work). Empty histories also
+    remain visible because a stale/corrupt head is not proof of audit.
+    """
+    if not kinds:
+        return True
+    if (
+        _is_coder_only_lineage(kinds)
+        or _is_chat_only_lineage(kinds)
+        or _is_pipeline_only_lineage(kinds)
+        or _is_thread_only_lineage(kinds)
+        or _is_extension_only_lineage(kinds)
+        or _is_pipeline_package_only_lineage(kinds)
+    ):
+        return False
+
+    # The tier sweeper has one stable UUID and a TIER-only vocabulary. Do
+    # not exempt a near-match or a lineage reused for ordinary task work.
+    from paa.memory.tier import TIER_SWEEPER_CORRELATION_ID
+
+    return not (
+        correlation_id == TIER_SWEEPER_CORRELATION_ID and kinds <= _TIER_SWEEP_KINDS
+    )
+
+
+async def open_task_correlations(
+    store: LedgerStore,
+    *,
+    limit: int | None = None,
+    newest_first: bool = False,
+    page_size: int = 10_000,
+    max_scanned: int | None = None,
+) -> list[CorrelationHead]:
+    """Page non-terminal heads and return only actual task lineages.
+
+    Audit-only histories remain in the append-only ledger for inspection, but
+    are excluded from task dashboards and watchdogs. ``limit`` applies to
+    returned tasks rather than scanned heads, so thousands of old audit rows
+    cannot hide newer real tasks.
+
+    Classification of an audit-candidate head reads only the lineage's
+    distinct event kinds (one bounded ``SELECT DISTINCT`` per head), never
+    its events — a poll must not deserialise every audit row in the ledger
+    to decide that none of them is a task.
+
+    Unknown, mixed, empty or unreadable histories are retained in the result.
+    A classification failure must never hide potentially real task work.
+    """
+    if limit is not None and limit <= 0:
+        return []
+    if page_size <= 0:
+        raise ValueError(f"page_size must be positive, got {page_size}")
+    if max_scanned is not None and max_scanned <= 0:
+        return []
+
+    task_heads: list[CorrelationHead] = []
+    scanned = 0
+    after: tuple[str, str] | None = None
+    seen: set[str] = set()
+    while True:
+        page = await store.open_correlations(
+            limit=page_size, newest_first=newest_first, after=after
+        )
+        if not page:
+            break
+        for head in page:
+            if max_scanned is not None and scanned >= max_scanned:
+                return task_heads
+            scanned += 1
+            cid = head.correlation_id
+            key = str(cid)
+            if key in seen:
+                continue
+            seen.add(key)
+            latest = getattr(head, "latest_event_type", None)
+            if latest is None:
+                # Older projections and unknown head shapes are uncertain;
+                # keep them visible rather than hiding task work.
+                task_heads.append(head)
+            else:
+                latest_kind = getattr(latest, "value", latest)
+                if latest_kind not in _TASK_AUDIT_CANDIDATE_TYPES:
+                    task_heads.append(head)
+                else:
+                    try:
+                        kinds = await store.read_correlation_event_types(cid)
+                    except Exception as exc:  # keep uncertain lineages visible
+                        log.warning(
+                            "recovery.task_lineage_classification_failed",
+                            correlation_id=key,
+                            error=type(exc).__name__,
+                        )
+                        task_heads.append(head)
+                    else:
+                        if is_task_lineage(cid, kinds):
+                            task_heads.append(head)
+            if limit is not None and len(task_heads) >= limit:
+                return task_heads
+        last = page[-1]
+        after = (to_iso(last.updated_at), str(last.correlation_id))
+        if len(page) < page_size:
+            break
+    return task_heads

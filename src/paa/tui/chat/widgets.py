@@ -73,6 +73,11 @@ ROLE_SYSTEM: Final = "system"
 #: the glyph-first role signifier; colour is not involved.
 LABEL_WIDTH: Final = 11
 
+#: The pending-state line the empty live block renders while the model has
+#: been called but no delta has landed (issue #53) — never the word
+#: "streaming": until a delta arrives, nothing is streaming.
+_WAITING_TEXT: Final = "waiting for the model"
+
 
 def _truncate_cells(value: str, width: int) -> str:
     """Truncate at terminal-cell boundaries, reserving one cell for an ellipsis."""
@@ -154,17 +159,29 @@ class ChatHeader(Static):
         model: str,
         policy_mode: str,
         scope: str = "personal",
+        model_source: str | None = None,
     ) -> None:
-        """Re-render the bar. Text first: the id, the fence state, the model."""
+        """Re-render the bar. Text first: the id, the fence state, the model.
+
+        ``model_source`` is the attribution :func:`paa.config.chat_model_source_label`
+        renders (issue #56); ``None``/unknown omits the parenthetical rather than
+        inventing one — the same honesty the ``/model`` row applies.
+        """
         short = str(session_id)[:8]
         fence = "isolated" if isolated else f"cross-session · scope {scope}"
+        from paa.config import chat_model_source_label
+
+        label = chat_model_source_label(model_source)
+        model_bit = f"model:{model}"
+        if label:
+            model_bit += f" ({label})"
         # A rich Text, never a markup string: the ids and modes here are
         # config-shaped today, but Static.update(str) parses Textual markup,
         # and one stray bracket pair in any interpolated value would crash
         # the render or silently swallow text. Text cannot carry markup.
         self.update(
             Text(
-                f"paa chat ─ session {short} · {fence} · model:{model} · "
+                f"paa chat ─ session {short} · {fence} · {model_bit} · "
                 f"policy:{policy_mode}"
             )
         )
@@ -183,13 +200,16 @@ class _Block:
     Markdown eagerly — their line *count* is the render's line count. Plain
     blocks (users, systems, resumed history) keep only the count until the
     scroll actually touches them, which is what makes a resumed 10k-turn
-    transcript cheap to load and to scroll.
+    transcript cheap to load and to scroll. A ``streaming`` block starts
+    ``waiting`` (sent to the model, no delta yet) and stays waiting until
+    the first delta or a terminal outcome clears it.
     """
 
     role: str
     text: str
     width: int = 0
     streaming: bool = False
+    waiting: bool = False
     markdown: bool = False
     strips: list[Strip] | None = None
 
@@ -235,11 +255,17 @@ class MessageStream(ScrollView):
         self._invalidate_all()
 
     def append_message(self, role: str, text: str, *, streaming: bool = False) -> None:
-        """Append one message block. ``streaming`` marks the live assistant block."""
+        """Append one message block. ``streaming`` marks the live assistant block.
+
+        The live block starts in the waiting state — sent to the model,
+        nothing back yet — so the empty line says what it is doing instead
+        of looking hung (issue #53).
+        """
         block = _Block(
             role=role,
             text=sanitize(text),
             streaming=streaming,
+            waiting=streaming,
             # Stream as plain text; parse Markdown once when the turn completes.
             markdown=role == ROLE_ASSISTANT and not streaming,
         )
@@ -261,6 +287,8 @@ class MessageStream(ScrollView):
         if block is None:
             return
         block.text = sanitize(text)
+        # The first delta landed: the waiting line gives way to the text.
+        block.waiting = False
         self._refresh_block(block)
 
     def finalize_streaming(self, text: str) -> None:
@@ -270,6 +298,7 @@ class MessageStream(ScrollView):
             return
         block.text = sanitize(text)
         block.streaming = False
+        block.waiting = False
         block.markdown = block.role == ROLE_ASSISTANT
         self._refresh_block(block)
 
@@ -279,11 +308,19 @@ class MessageStream(ScrollView):
         if block is None:
             return
         block.streaming = False
+        block.waiting = False
         self._refresh_block(block)
 
     def system_line(self, text: str) -> None:
-        """One dim, one-line system note (recalls, denials, journal notes)."""
-        block = _Block(role=ROLE_SYSTEM, text=sanitize(text).replace("\n", " "))
+        """One dim system note (recalls, denials, journal notes).
+
+        The text keeps its newlines: system notes are multi-line by design
+        (/help's command list, every microcopy's "Next:" tail), and the block
+        wraps to its natural line count like a user/assistant body — the old
+        newline-flatten here is what let the one-line ellipsize eat the tails
+        (issue #113). A short note still renders as one dense line.
+        """
+        block = _Block(role=ROLE_SYSTEM, text=sanitize(text))
         self._append_block(block)
 
     def messages(self) -> list[tuple[str, str]]:
@@ -304,6 +341,14 @@ class MessageStream(ScrollView):
     def total_lines(self) -> int:
         """Total rendered line count (the virtual height). For tests."""
         return self._total
+
+    @property
+    def is_awaiting_first_delta(self) -> bool:
+        """True while the live block has been sent to the model but no delta
+        has landed yet — the pending state the empty block renders. Exposed
+        for tests (and honest callers); the render itself reads the block."""
+        block = self._active_block()
+        return block is not None and block.waiting
 
     # -- internals -------------------------------------------------------------
 
@@ -332,9 +377,13 @@ class MessageStream(ScrollView):
         return [line.plain for line in Text(text).wrap(_WRAP_CONSOLE, width=width)]
 
     def _plain_count(self, block: _Block, width: int) -> int:
-        if block.role == ROLE_SYSTEM:
-            return 1  # system lines are dense by design: dim, one line, no gap
+        # The wrap is computed before the role split because system blocks
+        # ride the same shared count/render source as every plain block
+        # (issue #113): counts and strips must come from the same wrap, or
+        # the prefix-sum bisect maps rows to the wrong block.
         lines = self._wrap_lines(block.text, self._wrap_width(width))
+        if block.role == ROLE_SYSTEM:
+            return len(lines)  # dense: no gap follows a system block
         return len(lines) + self._gap()
 
     def _measure(self, block: _Block, width: int) -> int:
@@ -463,20 +512,52 @@ class MessageStream(ScrollView):
         wrap_width = self._wrap_width(width)
 
         if block.role == ROLE_SYSTEM:
-            # Dense by design: one line, ellipsised to the body column. The
-            # count (1, from _plain_count) and this strip agree by construction.
-            # Text.truncate mutates in place and returns None, so the call is
-            # statement-shaped, never an assignment.
-            line = Text(block.text)
-            line.truncate(wrap_width, overflow="ellipsis")
-            head = "┄ system:".ljust(LABEL_WIDTH)
-            return [Strip([Segment(head, label_style), Segment(line.plain, body_style)])]
+            # System blocks ride the same shared wrap as user/assistant
+            # bodies (issue #113): a long note — /help's command list, a
+            # microcopy's "Next:" tail — renders across as many lines as
+            # the wrap says, and a short note still renders as exactly one
+            # line, because a text that fits wrap_width wraps to one line:
+            # the dense form is the degenerate case of the wrap, not a
+            # special case. The count (from _plain_count) and these strips
+            # agree by construction — the identical _wrap_lines call at
+            # the identical width — and no gap follows, so a burst of
+            # short notes keeps the dense rhythm it has always had. The
+            # `┄` glyph stays the role signifier on the first line;
+            # continuation lines indent to the body column like every
+            # other role.
+            label = "┄ system:".ljust(LABEL_WIDTH)
+            wrapped = self._wrap_lines(block.text, wrap_width)
+            strips = []
+            for i, body in enumerate(wrapped):
+                head = label if i == 0 else " " * LABEL_WIDTH
+                strips.append(Strip([Segment(head, label_style), Segment(body, body_style)]))
+            return strips
 
         if not block.text.strip():
             # An empty block still occupies one line (the caret while live),
-            # matching _wrap_lines' own [""] for empty text.
-            caret = Segment("▌", self._caret_style()) if block.streaming else Segment("", _NO_STYLE)
-            strips = [Strip([caret])]
+            # matching _wrap_lines' own [""] for empty text. While the model
+            # has been called but nothing has come back, that one line names
+            # the wait (issue #53) instead of a bare caret: truncated to the
+            # body column — one line by count, not a wrap candidate like a
+            # system body (issue #113) — _plain_count's 1 and this strip agree.
+            if block.streaming and block.waiting:
+                line = Text(_WAITING_TEXT)
+                line.truncate(wrap_width, overflow="ellipsis")
+                strips = [
+                    Strip(
+                        [
+                            Segment(line.plain, label_style),
+                            Segment("▌", self._caret_style()),
+                        ]
+                    )
+                ]
+            else:
+                caret = (
+                    Segment("▌", self._caret_style())
+                    if block.streaming
+                    else Segment("", _NO_STYLE)
+                )
+                strips = [Strip([caret])]
             for _ in range(self._gap()):
                 strips.append(Strip.blank(width, _NO_STYLE))
             return strips

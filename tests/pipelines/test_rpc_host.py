@@ -42,6 +42,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
 import shutil
 import sys
 import threading
@@ -53,6 +54,7 @@ from typing import Any
 import pytest
 
 import paa_pipeline
+from paa.core.errors import SandboxError
 from paa.core.types import EventType
 from paa.ledger.store import LedgerStore
 from paa.pipelines.base import (
@@ -68,13 +70,20 @@ from paa.pipelines.base import (
 from paa.pipelines.journal import CallJournal, CallOutcome, fingerprint, read_call_journal
 from paa.pipelines.rpc_host import (
     _WIRE_METHODS,
+    BEARER_ENV,
     TOKENS_ENV,
     RpcPipelineError,
     RpcPipelineHost,
     _range_satisfied,
 )
 from paa.pipelines.slots import PipelineDeclaration
-from paa.sandbox.base import SandboxSpec
+from paa.sandbox.base import (
+    IsolationLevel,
+    Sandbox,
+    SandboxResult,
+    SandboxSession,
+    SandboxSpec,
+)
 from paa.sandbox.subprocess_backend import SubprocessSandbox, SubprocessSandboxSession
 
 #: The SDK's own root, handed to the fixture child the way
@@ -257,6 +266,10 @@ async def main() -> None:
 asyncio.run(main())
 '''
 
+#: The fixture child's §6.3 bearer — distinctive on purpose so the
+#: never-in-the-journal/never-in-the-ledger assertions can grep for it.
+_FIXTURE_BEARER = "fixture-run-bearer-0123456789abcdef"
+
 #: The happy path's grant set: THINK, USE_SKILL and REMEMBER, so the run
 #: exercises one token-carrying call per journaling rule (journalled,
 #: the §3.2 exception, journalled) and nothing it was not granted.
@@ -400,9 +413,17 @@ def _build(
     capabilities: tuple[Capability, ...],
     *,
     declaration: PipelineDeclaration | None = None,
-    sandbox: SubprocessSandbox | None = None,
+    sandbox: Sandbox | None = None,
+    run_bearer: str | None = _FIXTURE_BEARER,
 ) -> tuple[RpcPipelineHost, _DeterministicFacade]:
-    """One wired host: real sandbox, real journal, deterministic facade."""
+    """One wired host: real sandbox, real journal, deterministic facade.
+
+    ``run_bearer`` is the §6.3 launch fact the integration's mint hands
+    the host; the default is the fixture bearer so the real SDK child's
+    initialize handshake completes — a host that mints no bearer would be
+    refused closed at the handshake, which is exactly the child-side
+    fail-closed test below.
+    """
     run_id = uuid.uuid4()
     facade = _DeterministicFacade()
     host = RpcPipelineHost(
@@ -413,6 +434,7 @@ def _build(
         declaration=declaration if declaration is not None else _declaration(),
         command=(sys.executable, str(script)),
         workspace=workspace,
+        run_bearer=run_bearer,
     )
     return host, facade
 
@@ -424,6 +446,7 @@ class TestProtocolPins:
         """The SDK cannot import these; the test is what keeps them one."""
         assert paa_pipeline.PROTOCOL_VERSION == PIPELINE_PROTOCOL
         assert paa_pipeline.TOKENS_ENV == TOKENS_ENV
+        assert paa_pipeline.BEARER_ENV == BEARER_ENV
 
     async def test_a_range_excluding_the_facade_version_is_refused_before_launch(
         self, tmp_path: Path, ledger: LedgerStore
@@ -1027,25 +1050,46 @@ class _WatchingWriter(io.StringIO):
 
 
 async def _drive_child(pipeline: Any) -> dict[str, Any]:
-    """Initialize + run one in-process child, and return the run reply."""
+    """Initialize + run one in-process child, and return the run reply.
+
+    The §6.3 bearer's env variable is set for the duration of the serve
+    loop — the in-process stand-in for what ``_launch`` delivers to a real
+    child — and restored afterwards so no test leaks the variable.
+    """
     gate = threading.Event()
-    stdin = _GatedReader(
-        [
-            json.dumps(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 0,
-                    "method": "pipeline.initialize",
-                    "params": {"protocol": paa_pipeline.PROTOCOL_VERSION, "resume": {}},
-                }
-            )
-            + "\n",
-            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "pipeline.run"}) + "\n",
-        ],
-        gate,
-    )
-    stdout = _WatchingWriter(gate, 1)
-    await paa_pipeline.serve(pipeline, name="t", version="0", stdin=stdin, stdout=stdout)
+    saved = os.environ.get(paa_pipeline.BEARER_ENV)
+    os.environ[paa_pipeline.BEARER_ENV] = _FIXTURE_BEARER
+    try:
+        stdin = _GatedReader(
+            [
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 0,
+                        "method": "pipeline.initialize",
+                        "params": {
+                            "protocol": paa_pipeline.PROTOCOL_VERSION,
+                            "resume": {},
+                        },
+                    }
+                )
+                + "\n",
+                json.dumps(
+                    {"jsonrpc": "2.0", "id": 1, "method": "pipeline.run"}
+                )
+                + "\n",
+            ],
+            gate,
+        )
+        stdout = _WatchingWriter(gate, 1)
+        await paa_pipeline.serve(
+            pipeline, name="t", version="0", stdin=stdin, stdout=stdout
+        )
+    finally:
+        if saved is None:
+            os.environ.pop(paa_pipeline.BEARER_ENV, None)
+        else:
+            os.environ[paa_pipeline.BEARER_ENV] = saved
     replies = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
     run_reply = next(m for m in replies if m.get("id") == 1)
     assert "error" not in run_reply, run_reply
@@ -1273,3 +1317,358 @@ class TestTheClosePropagatesItsOwnCancellation:
             await serve_task
         # Idempotent: the second close answers without re-raising.
         assert await host._close() is None
+
+
+# ---------------------------------------------------------------------------
+# The §6.3 bearer's delivery channel (spec §6.3, wave-2 C3a)
+# ---------------------------------------------------------------------------
+
+
+class _StagedReader(io.TextIOBase):
+    """A stdin stand-in whose staged lines may each wait on a gate first.
+
+    The deterministic-ordering harness for a child that issues its own
+    requests: a host reply consumed before the child registered the call's
+    pending future would be dropped by the serve loop's no-pending-future
+    path, so a staged reply is gated on the call's own outgoing frame —
+    the gate makes "the reply came after the request" a fact of the
+    harness, not of the thread scheduling. EOF is held (like
+    :class:`_GatedReader`) until the run reply has been observed.
+    """
+
+    def __init__(
+        self,
+        staged: list[tuple[str, threading.Event | None]],
+        eof_gate: threading.Event,
+    ) -> None:
+        self._staged = list(staged)
+        self._eof_gate = eof_gate
+
+    def readable(self) -> bool:
+        return True
+
+    def readline(self) -> str:
+        if not self._staged:
+            self._eof_gate.wait(timeout=10)
+            return ""  # EOF, only once the run reply has been observed
+        line, gate = self._staged.pop(0)
+        if gate is not None:
+            gate.wait(timeout=10)
+            if not gate.is_set():
+                return ""  # the awaited frame never landed: EOF, not a lie
+        return line
+
+
+class _FrameWatchingWriter(io.StringIO):
+    """A stdout stand-in that gates on a run reply and one named frame.
+
+    Sets the run gate when the run's reply lands (like
+    :class:`_WatchingWriter`) and the frame gate the instant the named
+    method's outgoing request is written — the signal a staged reply to
+    that request may be released.
+    """
+
+    def __init__(
+        self,
+        run_gate: threading.Event,
+        run_id: int,
+        frame_gate: threading.Event,
+        frame_method: str,
+    ) -> None:
+        super().__init__()
+        self._run_gate = run_gate
+        self._run_id = run_id
+        self._frame_gate = frame_gate
+        self._frame_method = frame_method
+
+    def write(self, s: str) -> int:
+        try:
+            message = json.loads(s)
+        except json.JSONDecodeError:
+            pass
+        else:
+            if isinstance(message, dict):
+                if message.get("id") == self._run_id:
+                    self._run_gate.set()
+                if message.get("method") == self._frame_method:
+                    self._frame_gate.set()
+        return super().write(s)
+
+
+class _EofSession(SandboxSession):
+    """A typed session double whose stream is already at EOF.
+
+    The launch-env tests below need a spec captured, not a child run: the
+    ``open`` they intercept must still answer the contract's full session
+    shape (``read`` at EOF, ``close`` returning a result) so the host's
+    own close path drains normally.
+    """
+
+    @property
+    def pid(self) -> int | None:
+        return None
+
+    @property
+    def alive(self) -> bool:
+        return False
+
+    async def read(self, *, timeout: float | None = None) -> bytes:  # noqa: ASYNC109 - mirrors
+        # the SandboxSession.read contract under test; the double's EOF
+        # answer ignores the budget the contract deliberately carries.
+        return b""  # EOF: the read loop folds immediately, nothing is served
+
+    async def write(self, data: bytes) -> None:
+        return None
+
+    async def close(self) -> SandboxResult:
+        return SandboxResult(exit_code=None, killed_reason="closed")
+
+
+class _CapturingSandbox(Sandbox):
+    """A sandbox that records the ``SandboxSpec`` it was asked to open.
+
+    The launch env is the property under test, so the open is answered with
+    a session at EOF instead of a real child: the spec is built the same
+    way a launching one is, and nothing downstream needs a live process.
+    """
+
+    def __init__(self) -> None:
+        self.spec: SandboxSpec | None = None
+
+    @property
+    def name(self) -> str:
+        return "capturing"
+
+    @property
+    def isolation_level(self) -> IsolationLevel:
+        return IsolationLevel.PROCESS
+
+    async def run(self, spec: SandboxSpec) -> SandboxResult:
+        raise SandboxError(
+            "the capturing sandbox never runs one-shots", backend=self.name
+        )
+
+    async def open(self, spec: SandboxSpec) -> SandboxSession:
+        self.spec = spec
+        return _EofSession()
+
+    async def healthcheck(self) -> bool:
+        return True
+
+
+class TestBearerDelivery:
+    """The run-scoped bearer's env channel, both sides of the wire.
+
+    Host side: ``_launch`` delivers the bearer through the reserved
+    ``BEARER_ENV`` variable beside the capability nonces, and only when the
+    integration minted one. Child side: ``serve()`` reads the variable at
+    ``pipeline.initialize``, feeds it through ``ctx.set_token``, and refuses
+    the handshake closed — naming the variable — when the launcher
+    delivered none, so a run never starts silently without authority.
+    """
+
+    async def test_launch_delivers_the_bearer_beside_the_capability_tokens(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        sandbox = _CapturingSandbox()
+        host, _ = _build(
+            ledger, tmp_path / "unused.py", tmp_path, (Capability.THINK,), sandbox=sandbox
+        )
+        await host._launch()
+        try:
+            assert sandbox.spec is not None
+            assert set(sandbox.spec.env) == {TOKENS_ENV, BEARER_ENV}
+            assert sandbox.spec.env[BEARER_ENV] == _FIXTURE_BEARER
+            tokens = json.loads(sandbox.spec.env[TOKENS_ENV])
+            # The nonce's channel is unchanged: one entry, granted name only.
+            assert set(tokens) == {"think"}
+            assert isinstance(tokens["think"], str) and tokens["think"]
+        finally:
+            await host._close()
+
+    async def test_launch_without_a_bearer_fact_omits_the_variable(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """No minted token → no variable: the child then fails the handshake
+        closed by name (pinned on the child side below), never a blank."""
+        sandbox = _CapturingSandbox()
+        host, _ = _build(
+            ledger,
+            tmp_path / "unused.py",
+            tmp_path,
+            (Capability.THINK,),
+            sandbox=sandbox,
+            run_bearer=None,
+        )
+        await host._launch()
+        try:
+            assert sandbox.spec is not None
+            assert set(sandbox.spec.env) == {TOKENS_ENV}
+            assert BEARER_ENV not in sandbox.spec.env
+        finally:
+            await host._close()
+
+    async def test_a_blank_bearer_fact_is_refused_at_construction(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        run_id = uuid.uuid4()
+        with pytest.raises(RpcPipelineError, match="non-empty bearer string"):
+            RpcPipelineHost(
+                sandbox=SubprocessSandbox(),
+                journal=CallJournal(ledger, run_id),
+                facade=_DeterministicFacade(),
+                grants=CapabilitySet(run_id, (Capability.THINK,)),
+                declaration=_declaration(),
+                command=(sys.executable, "unused-no-child-is-launched"),
+                workspace=tmp_path,
+                run_bearer="",
+            )
+
+    async def test_initialize_without_the_bearer_env_refuses_closed(
+        self, tmp_path: Path
+    ) -> None:
+        """The child names the missing variable; the pipeline never runs."""
+        ran: list[bool] = []
+
+        async def pipeline(ctx: paa_pipeline.PipelineCtx) -> dict[str, Any]:
+            ran.append(True)
+            return {"status": "completed", "summary": "should not happen"}
+
+        gate = threading.Event()
+        stdin = _GatedReader(
+            [
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 0,
+                        "method": "pipeline.initialize",
+                        "params": {"protocol": paa_pipeline.PROTOCOL_VERSION, "resume": {}},
+                    }
+                )
+                + "\n",
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "pipeline.run"}) + "\n",
+            ],
+            gate,
+        )
+        stdout = _WatchingWriter(gate, 1)
+        saved = os.environ.pop(paa_pipeline.BEARER_ENV, None)
+        try:
+            await paa_pipeline.serve(
+                pipeline, name="t", version="0", stdin=stdin, stdout=stdout
+            )
+        finally:
+            if saved is not None:
+                os.environ[paa_pipeline.BEARER_ENV] = saved
+        replies = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+        initialize = next(m for m in replies if m.get("id") == 0)
+        assert initialize["error"]["code"] == -32600
+        assert paa_pipeline.BEARER_ENV in initialize["error"]["message"]
+        # The run request is answered with the reserved refusal (no ctx was
+        # ever built), and the pipeline function itself never executed.
+        run = next(m for m in replies if m.get("id") == 1)
+        assert run["error"]["code"] == -32600
+        assert ran == []
+
+    async def test_the_env_bearer_attaches_to_the_reshaped_calls(
+        self, tmp_path: Path
+    ) -> None:
+        """Initialize ok; the bearer rides the three reshaped calls' token param.
+
+        The reply to the child's outgoing call is staged behind the call's
+        own frame (``_StagedReader`` below) — a reply the reader consumed
+        before the call registered would be dropped by the loop's
+        no-pending-future path, and the gate makes the ordering a fact of
+        the harness instead of a scheduling race.
+        """
+        seen: dict[str, Any] = {}
+
+        async def pipeline(ctx: paa_pipeline.PipelineCtx) -> dict[str, Any]:
+            seen["bearer"] = getattr(ctx, "_bearer", None)
+            result = await ctx.call_agent("sub.a", "research", {"task": "x"}, "k")
+            return {
+                "status": "completed",
+                "summary": "ok",
+                "metrics": {"state": result["state"]},
+            }
+
+        run_gate = threading.Event()
+        call_gate = threading.Event()
+        stdin = _StagedReader(
+            [
+                (
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 0,
+                            "method": "pipeline.initialize",
+                            "params": {
+                                "protocol": paa_pipeline.PROTOCOL_VERSION,
+                                "resume": {},
+                            },
+                        }
+                    )
+                    + "\n",
+                    None,
+                ),
+                (
+                    json.dumps(
+                        {"jsonrpc": "2.0", "id": 2, "method": "pipeline.run"}
+                    )
+                    + "\n",
+                    None,
+                ),
+                # The host's reply to the child's outgoing call. Ids are
+                # per-direction: the child's first request carries id 0 —
+                # the same number the host's initialize used in its own
+                # direction — and the reply echoes it. Consumed only once
+                # the call's own frame has landed.
+                (
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 0,
+                            "result": {
+                                "state": "dispatched",
+                                "child_task_id": "child-1",
+                            },
+                        }
+                    )
+                    + "\n",
+                    call_gate,
+                ),
+            ],
+            run_gate,
+        )
+        stdout = _FrameWatchingWriter(run_gate, 2, call_gate, "ctx.call_agent")
+        saved = os.environ.get(paa_pipeline.BEARER_ENV)
+        os.environ[paa_pipeline.BEARER_ENV] = _FIXTURE_BEARER
+        try:
+            await paa_pipeline.serve(
+                pipeline, name="t", version="0", stdin=stdin, stdout=stdout
+            )
+        finally:
+            if saved is None:
+                os.environ.pop(paa_pipeline.BEARER_ENV, None)
+            else:
+                os.environ[paa_pipeline.BEARER_ENV] = saved
+        replies = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+        initialize = next(m for m in replies if m.get("id") == 0)
+        assert initialize["result"]["ok"] is True
+        assert seen["bearer"] == _FIXTURE_BEARER
+        call = next(m for m in replies if m.get("method") == "ctx.call_agent")
+        assert call["params"]["token"] == _FIXTURE_BEARER
+        assert call["params"]["seq"] == 1
+        # The bearer is the only secret on the frame — nothing else carries
+        # it, and the run reply completed on the served dispatch result.
+        run = next(m for m in replies if m.get("id") == 2)
+        assert run["result"]["metrics"] == {"state": "dispatched"}
+
+    async def test_a_bearer_carrying_host_completes_the_real_handshake(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        """End-to-end: ``_launch`` env → the real SDK child's initialize ok."""
+        script = _child_script(tmp_path)
+        host, _ = _build(ledger, script, tmp_path, _HAPPY_GRANTS)
+        result = await host.run("say hello")
+        assert result.status is PipelineStatus.COMPLETED
+        assert host.child_name == _CHILD_NAME
