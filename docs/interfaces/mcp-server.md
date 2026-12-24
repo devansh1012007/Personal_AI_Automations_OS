@@ -8,7 +8,7 @@ Code, Codex, Cursor, OpenCode) rather than listened-with — there is no socket,
 no bind address, and nothing for the loopback rule to widen. The server lives
 in `src/paa/mcp/` (`server.py`, `protocol.py`, and `host.py` — the session
 wrapper below); the command entry is
-`src/paa/cli/mcp.py:139`.
+`src/paa/cli/mcp.py:152`.
 
 Every tool call is policy-checked (`manifest ∩ mandate ∩ policy`) and
 journaled before it executes; refusals are ledger events too. This is the
@@ -46,7 +46,7 @@ the declaration, including the capability ask — the union of the six
 tools' own asks, so what a session's tools may exercise is stated, not
 inferred. The six-check conformance standard runs against the session
 vocabulary too (`mcp_host_conformance`,
-`src/paa/pipelines/conformance.py:1869`). One gap, stated rather than
+`src/paa/pipelines/conformance.py:1901`). One gap, stated rather than
 implied: the session's run lineage and the per-call tool-call lineages
 are deliberately not correlated in v1.
 
@@ -119,7 +119,7 @@ portable contract and each client's MCP documentation says where to put it.
 - When the variable is unset, the spawn pipe is the trust boundary: the client
   that spawned the server is its only writer. `paa doctor` reports this row
   (`mcp token env`) — set/unset by name only, with the unset case naming the
-  boundary (`cli/main.py:316`).
+  boundary (`cli/main.py:325`).
 
 The token value never enters the ledger, and no tool payload carries a
 `token` key.
