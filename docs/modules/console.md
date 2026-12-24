@@ -3,7 +3,7 @@
 ## Module identity
 
 - **Name:** Loop Console (SPEC 2 Wave 8, row C8.5)
-- **Path:** `src/paa/tui/chat/console.py` (the textual-free service) + `ConsoleScreen` and its modals in `src/paa/tui/chat/screens.py:902`
+- **Path:** `src/paa/tui/chat/console.py` (the textual-free service) + `ConsoleScreen` and its modals in `src/paa/tui/chat/screens.py:1019`
 - **Main responsibility:** loop management as a TUI surface — the registry panel (trust, tier, version, evidence badge), install/activate/fork, and the six-check conformance run. A view plus a thin dispatcher: no new authority, no new gate, nothing model-decided.
 - **Architectural layer:** Presentation, on the C4.4 chat kit's thin-boundary rule (the operator dashboard stays Rich; the console is a screen of the chat app, not a sibling product)
 - **Entrypoints:** `ChatApp.console_service` (`src/paa/tui/chat/app.py:514`), the Ctrl+B binding (`src/paa/tui/chat/app.py:299`), and `paa chat --console` (`src/paa/cli/chat.py:318`)
@@ -40,7 +40,7 @@ No new event type and no new gate: mutations ride the extension surface's own `E
 
 ### `screens.py` — the screen and its modals
 
-`ConsoleScreen` (`src/paa/tui/chat/screens.py:902`) binds the keys: `i` inspect (the declaration read out, `src/paa/tui/chat/screens.py:1051`), `c` conformance, `f` fork, `d` install, `a` activate, `r` refresh. Its modals:
+`ConsoleScreen` (`src/paa/tui/chat/screens.py:1019`) binds the keys: `i` inspect (the declaration read out, `src/paa/tui/chat/screens.py:1036`), `c` conformance, `f` fork, `d` install, `a` activate, `r` refresh. Its modals:
 
 - `ConsoleInspectModal` (`src/paa/tui/chat/screens.py:575`) — one pipeline's declaration as text, the facts `paa pipeline inspect` prints.
 - `ConformanceModal` (`src/paa/tui/chat/screens.py:611`) — the standard's own one-page report, verdict per check.
@@ -86,4 +86,4 @@ Ctrl+B and `/console` from the chat (`src/paa/tui/chat/app.py:292`), and `paa ch
 - [`modules/skills.md`](skills.md) — the skill adapter and registry the extensions panel merges.
 - [`modules/marketplace.md`](marketplace.md) — the five gates and the package rows.
 - [`../adr/0052-manifest-slots-overlays-tighten-only.md`](../adr/0052-manifest-slots-overlays-tighten-only.md) — the tighten-only overlay rule the pipeline fork rides.
-- Pilot suite: `tests/tui/test_console_app.py:180` (doors), `tests/tui/test_console_app.py:245` (install through the gates), `tests/tui/test_console_app.py:405` (fork), `tests/tui/test_console_app.py:537` (conformance); service suite: `tests/tui/test_console_service.py:398` (install/activate, zero-trace refusal).
+- Pilot suite: `tests/tui/test_console_app.py:181` (doors), `tests/tui/test_console_app.py:246` (install through the gates), `tests/tui/test_console_app.py:405` (fork), `tests/tui/test_console_app.py:537` (conformance); service suite: `tests/tui/test_console_service.py:398` (install/activate, zero-trace refusal).
