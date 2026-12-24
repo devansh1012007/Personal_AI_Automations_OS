@@ -748,6 +748,94 @@ def test_theme_styles_ride_the_style_argument_never_markup_text() -> None:
     assert f"[/{muted}]" not in out
 
 
+# ---------------------------------------------------------------------------
+# Issue #145 — the quit affordance must be visible: the footer names it,
+# help lists every accepted spelling, and `q` stays ordinary prompt input.
+# ---------------------------------------------------------------------------
+
+
+def test_the_dashboard_footer_names_the_quit_command() -> None:
+    """#145 — every dashboard state renders a footer that names the quit cue.
+
+    The runner is a line-based ``input()`` REPL, so a bare ``q`` keypress
+    does nothing until Enter submits it — and nothing on screen named any
+    quit spelling, leaving Ctrl+C as the only discoverable exit. The footer
+    is the one surface both states render, so the quit cue lives there.
+    """
+    for snapshot in (_row(), Snapshot(rows=[])):
+        console = _console()
+        console.print(render_dashboard(snapshot))
+        out = console.file.getvalue()
+        assert "type a command and press Enter" in out
+        assert "q quits" in out
+
+
+def test_the_footer_quit_cue_fits_one_line_at_80_cols() -> None:
+    """A footer that folds at the common terminal width buries the quit cue
+    on a second centered line — the hint must stay one line at 80 cols."""
+    buf = io.StringIO()
+    console = Console(file=buf, width=80, force_terminal=False)
+    console.print(render_dashboard(_row()))
+    footer_lines = [
+        line for line in buf.getvalue().splitlines() if "type a command" in line
+    ]
+    assert len(footer_lines) == 1
+    assert "q quits" in footer_lines[0]
+    # The filter above matches only the FIRST line of a folded footer — the
+    # wrapped tail carries none of the head text, so the count alone cannot
+    # detect a fold. The footer's last word must stay on that same line or
+    # the tail has wrapped to a second centered line (verified: at width 79
+    # it does, and this assert is what catches it).
+    assert "again." in footer_lines[0]
+
+
+def test_help_lists_every_quit_spelling_the_dispatcher_accepts() -> None:
+    """#145 — help and the dispatcher must not drift apart on quit spellings.
+
+    Every spelling below must dispatch to QUIT, and the help line must
+    carry the whole set verbatim: per-spelling substring asserts cannot
+    catch partial drift (``quit`` hides inside ``:quit``), so the exact
+    line is asserted — removal or reorder of any spelling fails it. If
+    the dispatcher grows a quit spelling, this list and the help line
+    grow in the same commit.
+    """
+    from paa.tui.dispatcher import CommandKind, dispatch
+
+    console = _console()
+    console.print(render_help())
+    out = console.file.getvalue()
+    for spelling in ("q", ":q", ":quit", "quit", "exit", "quit!"):
+        assert dispatch(spelling, Snapshot(rows=[])).kind is CommandKind.QUIT
+    assert "q / :q / :quit / quit / exit / quit!" in out
+
+
+async def test_run_tui_keeps_running_when_q_is_ordinary_input(
+    monkeypatch: Any, paa_home: Any
+) -> None:
+    """#145 pin — a `q` inside ordinary input is not a quit.
+
+    A bare `q` keypress is ordinary prompt input in the line-based model;
+    the loop must keep running on a q-bearing non-quit line and quit only
+    on the exact submitted `q` line.
+    """
+    from paa.tui.runner import run_tui
+
+    console = _captured_console(monkeypatch)
+    rt = _LoopRuntime()
+    lines = iter(["qq", "q"])
+
+    def reader() -> str | None:
+        try:
+            return next(lines)
+        except StopIteration:
+            return None
+
+    await run_tui(stdin=reader, rt=rt)
+    out = console.file.getvalue()
+    assert "unknown command: qq" in out
+    assert rt.closed is True
+
+
 def test_status_errors_render_the_payloads_own_keys() -> None:
     """Projection error rows are ``{"event": …, "message": …}`` — the old
     ``event_type``/``reason`` keys never existed, so every row was "- ?: "."""

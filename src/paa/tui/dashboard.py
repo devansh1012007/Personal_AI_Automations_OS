@@ -66,7 +66,13 @@ def render_help(theme: Theme = DEFAULT_THEME) -> Panel:
         "refresh / r         refresh this snapshot",
         "help                this message",
         "dashboard refreshes after each command; status/ledger accept historical IDs",
-        "q / :q / :quit     exit the dashboard",
+        # Every spelling the dispatcher answers with QUIT is listed here
+        # (#145): a user who reads help must see the same set the input
+        # accepts — the test pins the two surfaces together. The next line
+        # states the input model the issue tripped over: `q` is prompt
+        # input that quits only once Enter submits it.
+        "q / :q / :quit / quit / exit / quit!   exit the dashboard",
+        "press Enter to submit a command; Ctrl+D also leaves",
         "",
         "Tip: ``ledger`` shows every event in chronological order — that's the "
         "'explain why' view.",
@@ -91,6 +97,19 @@ def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
         "paa — command dashboard",
         style=theme.colour("dashboard.header"),
         justify="center",
+    )
+    # The footer is the one surface BOTH dashboard states render, so the
+    # quit cue lives here (#145): the runner is a line-based input() REPL,
+    # a bare `q` keypress does nothing until Enter submits it, and nothing
+    # on screen named a quit spelling — Ctrl+C was the only discoverable
+    # exit. `q` names the primary spelling; help lists every one. Keep the
+    # copy to 76 cells: at 80 cols the panel leaves exactly 76 cells of
+    # content width, and a folded footer would bury the quit cue on a
+    # second centred line.
+    footer = Text(
+        "type a command and press Enter — q quits; refresh to poll the runtime again.",
+        justify="center",
+        style=theme.colour("dashboard.muted"),
     )
 
     # Empty panels are omitted so a clean installation does not spend its
@@ -137,7 +156,7 @@ def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
             Text("no additional panels have data yet", style=muted, justify="center")
         ]
         return Panel(
-            Group(header, empty, summary, *extras),
+            Group(header, empty, summary, *extras, footer),
             border_style=theme.colour("dashboard.border"),
         )
 
@@ -161,11 +180,6 @@ def render_dashboard(snapshot: Snapshot, theme: Theme = DEFAULT_THEME) -> Panel:
             Text(row.goal_preview or ""),
         )
 
-    footer = Text(
-        "type a command and press Enter; use refresh to poll the runtime again.",
-        justify="center",
-        style=theme.colour("dashboard.muted"),
-    )
     return Panel(
         Group(header, table, *panels, footer),
         border_style=theme.colour("dashboard.border"),
