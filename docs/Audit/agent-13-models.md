@@ -42,6 +42,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 6. **Key resolution**: openai-kind rows resolve value at build time via `spec.resolved_api_key` (env then `.env`, `src/paa/models/registry.py:105-119`); anthropic/gemini rows pass only the *name* and the provider reads `os.environ` at call time (`anthropic_provider.py:124-132`, `gemini_provider.py:131-147`) — asymmetry verified, see F-13-03.
 7. **Usage accounting**: `_invoke` (`router.py:690-723`) increments per-provider `ProviderUsage`; traced every consumer — there are none outside `paa/models/` (see F-13-05).
 8. **Healthcheck**: router probes frontier only when permitted (`router.py:285-326`); OpenAI-compatible does a GET (no retry, 5 s); Anthropic/Gemini are credential-presence only.
+9. **Chat bypass**: `build_chat_model` (`chat/loop.py:402-414`) builds a bare registry provider, never a router — cross-module note.
 9. **Chat bypass**: `build_chat_model` (`chat/loop.py:377-389`) builds a bare registry provider, never a router — cross-module note.
 10. **Timeouts/cancellation**: `asyncio.sleep` and `client.post` are cancellable; `CancelledError` (BaseException) is not swallowed by `except Exception` in `_invoke` or `_post_json`'s `except httpx.*` clauses.
 
@@ -80,7 +81,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: correctness / docs
 - Component: models/anthropic_provider, models/gemini_provider, models/registry, models/__init__
-- Location: `src/paa/models/anthropic_provider.py:124-132` and `:117-118`; `src/paa/models/gemini_provider.py:130-143`; `src/paa/models/__init__.py:186`; `src/paa/models/registry.py:390`; contrast `src/paa/models/registry.py:105-119` and `src/paa/config.py:1042-1069`; diagnostic at `src/paa/cli/main.py:661-677`
+- Location: `src/paa/models/anthropic_provider.py:124-132` and `src/paa/models/anthropic_provider.py:117-118`; `src/paa/models/gemini_provider.py:130-143`; `src/paa/models/__init__.py:186`; `src/paa/models/registry.py:390`; contrast `src/paa/models/registry.py:105-119` and `src/paa/config.py:738-784`; diagnostic at `src/paa/cli/main.py:661-677`
 - Root cause: ADR-0020's decision is "`registry.resolved_api_key` checks `os.environ` first, then falls back to [`.env`]". That fallback exists only on the openai-kind build path. The two bespoke providers store the variable *name* and read `os.environ.get(...)` at call time only; `build_frontier_provider`'s `openai_compatible` branch reads `os.environ.get(settings.escalation_api_key_env)`; and `build_provider`'s explicit-`api_key_env` branch skips `dotenv_value` as well. Meanwhile `paa doctor` counts a key as present via `os.environ.get(name) or dotenv_value(name)` (`main.py:664`).
 - Trigger: a key placed only in the CWD `.env` for `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`, or an `escalation_api_key_env` on the `openai_compatible` fast path — the exact workflow `.env.example` documents (ADR-0020's "documented path").
 - Expected: the documented `.env` workflow authorises requests for every provider, per ADR-0020's consequence ("a key placed in `.env` was therefore read by config's layer and invisible to the model layer's" — the fixed bug).
@@ -122,7 +123,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: security / privacy
 - Component: models/registry, models/__init__
-- Location: `src/paa/models/__init__.py:136-153` (fast paths pass `settings.local_base_url` with no locality check), `:165-170` (registry path with `local_api_base`); `src/paa/config.py:626-631` (both are free-form strings); tier honesty assumed at `src/paa/models/registry.py:23-28`
+- Location: `src/paa/models/__init__.py:136-153` (fast paths pass `settings.local_base_url` with no locality check), `:165-170` (registry path with `local_api_base`); `src/paa/config.py:636-641` (both are free-form strings); tier honesty assumed at `src/paa/models/registry.py:23-28`
 - Root cause: `MODEL_ESCALATED`/`leaves_machine` are derived from the provider's *tier* (`router.py:804`, `src/paa/models/base.py:1591-1594`), and LOCAL-ness is whatever configuration declares. Nothing validates that a LOCAL provider's base URL is loopback, and no warning fires when it is not. `OllamaProvider`'s own comment (`ollama_provider.py:42-44`) says loopback is "deliberately never configurable to a non-loopback host without the caller saying so explicitly" — but `local_base_url` (or `local_api_base` for `lmstudio`/`vllm`/...) is exactly that knob, unguarded.
 - Trigger: `PAA_MODELS__LOCAL_BASE_URL=http://192.168.0.123:1234` (a plausible "LM Studio on the desktop box" configuration) or `LOCAL_API_BASE` pointed at a remote host.
 - Expected: either the locality change is disclosed (an escalation-grade audit event, or at minimum a loud startup warning), or non-loopback LOCAL endpoints are refused.
@@ -178,7 +179,7 @@ Supporting context read (partial, to trace callers/consumers): `src/paa/runtime.
 - Confidence: confirmed
 - Category: ux / operations
 - Component: models/__init__, cli
-- Location: `src/paa/models/__init__.py:134-139` (echo built as the local tier from settings); `src/paa/config.py:626` (`local_provider` accepts `"echo"`); `src/paa/cli/main.py:606-609` (doctor shows only the router *class name*) and `:639-669` (doctor reports the *chat* model, not the router's tiers)
+- Location: `src/paa/models/__init__.py:134-139` (echo built as the local tier from settings); `src/paa/config.py:636` (`local_provider` accepts `"echo"`); `src/paa/cli/main.py:606-609` (doctor shows only the router *class name*) and `:639-669` (doctor reports the *chat* model, not the router's tiers)
 - Root cause: echo is a first-class registry row by design (offline operation, documented in `echo_provider.py:1-18` and `docs/modules/models.md`), and echo cannot drive a plan (known gap). But nothing distinguishes a deliberate offline deployment from a machine that will "reason" in sha256 digests: no startup warning when `local_provider == "echo"` outside tests, no doctor row naming `local`/`frontier` provider, model, or tier, and `describe()` is never rendered by the CLI.
 - Trigger: `PAA_MODELS__LOCAL_PROVIDER=echo` left over from an offline experiment.
 - Expected: at minimum, `paa doctor` reports the router's local/frontier provider+model+tier and flags echo; ideally the agent path warns once.
@@ -255,6 +256,8 @@ Gaps recorded as findings: no Anthropic body-temperature/repair-turn tests (F-13
 
 ## Unresolved concerns (for the orchestrator)
 
+1. **Chat bypasses the router entirely** (`src/paa/chat/loop.py:402-414`): `ChatSettings.model` resolves to a bare registry provider with no escalation policy, no `MODEL_ESCALATED` audit, and no tier disclosure; a hosted chat model sends the conversation off-machine with no locality record. The chat facade carries a `permission_mode` (`chat/loop.py:487-493`) but never consults it for the model call. Cross-module (chat owner + models); possibly deliberate for the chat product, but it is the one remaining inference path with no privacy audit trail.
+2. **`build_provider(settings.model)` in chat passes `settings=None`** (`chat/loop.py:412`), so timeout/retry knobs silently default (120 s / 2 / 2) instead of reading `ModelSettings` — worth the chat owner's attention.
 1. **Chat bypasses the router entirely** (`src/paa/chat/loop.py:377-389`): `ChatSettings.model` resolves to a bare registry provider with no escalation policy, no `MODEL_ESCALATED` audit, and no tier disclosure; a hosted chat model sends the conversation off-machine with no locality record. The chat facade carries a `permission_mode` (`chat/loop.py:462-468`) but never consults it for the model call. Cross-module (chat owner + models); possibly deliberate for the chat product, but it is the one remaining inference path with no privacy audit trail.
 2. **`build_provider(settings.model)` in chat passes `settings=None`** (`chat/loop.py:387`), so timeout/retry knobs silently default (120 s / 2 / 2) instead of reading `ModelSettings` — worth the chat owner's attention.
 3. **200-with-error-body edge case**: providers treat a 200 lacking `choices`/`message`/`candidates` as `ModelUnavailableError` (verified per provider), which escalates; a *content-filter* block (Gemini `promptFeedback.blockReason`) is therefore indistinguishable from an outage in the audit trail. Judged acceptable; flagging for the ledger/events owner.

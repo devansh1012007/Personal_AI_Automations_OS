@@ -704,8 +704,12 @@ def gate(
     correlation_id: str = typer.Argument(...),
     approve: bool = typer.Option(False, "--approve/--reject", help="Clear or reject the gate."),
     note: str | None = typer.Option(None),
+    approver: str | None = typer.Option(
+        None, help="Asserted approver id (default: your OS user name). Not authenticated."
+    ),
 ) -> None:
     """Clear a task parked on a human-attestation gate."""
+    from paa.core.approver import asserted_approver
 
     async def _do() -> None:
         from paa.core.errors import PaaError
@@ -714,7 +718,10 @@ def gate(
         try:
             resolved = await _resolve_task(rt, correlation_id)
             state = await rt.orchestrator.clear_human_gate(
-                resolved, approved=approve, note=note
+                resolved,
+                approved=approve,
+                note=note,
+                approver=asserted_approver(approver),
             )
             console.print(f"phase: {state.phase.value}")
         except PaaError as exc:

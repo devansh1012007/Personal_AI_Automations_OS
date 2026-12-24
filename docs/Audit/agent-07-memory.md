@@ -57,10 +57,10 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 1. **Write-through-cold-lake order**: `api/app.py:203-222` → `SignalRepository.record` (idempotent on `(channel, external_id)`, JSON-validated pre-insert, CAS offload >64 KB) → daemon `_ingestion_loop` (`daemon.py:239-257`) → `MemoryCreator.run_batch` → `_claim` (SELECT+UPDATE in one tx) → extract → resolve → conflict check → `_commit` (entities + facts + `sync_status='processed'` in **one** transaction) → `_enqueue_embeddings` (pending = durable queue). Order is enforced; the coder tool path (`runtime_tools.py:540-646`) additionally takes a single-row claim, releases on failure, and waits out a lost race — matches ADR-0022 exactly.
 2. **Chat remember**: `chat/loop.py:618-689` — lake row per turn; assistant turns episodic-only (marked processed without extraction); degrade path when the signal repo is absent (see F-07-02).
 3. **MCP memory_remember**: `mcp/server.py:909-958` — same shape, same degrade path.
-4. **Entity resolution ladder**: exact (`canonical_name_norm`) → alias (`aliases_norm` expansion) → fuzzy (phrase pass, then broad pass as a *gate* decision; count-proxy order, Python Jaccard gate, `>=` last-max tie-break over a total order) — both dialects verified against ADR-0029 decisions 1–9 and ADR-0044 stored normalisation (norm columns written by `facts.py:456-457`, read at `facts.py:613/680`; FTS triggers index norm text, `schema_sqlite.sql:247-264`; v6 Python backfill `migrations.py:1343-1420`; graph second writer honours the fold, `src/paa/storage/graph/sqlite_backend.py:95-104`).
+4. **Entity resolution ladder**: exact (`canonical_name_norm`) → alias (`aliases_norm` expansion) → fuzzy (phrase pass, then broad pass as a *gate* decision; count-proxy order, Python Jaccard gate, `>=` last-max tie-break over a total order) — both dialects verified against ADR-0029 decisions 1–9 and ADR-0044 stored normalisation (norm columns written by `facts.py:456-457`, read at `facts.py:613/680`; FTS triggers index norm text, `schema_sqlite.sql:256-273`; v6 Python backfill `migrations.py:1343-1420`; graph second writer honours the fold, `src/paa/storage/graph/sqlite_backend.py:95-104`).
 5. **Contradiction**: `creator._detect_conflicts` → `find_incumbents` → `assess` (similarity pinned 1.0, value divergence from trigram) → `quarantine` (buffer insert + incumbent degrade in one tx). `resolve`/`open_conflicts` traced — see F-07-03/04/05.
 6. **Decay/eviction**: derived-confidence read path (`_to_fact`), keyset-paginated sweep, strict `<` floor comparison, archive-before-delete, `touch`/`touch_many` recall clocks — see F-07-07/09.
-7. **Tier sweeper call sites**: `curator.py:166-171` (construction, dry-run from global settings) and `curator.py:272-274` (decay-phase composition); ledger-before-move and one-rung-per-tick verified; tier tests noted under agent-04's scope.
+7. **Tier sweeper call sites**: `curator.py:166-171` (construction, dry-run from global settings) and `curator.py:266-268` (decay-phase composition); ledger-before-move and one-rung-per-tick verified; tier tests noted under agent-04's scope.
 8. **Curator phases**: decay→prune-edges→consolidate→orphans→reconcile-vectors→analyze; budget-between-phases; dry-run preview gating; empty-index orphan guard; cost-gate keyset cursor fix for PG.
 9. **Retrieval surfaces**: CLI `facts`/`search`, API `/memory/facts|search|signals|drain`, coder `recall_facts` (3 tiers), chat `_consult_semantic`, context `_hot_facts`; `touch_recalled` unified; ranking determinism (id-ordered pool + Python sort) verified.
 10. **World model fence**: marker hygiene, hash-record conflict check (adopt-on-first-write trade-off), atomic write, marker-injection rejection at the boundary; `_MARKER_INJECTION` scan in the creator keeps signal text from carrying fence markers.
@@ -115,7 +115,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed (no callers anywhere in src or tests)
 - Category: correctness / roadmap gap
 - Component: memory/contradiction.py
-- Location: src/paa/memory/contradiction.py:275-340 (`resolve`); buffer schema src/paa/storage/relational/schema_sqlite.sql:329-345; only live consumers of the buffer are read-only (chat/loop.py:820-841, tui/chat/wiring.py:227-235)
+- Location: src/paa/memory/contradiction.py:275-340 (`resolve`); buffer schema src/paa/storage/relational/schema_sqlite.sql:347-363; only live consumers of the buffer are read-only (chat/loop.py:820-841, tui/chat/wiring.py:227-235)
 - Root cause: quarantine writes both records into `hot_serving_unresolved_buffer` and degrades the incumbent, but no CLI command, API route, TUI action or curator phase ever calls `resolve`. The buffer only ever drains if someone edits the DB by hand. Worse, `resolve`'s `"challenger"` branch (and the challenger half of `"both"`) restores/deletes the incumbent but **never writes the challenger fact** — the challenger exists only as a JSON blob in the buffer row (`_challenger_of` gives it `id=None`, src/paa/memory/creator.py:2429-2444), so even a manual tie-break for the challenger leaves memory with the incumbent degraded to 0.2 and no challenger anywhere.
 - Trigger: any quarantined contradiction (the RFC §4.2 protocol's step 4).
 - Expected: a human can enact the tie-break; the chosen record ends up in hot serving.
@@ -148,7 +148,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Root cause: the docstring's atomicity argument ("Under `BEGIN IMMEDIATE` that makes the claim atomic against any other writer") is SQLite-only. On PostgreSQL, two `run_batch` callers (the daemon's 1 Hz loop plus operator `POST /memory/drain` or `paa memory drain`) can both SELECT the same `unprocessed` rows under READ COMMITTED; the loser's conditional UPDATE then matches 0 rows — and that rowcount is never verified — so the loser proceeds to extract and commit **all** of them again (facts are append-only; `add_fact` mints new UUIDs).
 - Trigger: two drains racing on the server substrate; the daemon makes one contender run permanently.
 - Expected: exactly one writer per signal (ADR-0022: "Whoever wins writes the facts; the loser writes nothing").
-- Actual: duplicated facts with identical provenance; both sets enqueued for embedding; self-heals only when the nightly consolidation merges exact duplicates (curator.py:301-376) — and vector recall can serve both copies until then.
+- Actual: duplicated facts with identical provenance; both sets enqueued for embedding; self-heals only when the nightly consolidation merges exact duplicates (curator.py:295-370) — and vector recall can serve both copies until then.
 - Impact: duplicate memory under concurrent load on the server substrate; the same two-substrates-one-answer class ADR-0029 exists to prevent.
 - Recommended fix: verify the claim per row (the coder tool already does this at runtime_tools.py:602-607) and drop the rows it did not win; or use `SELECT ... FOR UPDATE SKIP LOCKED` via the dialect seam.
 - Missing test: a two-creator concurrent `run_batch` test on the server substrate (the SQLite case is safe by locking, so the default suite cannot see this).
@@ -173,7 +173,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed
 - Category: consistency (provenance)
 - Component: memory/curator.py
-- Location: src/paa/memory/curator.py:317-397 (merge picks survivor, absorbs use_count/created_at, `DELETE` losers at 357–360); invariant stated at src/paa/memory/facts.py:3-8 ("the old row stays addressable, so the chain of evidence ... can always be walked backwards")
+- Location: src/paa/memory/curator.py:311-391 (merge picks survivor, absorbs use_count/created_at, `DELETE` losers at 357–360); invariant stated at src/paa/memory/facts.py:3-8 ("the old row stays addressable, so the chain of evidence ... can always be walked backwards")
 - Root cause: the merge deletes loser rows rather than superseding them (`FactRepository.supersede` exists for exactly this shape, facts.py:1172-1232, but is never called — see F-07-12). Each deleted loser's `source_signal_id` → cold-lake link vanishes from hot serving; the merged fact carries only the survivor's provenance.
 - Trigger: any exact-duplicate pair (the creator never dedupes; ADR-0022 documents this).
 - Expected: "why did you think that?" stays answerable for merged memory.
@@ -200,7 +200,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed
 - Category: ux / correctness
 - Component: api/app.py
-- Location: src/paa/api/app.py:234-252 (`query_facts(entity_id=entity)`, no resolution); contrast cli/main.py:1415-1428 (resolve then query); Plan1.md's success criterion "GET /memory/facts?entity=..." implies a name
+- Location: src/paa/api/app.py:234-252 (`query_facts(entity_id=entity)`, no resolution); contrast cli/main.py:1422-1435 (resolve then query); Plan1.md's success criterion "GET /memory/facts?entity=..." implies a name
 - Root cause: the query parameter is bound straight into `f.entity_id = ?`. Entity ids are UUIDs; an entity *name* matches nothing, and the route returns `[]` rather than an error.
 - Trigger: any API caller passing a name (the natural reading, and what the CLI teaches).
 - Expected: name accepted (or a 404/400 naming the mismatch).
@@ -214,7 +214,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed (mechanism)
 - Category: correctness (dedup)
 - Component: memory/creator.py + memory/curator.py
-- Location: divergence=0 when values differ only by case: creator.py:1424-1432 with facts.py:168-221 (trigram_similarity folds case → 1.0); consolidation groups on exact `object_value`: curator.py:344-347
+- Location: divergence=0 when values differ only by case: creator.py:1424-1432 with facts.py:168-221 (trigram_similarity folds case → 1.0); consolidation groups on exact `object_value`: curator.py:338-341
 - Trigger: the same assertion arriving as "acme" and "Acme" (verbatim object values; predicates are normalised at creator.py:2339-2347 but values are not).
 - Expected: near-duplicates bounded (checklist item 2).
 - Actual: both facts stay live forever: contradiction says "identical, no conflict" and consolidation says "different values, not a duplicate". Only byte-identical duplicates merge.
@@ -264,7 +264,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Confidence: confirmed
 - Category: ux
 - Component: cli/main.py
-- Location: src/paa/cli/main.py:1415-1428 (`resolve_entity(entity)` defaults `fuzzy=True`; `Entity.match`/`score` are discarded; the table title echoes the user's spelling)
+- Location: src/paa/cli/main.py:1422-1435 (`resolve_entity(entity)` defaults `fuzzy=True`; `Entity.match`/`score` are discarded; the table title echoes the user's spelling)
 - Trigger: a typo'd entity name clearing the 0.34 floor.
 - Expected: the operator can tell an exact hit from a fuzzy guess (`Entity.match` exists precisely so a fuzzy resolution "does not silently look identical to an exact one", src/paa/memory/facts.py:296-301).
 - Actual: no indication; rows may belong to another entity.

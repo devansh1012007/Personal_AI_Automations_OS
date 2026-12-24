@@ -77,18 +77,15 @@ scheme (which made retries impossible under a UNIQUE constraint).
 ### Creation
 `MemoryCreator.run_batch()` (`memory/creator.py`) claims unprocessed signals
 (`SignalRepository.claim_unprocessed`, `signals.py:212`) and writes entities
-and facts via `FactRepository.upsert_entity` / `add_fact` (`memory/facts.py:373`,
-`:844`) into `hot_serving_entity_index` and `hot_serving_active_facts`.
-
 Facts are **never overwritten**: `add_fact` appends a new version — an exact
 duplicate collapses into the live row it repeats instead (issue #141) — and
-`supersede` links `old → new` (`memory/facts.py:1156`, refuses cycles). The
+`supersede` links `old → new` (`memory/facts.py:1172`, refuses cycles). The
 write path's duplicate key (domain and scope included) is deliberately
 stricter than the nightly curator's consolidation key
 (`(entity, predicate, object)` alone): a cross-domain or cross-scope pair
 stays two live facts until the nightly run folds them under the broader key —
 a write-time choice, not a system invariant.
-`supersession_chain` walks back with a visited-set guard (`memory/facts.py:1218`).
+`supersession_chain` walks back with a visited-set guard (`memory/facts.py:1234`).
 
 Confidence stored is `initial_confidence` (C₀); the effective confidence
 `C(t) = C₀·e⁻ˡᵃᵐᵇᵈᵃ·t` is computed lazily at read time
@@ -98,8 +95,6 @@ Confidence stored is `initial_confidence` (C₀); the effective confidence
 - `FactRepository.query_facts()` filters by `min_confidence` on **decayed**
   confidence in Python (cannot push into SQL because it's derived), bounded by
   `max_scan=10_000`, sorted by `(-confidence, -importance, created_at)`
-  (`facts.py:1256-1266`).
-- `resolve_entity()` (`facts.py:522`): a three-rung ladder — exact → alias →
   fuzzy — in which the **Python gate is the authority**. The gate is a
   character-trigram Jaccard similarity over the 3-grams of the raw,
   case-folded text (`facts.py:168`, `:224`) — FTS5's own gram model, so a
@@ -239,11 +234,11 @@ provided by ledger idempotency, not the queue.
 
 ## 7. Configuration data lifecycle
 
-`Settings` is built once (`get_settings()`, `lru_cache`d, `config.py:516`).
+`Settings` is built once (`get_settings()`, `lru_cache`d, `config.py:526`).
 `.env` is read from CWD at construction; provider API keys resolved via
-`dotenv_value` without touching `os.environ` (`config.py:1568`). `PAA_HOME`
+`dotenv_value` without touching `os.environ` (`config.py:1578`). `PAA_HOME`
 changes require `reset_settings_cache()`. `ensure_directories()` creates all
-state directories (`config.py:1515-1519`).
+state directories (`config.py:1525-1529`).
 
 ## 8. Summary of persistence boundaries
 
