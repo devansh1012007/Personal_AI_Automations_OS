@@ -48,8 +48,10 @@ from .conftest import (
     FAKE_KEY,
     RequestRecorder,
     assert_no_key_leak,
+    dribbling_client,
     mock_client,
     openai_chat_response,
+    stalled_client,
 )
 
 Responder = Callable[[httpx.Request], httpx.Response]
@@ -704,3 +706,369 @@ async def test_aclose_and_lazy_creation_exclude_each_other() -> None:
 
         cached = provider._client
         assert cached is None or not cached.is_closed
+
+
+# -- issue #136: the opt-in whole-call bound ----------------------------------
+
+
+def burn_then_read_timeout(burn: float) -> Responder:
+    """A responder that burns ``burn`` of wall clock, then times out.
+
+    Distinct from the stalled async handler in :mod:`tests.models.conftest`:
+    this is a *transport-level* read timeout arriving before the whole-call
+    bound, which is the path where the bound must let the ordinary retry
+    policy do its work rather than cutting the loop short.
+    """
+
+    def step(_req: httpx.Request) -> httpx.Response:
+        time.sleep(burn)
+        raise httpx.ReadTimeout("simulated read timeout")
+
+    return step
+
+
+async def test_call_timeout_bounds_a_stalled_provider() -> None:
+    """The opt-in bound cuts a request that never completes.
+
+    httpx's per-attempt read timeout is a *per-chunk* budget, so a provider
+    that simply never finishes is bounded by nothing without this knob — the
+    request below stalls for ten seconds under a five-second httpx timeout and
+    would "succeed" at the end of it (the mock transport does not enforce
+    httpx's timeout; the wall clock is real). With ``call_timeout=0.2`` the
+    attempt is cut at ~0.2 s and the failure is the typed whole-call timeout,
+    chained to the ``TimeoutError`` ``asyncio.wait_for`` raised.
+    """
+    provider = OpenAICompatibleProvider(
+        "test-model",
+        base_url="https://api.test.invalid",
+        api_key=FAKE_KEY,
+        timeout=5.0,
+        max_transport_retries=2,
+        retry_backoff_base=0.0,
+        retry_backoff_cap=0.0,
+        call_timeout=0.2,
+        client=stalled_client(10.0),
+    )
+
+    started = time.monotonic()
+    with pytest.raises(ModelUnavailableError) as excinfo:
+        await provider.complete(_REQUEST)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 2.0  # cut at ~0.2 s, not the 10 s stall
+    assert excinfo.value.message == "model call exceeded the opt-in call timeout"
+    assert excinfo.value.details["timeout_seconds"] == 0.2
+    assert excinfo.value.details["provider"] == provider.name
+    assert isinstance(excinfo.value.__cause__, TimeoutError)
+
+
+async def test_call_timeout_cuts_a_dribbling_body_httpx_cannot_bound() -> None:
+    """Root cause A: one byte at a time resets httpx's read timer forever.
+
+    The response dribbles one space every 0.05 s — each received chunk resets
+    the per-chunk read timeout (0.3 s), so the httpx timeout is not merely
+    late, it *never fires*: without the whole-call bound the call finishes
+    after the full 3 s dribble and fails as a non-JSON body. The bound cuts
+    it mid-body at 0.5 s instead, as the typed whole-call timeout.
+    """
+    provider = OpenAICompatibleProvider(
+        "test-model",
+        base_url="https://api.test.invalid",
+        api_key=FAKE_KEY,
+        timeout=0.3,
+        max_transport_retries=0,
+        call_timeout=0.5,
+        client=dribbling_client(bytes_total=60, interval=0.05),
+    )
+
+    started = time.monotonic()
+    with pytest.raises(ModelUnavailableError) as excinfo:
+        await provider.complete(_REQUEST)
+    elapsed = time.monotonic() - started
+
+    # 0.5 s bound vs the 3 s the dribble needs: the margin is for the runner.
+    assert elapsed < 1.5
+    assert excinfo.value.message == "model call exceeded the opt-in call timeout"
+    assert excinfo.value.details["timeout_seconds"] == 0.5
+
+
+async def test_call_timeout_absent_leaves_the_stall_unbounded() -> None:
+    """No knob, no bound: the binding opt-in decision, pinned.
+
+    The same 0.3 s stall under a 10 s httpx timeout completes *successfully*
+    when ``call_timeout`` is unset — the operator's binding decision is that
+    no default timeout exists, and this is the test that fails if one ever
+    sneaks in (a default bound would cut the call before its 0.3 s answer).
+    """
+    provider = OpenAICompatibleProvider(
+        "test-model",
+        base_url="https://api.test.invalid",
+        api_key=FAKE_KEY,
+        timeout=10.0,
+        client=stalled_client(0.3),
+    )
+
+    started = time.monotonic()
+    result = await provider.complete(_REQUEST)
+    elapsed = time.monotonic() - started
+
+    assert result.text == "late"
+    assert elapsed >= 0.25  # the stall really ran; nothing cut it
+    # The knob reads as unset on the default construction path.
+    assert provider.call_timeout is None
+
+
+async def test_call_timeout_replaces_the_legacy_deadline_when_set() -> None:
+    """One deadline replaces the other; they do not stack.
+
+    With ``timeout=0.4`` and two retries the legacy budget is ``0.4 * 3`` =
+    1.2 s — a 1.1 s stall fits inside it and the unknobbed provider below
+    finishes "successfully". The knotted provider over the same stall with
+    ``call_timeout=1.0`` is cut at 1.0 s: the whole-call bound *replaces*
+    ``timeout * (max_transport_retries + 1)``, it is not a second cap
+    layered on top of the old arithmetic.
+    """
+    legacy = OpenAICompatibleProvider(
+        "test-model",
+        base_url="https://api.test.invalid",
+        api_key=FAKE_KEY,
+        timeout=0.4,
+        max_transport_retries=2,
+        client=stalled_client(1.1),
+    )
+    result = await legacy.complete(_REQUEST)
+    assert result.text == "late"  # 1.1 s < the 1.2 s legacy budget
+
+    bounded = OpenAICompatibleProvider(
+        "test-model",
+        base_url="https://api.test.invalid",
+        api_key=FAKE_KEY,
+        timeout=0.4,
+        max_transport_retries=2,
+        retry_backoff_base=0.0,
+        retry_backoff_cap=0.0,
+        call_timeout=1.0,
+        client=stalled_client(1.1),
+    )
+    started = time.monotonic()
+    with pytest.raises(ModelUnavailableError) as excinfo:
+        await bounded.complete(_REQUEST)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 1.5  # cut at the 1.0 s bound, not allowed 1.2 s
+    assert excinfo.value.message == "model call exceeded the opt-in call timeout"
+    assert excinfo.value.details["timeout_seconds"] == 1.0
+
+
+async def test_call_timeout_feedback_event() -> None:
+    """The cut is announced on the established retry-feedback channel.
+
+    ``model.http_retry`` warnings are how a transport retry reaches stderr
+    (ADR-0021); the whole-call bound gets the same shape of warning at the
+    moment it cuts an attempt, so a stall is observable while it is
+    happening rather than only when the error finally surfaces.
+    """
+    provider = OpenAICompatibleProvider(
+        "test-model",
+        base_url="https://api.test.invalid",
+        api_key=FAKE_KEY,
+        timeout=5.0,
+        max_transport_retries=2,
+        retry_backoff_base=0.0,
+        retry_backoff_cap=0.0,
+        call_timeout=0.2,
+        client=stalled_client(10.0),
+    )
+
+    with (
+        structlog.testing.capture_logs() as logs,
+        pytest.raises(ModelUnavailableError),
+    ):
+        await provider.complete(_REQUEST)
+
+    cut_events = [entry for entry in logs if entry["event"] == "model.call_timeout"]
+    assert len(cut_events) == 1
+    assert cut_events[0]["provider"] == provider.name
+    assert cut_events[0]["attempt"] == 1
+    assert cut_events[0]["timeout_seconds"] == 0.2
+    assert "https://api.test.invalid" in cut_events[0]["url"]
+    # Nothing about a body: the cut happens before any body exists to quote.
+    assert "body" not in cut_events[0]
+
+
+async def test_call_timeout_keeps_retries_visible_within_the_bound() -> None:
+    """The bound neither invents nor suppresses the transport retry policy.
+
+    An httpx timeout that fires *before* the whole-call bound is still the
+    retryable class it always was: the call below burns two attempts and
+    succeeds on the third, inside a 1 s whole-call budget, with the usual
+    ``model.http_retry`` lines on the way — the feedback the issue asked to
+    see, now reachable in a scenario that used to stall silently.
+    """
+    recorder = CountingRecorder(
+        scripted(
+            burn_then_read_timeout(0.02),
+            burn_then_read_timeout(0.02),
+            lambda _r: openai_chat_response("pong"),
+        )
+    )
+    provider = OpenAICompatibleProvider(
+        "test-model",
+        base_url="https://api.test.invalid",
+        api_key=FAKE_KEY,
+        timeout=1.0,
+        max_transport_retries=2,
+        retry_backoff_base=0.0,
+        retry_backoff_cap=0.0,
+        call_timeout=1.0,
+        client=mock_client(recorder),
+    )
+
+    with structlog.testing.capture_logs() as logs:
+        result = await provider.complete(_REQUEST)
+
+    assert result.text == "pong"
+    assert recorder.count == 3
+    retries = retry_events(logs)
+    assert len(retries) == 2
+    assert retries[0]["status_code"] is None  # transport failure, no status
+
+
+async def test_call_timeout_cancelled_client_stays_usable() -> None:
+    """A cut mid-response does not tear the shared client.
+
+    ``wait_for`` cancels the httpx coroutine mid-flight; httpx closes the
+    in-flight response and the pool discards the connection. The property
+    that must hold is the one the CLI and daemon rely on — the *same*
+    client keeps serving the next call. The handler below stalls exactly
+    once, then answers, so the second call through the same client must
+    succeed.
+    """
+    served = 0
+
+    async def stall_once(_request: httpx.Request) -> httpx.Response:
+        nonlocal served
+        served += 1
+        if served == 1:
+            await asyncio.sleep(10.0)
+        return openai_chat_response("second-life")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(stall_once))
+    provider = OpenAICompatibleProvider(
+        "test-model",
+        base_url="https://api.test.invalid",
+        api_key=FAKE_KEY,
+        timeout=5.0,
+        max_transport_retries=0,
+        call_timeout=0.2,
+        client=client,
+    )
+
+    with pytest.raises(ModelUnavailableError):
+        await provider.complete(_REQUEST)
+
+    result = await provider.complete(_REQUEST)
+    assert result.text == "second-life"
+
+
+def test_registry_threads_call_timeout_from_settings() -> None:
+    """Settings reach the provider the same way ``max_transport_retries`` does."""
+    provider = build_provider(
+        "ollama",
+        settings=ModelSettings(call_timeout_seconds=7.0),
+        client=mock_client(CountingRecorder(always(openai_chat_response("x")))),
+    )
+    assert isinstance(provider, OllamaProvider)
+    assert provider.call_timeout == 7.0
+
+    defaulted = build_provider(
+        "ollama",
+        client=mock_client(CountingRecorder(always(openai_chat_response("x")))),
+    )
+    assert isinstance(defaulted, OllamaProvider)
+    # The default is the binding decision itself: no timeout is introduced.
+    assert defaulted.call_timeout is None
+
+
+async def test_a_foreign_builtin_timeout_is_not_relabelled_as_the_opt_in_cut() -> None:
+    """A builtin ``TimeoutError`` from the transport is not the knob's cut.
+
+    ``wait_for`` is the only thing allowed to attach the opt-in wording to
+    a failure, and it fires exactly at the deadline; a builtin
+    ``TimeoutError`` raised *inside* the transport stack before that (httpx
+    wraps its own timeouts in ``httpx.TimeoutException``, so a raw builtin
+    one is a foreign raise — reachable through a caller-supplied client)
+    is the transport timing out. Relabelling it as the opt-in cut would
+    blame the knob and send the operator to ``--timeout`` for a failure
+    the per-attempt request timeout governs.
+    """
+
+    def boom(_req: httpx.Request) -> httpx.Response:
+        raise TimeoutError("simulated foreign timeout")
+
+    provider = OpenAICompatibleProvider(
+        "test-model",
+        base_url="https://api.test.invalid",
+        api_key=FAKE_KEY,
+        timeout=5.0,
+        max_transport_retries=0,
+        call_timeout=10.0,
+        client=mock_client(CountingRecorder(boom)),
+    )
+
+    with (
+        structlog.testing.capture_logs() as logs,
+        pytest.raises(ModelUnavailableError) as excinfo,
+    ):
+        await provider.complete(_REQUEST)
+
+    assert excinfo.value.message == "request to the model endpoint timed out"
+    # The seconds carried are the per-attempt budget the transport was given,
+    # not the whole-call bound the knob would have named.
+    assert excinfo.value.details["timeout_seconds"] == 5.0
+    # And the knob's own feedback event never fired — nothing was cut.
+    assert not [entry for entry in logs if entry["event"] == "model.call_timeout"]
+
+
+async def test_a_builtin_timeout_on_the_legacy_path_is_left_untouched() -> None:
+    """No knob, no relabelling: a foreign builtin ``TimeoutError`` re-raises.
+
+    The knob-unset branch of the same clause exists to keep the legacy
+    behaviour byte-identical — a transport exception the loop never
+    translated before must still escape raw, never dressed up as a
+    ``ModelUnavailableError`` this loop invented.
+    """
+
+    def boom(_req: httpx.Request) -> httpx.Response:
+        raise TimeoutError("simulated foreign timeout")
+
+    provider = OpenAICompatibleProvider(
+        "test-model",
+        base_url="https://api.test.invalid",
+        api_key=FAKE_KEY,
+        timeout=5.0,
+        max_transport_retries=0,
+        client=mock_client(CountingRecorder(boom)),
+    )
+
+    with pytest.raises(TimeoutError, match="simulated foreign timeout"):
+        await provider.complete(_REQUEST)
+
+
+@pytest.mark.parametrize("bad", [-1.0, 0.0, float("nan"), float("inf")])
+def test_a_nonsense_call_timeout_is_refused_at_construction(bad: float) -> None:
+    """The knob's invariant is enforced where the value enters the class.
+
+    Both reachable surfaces (the settings field, the CLI flag) refuse these
+    values at their own boundaries; a caller constructing a provider
+    directly gets the same refusal at the source, rather than a
+    deadline-in-the-past that errors every call while carrying the nonsense
+    it was given in ``timeout_seconds``.
+    """
+    with pytest.raises(ValueError, match="call_timeout"):
+        OpenAICompatibleProvider(
+            "test-model",
+            base_url="https://api.test.invalid",
+            api_key=FAKE_KEY,
+            call_timeout=bad,
+        )

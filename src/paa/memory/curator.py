@@ -322,7 +322,21 @@ class MemoryCurator:
         Duplicates arise when the creator extracts the same fact from several
         signals. The survivor is the highest-confidence row; its use_count
         absorbs the others and its created_at is pulled back to the earliest, so
-        the merged fact looks as old and as used as the group really is.
+        the merged fact looks as old and as used as the group really is. The
+        write path (:meth:`paa.memory.facts.FactRepository.add_fact`) picks the
+        row it reinforces in this same order — highest confidence, then
+        earliest — so a re-assertion's bump and evidence log land on the row
+        this phase keeps; only an exact tie on both keys is left to the
+        engines.
+
+        This phase's key is ``(entity, predicate, object)`` alone —
+        deliberately *broader* than the write path's, which also matches
+        ``memory_domain`` and ``memory_scope`` because a write differing on
+        either is a different assertion the caller made on purpose. Rows
+        that differ only in domain or scope therefore stay separate until
+        the nightly run and are folded here, under the broader key: the
+        boundary is the write path's choice, not a system invariant (the
+        cross-domain duplicate collapses, but only at night).
 
         Facts sharing (entity, predicate) but with *different* values are a
         contradiction, not a duplicate — they are deliberately excluded from the
