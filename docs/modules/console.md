@@ -84,4 +84,4 @@ Ctrl+B and `/console` from the chat (`src/paa/tui/chat/app.py:292`), and `paa ch
 - [`modules/skills.md`](skills.md) — the skill adapter and registry the extensions panel merges.
 - [`modules/marketplace.md`](marketplace.md) — the five gates and the package rows.
 - [`../adr/0052-manifest-slots-overlays-tighten-only.md`](../adr/0052-manifest-slots-overlays-tighten-only.md) — the tighten-only overlay rule the pipeline fork rides.
-- Pilot suite: `tests/tui/test_console_app.py:180` (doors), `tests/tui/test_console_app.py:245` (install through the gates), `tests/tui/test_console_app.py:405` (fork), `tests/tui/test_console_app.py:537` (conformance); service suite: `tests/tui/test_console_service.py:398` (install/activate, zero-trace refusal).
+- Pilot suite: `tests/tui/test_console_app.py:181` (doors), `tests/tui/test_console_app.py:246` (install through the gates), `tests/tui/test_console_app.py:405` (fork), `tests/tui/test_console_app.py:537` (conformance); service suite: `tests/tui/test_console_service.py:398` (install/activate, zero-trace refusal).
