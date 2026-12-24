@@ -22,13 +22,19 @@ silently receives an empty answer: the model's paid-for output, lost.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
+from paa.config import reset_dotenv_cache
 from paa.models.anthropic_provider import AnthropicProvider
-from paa.models.base import CompletionRequest, Message
+from paa.models.base import (
+    CompletionRequest,
+    Message,
+    ModelUnavailableError,
+)
 
 from .conftest import FAKE_KEY, RequestRecorder, mock_client
 
@@ -185,3 +191,41 @@ async def test_a_tool_use_block_for_a_foreign_tool_is_not_serialised(
     response = await provider.complete(_REQUEST.with_schema({"type": "object"}))
 
     assert response.text == ""
+
+
+async def test_a_missing_key_refuses_naming_the_variable_and_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The keyless refusal carries the same honest hint the openai family does.
+
+    Issue #144's complaint — a failure that names neither the variable nor
+    where ``./.env`` is looked for — applied to this provider just as much:
+    the refusal used to say only "no API key is configured for the escalation
+    provider" and left the variable name to ``details``. A user escalating
+    from a foreign CWD (the keys living in the repository's ``.env``) now
+    gets the actionable sentence in the message itself, in this provider's
+    own voice, and nothing reaches the wire.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(_ENV_KEY, raising=False)
+    reset_dotenv_cache()
+    try:
+        recorder = RequestRecorder(lambda _req: httpx.Response(200))
+        provider = _provider(recorder)
+
+        with pytest.raises(ModelUnavailableError) as excinfo:
+            await provider.complete(_REQUEST)
+
+        message = excinfo.value.message
+        assert _ENV_KEY in message
+        assert "./.env" in message
+        assert "current working directory" in message
+        assert "checked first" in message
+        # R-W2-008: the refusal names the provider itself, not the slot it
+        # happened to fill — "escalation provider" read false when this
+        # provider serves a local/chat row.
+        assert "for the anthropic provider" in message
+        assert excinfo.value.details["api_key_env"] == _ENV_KEY
+        assert recorder.request is None
+    finally:
+        reset_dotenv_cache()

@@ -65,7 +65,14 @@ from paa.memory.facts import Fact, FactRepository
 from paa.models.registry import UnknownProviderError
 from paa.pipelines.base import PipelineStatus
 from paa.tui.chat.console import ConsoleService
-from paa.tui.chat.errors import ECHO_NOTICE, ErrorKind, classify, microcopy
+from paa.tui.chat.errors import (
+    ECHO_NOTICE,
+    NEW_DURING_SETUP_NOTE,
+    SESSION_STARTING_NOTE,
+    ErrorKind,
+    classify,
+    microcopy,
+)
 from paa.tui.chat.journal import Journal, journal_for_home
 from paa.tui.chat.render import sanitize
 from paa.tui.chat.screens import (
@@ -100,7 +107,7 @@ from paa.tui.theme import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping, Sequence
 
 __all__ = ["SLASH_COMMANDS", "ChatApp", "ChatWiring"]
 
@@ -271,6 +278,38 @@ _COMMANDS_BY_NAME: Final[dict[str, _CommandSpec]] = {
 }
 
 
+def _context_query(
+    turns: Sequence[Mapping[str, str]], turn_id: str | None
+) -> str | None:
+    """The message ``/context``'s reconstructed packet is scored by.
+
+    The user row whose ``turn_id`` matches the ledger's last result's turn
+    — not the newest user row. A turn that wrote its user signal and then
+    failed or was cancelled leaves a newer user row than the turn the
+    result describes, and pairing that row's message with that turn's
+    recalled facts would score the wrong question against them. Rows that
+    carry no turn id (written before it was stamped) or a turn whose user
+    row never landed fall back to the newest user row — the pre-#142
+    approximation. No user rows at all: no query, the skeleton packet is
+    un-scored.
+    """
+    if turn_id is not None:
+        matched = next(
+            (
+                turn["text"]
+                for turn in reversed(turns)
+                if turn.get("role") == "user" and turn.get("turn_id") == turn_id
+            ),
+            None,
+        )
+        if matched is not None:
+            return matched
+    return next(
+        (turn["text"] for turn in reversed(turns) if turn.get("role") == "user"),
+        None,
+    )
+
+
 # ---------------------------------------------------------------------------
 # The command palette
 # ---------------------------------------------------------------------------
@@ -405,6 +444,16 @@ class ChatApp(App[None]):
         self._start_on_console = start_on_console
         self._console: ConsoleService | None = None
         self._turn_task: asyncio.Task[None] | None = None
+        # True from construction until the mount worker's setup lands (or
+        # fails): the /new door is refused on it (review R-W2-001 on issue
+        # #120) — an unguarded /new ran its own create while the worker's
+        # was still in flight, landing a second lineage on the ledger and
+        # clobbering the attached session across the await gap. Constructed
+        # True rather than set in setup_session's prologue so the
+        # sub-millisecond window between construction and the worker's
+        # first step is covered too; there is no /new without a mounted
+        # screen, so an app that never mounts cannot be blocked by it.
+        self._setup_pending: bool = True
         self._last_result: TurnResult | None = None
         self._stream_buf: list[str] = []
         self._stream_chars: int = 0
@@ -545,52 +594,83 @@ class ChatApp(App[None]):
         does the same).
         """
         chat = self.chat_screen
-        if chat is None:
-            return
-        if self._session_id is None:
-            sid = await self._wiring.service.create_session()
-            self._session_id = sid
-            self.journal.log("chat.session_created", session_id=str(sid))
-        else:
-            try:
-                await self._wiring.service.resume_session(self._session_id)
-                self.journal.log(
-                    "chat.session_resumed", session_id=str(self._session_id)
-                )
-            except SessionNotFoundError as exc:
-                # A bad --resume id must not brick the app: say what happened,
-                # start fresh. The microcopy names the next action.
-                self._session_id = await self._wiring.service.create_session()
-                self.system_line(
-                    f"could not resume — {exc.message}. Started a new session "
-                    "instead; check the id with /sessions."
-                )
+        # ``_setup_pending`` (set at construction) stays True for the whole
+        # flight and is cleared in the ``finally`` — on success, on failure,
+        # and on the no-screen early return alike — so a failed setup leaves
+        # the /new recovery door open instead of a stuck "in flight" flag.
+        try:
+            if chat is None:
+                return
+            if self._session_id is None:
+                try:
+                    sid = await self._wiring.service.create_session()
+                except Exception as exc:
+                    self.report_operation_error(
+                        exc, operation="session.create", surface="chat startup"
+                    )
+                    return
+                self._session_id = sid
+                self.journal.log("chat.session_created", session_id=str(sid))
+            else:
+                try:
+                    await self._wiring.service.resume_session(self._session_id)
+                    self.journal.log(
+                        "chat.session_resumed", session_id=str(self._session_id)
+                    )
+                except SessionNotFoundError as exc:
+                    # A bad --resume id must not brick the app: say what happened,
+                    # start fresh. The microcopy names the next action.
+                    try:
+                        self._session_id = await self._wiring.service.create_session()
+                    except Exception as create_exc:
+                        self.report_operation_error(
+                            create_exc,
+                            operation="session.create",
+                            surface="chat startup",
+                        )
+                        return
+                    self.system_line(
+                        f"could not resume — {exc.message}. Started a new session "
+                        "instead; check the id with /sessions."
+                    )
+                except Exception as exc:
+                    self.report_operation_error(
+                        exc, operation="session.resume", surface="chat startup"
+                    )
+                    return
 
-        transcript = await self._load_transcript()
-        if transcript:
-            chat.stream.load_history(transcript)
-        self._refresh_header()
-        # Issue #53: the declared default boots on the offline echo and used
-        # to say nothing about it. on_mount's own system_line would no-op
-        # (chat_screen is still None there), so the announcement lives here —
-        # the mount worker's reliable point, covering fresh and resumed boots
-        # alike. The guard reads the wiring's chat settings, not the seam.
-        if self._wiring.settings.model == "echo":
-            self.system_line(ECHO_NOTICE)
-        self._restore_draft()
-        chat.stream.scroll_to_end()
-        chat.prompt.focus()
+            transcript = await self._load_transcript()
+            if transcript:
+                chat.stream.load_history(transcript)
+            self._refresh_header()
+            # Issue #53: the declared default boots on the offline echo and used
+            # to say nothing about it. on_mount's own system_line would no-op
+            # (chat_screen is still None there), so the announcement lives here —
+            # the mount worker's reliable point, covering fresh and resumed boots
+            # alike. The guard reads the wiring's chat settings, not the seam.
+            if self._wiring.settings.model == "echo":
+                self.system_line(ECHO_NOTICE)
+            self._restore_draft()
+            chat.stream.scroll_to_end()
+            chat.prompt.focus()
+        finally:
+            self._setup_pending = False
 
     async def _load_transcript(self) -> list[tuple[str, str]]:
         """Reconstruct the conversation from the cold lake (the verbatim home)."""
-        return await self._scan_session_turns(
+        rows = await self._scan_session_turns(
             _RESUME_WINDOW, error_event="chat.transcript_load_failed"
         )
+        return [(role, text) for role, text, _ in rows]
 
     async def _scan_session_turns(
         self, max_matches: int, *, error_event: str
-    ) -> list[tuple[str, str]]:
+    ) -> list[tuple[str, str, str]]:
         """This session's chat signals from the cold lake, oldest first.
+
+        Each row is ``(role, text, turn_id)`` — the writing turn's id rides
+        the signal payload (``facade.remember`` stamps it), empty for rows
+        written before it was stamped.
 
         The scan is the facade's own contract (``ChatTurnFacade._read_episodic``
         in :mod:`paa.chat.loop`): the channel is walked newest-first with
@@ -606,7 +686,7 @@ class ChatApp(App[None]):
         if signals is None or self._session_id is None or max_matches <= 0:
             return []
         wanted = str(self._session_id)
-        found: list[tuple[str, str]] = []
+        found: list[tuple[str, str, str]] = []
         try:
             async for signal in signals.iter_by_channel(CHAT_CHANNEL, newest_first=True):
                 try:
@@ -617,8 +697,11 @@ class ChatApp(App[None]):
                     continue
                 role = payload.get("role")
                 text = payload.get("text")
+                turn_id = payload.get("turn_id")
                 if isinstance(text, str) and role in (ROLE_USER, ROLE_ASSISTANT):
-                    found.append((str(role), text))
+                    found.append(
+                        (str(role), text, turn_id if isinstance(turn_id, str) else "")
+                    )
                 if len(found) >= max_matches:
                     break
         except Exception as exc:
@@ -660,6 +743,16 @@ class ChatApp(App[None]):
         must render as microcopy — the surface's own error contract — not
         escape the slash dispatch and take the app down.
         """
+        if self._setup_pending:
+            # Refused while the mount worker still owes the app its session
+            # (review R-W2-001 on issue #120's advertised door): a create
+            # racing the in-flight one lands a second lineage on the ledger
+            # and the two assignments clobber each other across the await —
+            # the announced session and the attached one can disagree. The
+            # landing session is seconds away; /new works right after it.
+            self.system_line(NEW_DURING_SETUP_NOTE)
+            self.journal.log("chat.session_refused", reason="setup-in-flight")
+            return
         await self._stop_turn()
         try:
             sid = await self._wiring.service.create_session()
@@ -686,8 +779,10 @@ class ChatApp(App[None]):
         await self._stop_turn()
         try:
             await self._wiring.service.resume_session(session_id)
-        except SessionNotFoundError as exc:
-            self._report_error(exc)
+        except Exception as exc:
+            self.report_operation_error(
+                exc, operation="session.switch", surface="sessions"
+            )
             return
         self._session_id = session_id
         self._last_result = None
@@ -705,7 +800,15 @@ class ChatApp(App[None]):
 
     async def archive_session(self, record: Any) -> None:
         """Archive = CHAT_SESSION_ENDED with the fold's own counters (service API)."""
-        await self._wiring.service.end_session(record.session_id, stopped_reason="archived")
+        try:
+            await self._wiring.service.end_session(
+                record.session_id, stopped_reason="archived"
+            )
+        except Exception as exc:
+            self.report_operation_error(
+                exc, operation="session.archive", surface="sessions"
+            )
+            return
         self.system_line(
             f"archived session {str(record.session_id)[:8]} — CHAT_SESSION_ENDED "
             "recorded; resume still works (it is a re-read)"
@@ -738,7 +841,15 @@ class ChatApp(App[None]):
     async def send_turn(self, text: str) -> None:
         """Drive one turn: user block, streaming block, then the drive task."""
         chat = self.chat_screen
-        if chat is None or self._session_id is None:
+        if chat is None:
+            return
+        if self._session_id is None:
+            # Why a visible refusal and not silence (issue #120): setup is
+            # still in flight (the ChatScreen.on_mount worker) and the prompt
+            # keeps the text, so Enter looks dead to the operator. One dim
+            # system line + one journal row — no turn state is touched.
+            self.system_line(SESSION_STARTING_NOTE)
+            self.journal.log("chat.turn_refused", reason="no-session")
             return
         if self._turn_task is not None and not self._turn_task.done():
             self.system_line(
@@ -880,6 +991,36 @@ class ChatApp(App[None]):
                 "3) — /doctor resets it"
             )
 
+    def report_operation_error(
+        self, exc: Exception, *, operation: str, surface: str
+    ) -> str:
+        """Classify, explain, and journal a non-turn UI operation failure.
+
+        Utility-screen refreshes and session actions touch the same substrate
+        as turns. They must keep the TUI alive and give the operator the same
+        one-line, actionable error contract without mislabelling the failure
+        as a failed chat turn.
+        """
+        kind = classify(exc)
+        message = microcopy(kind, exc)
+        self.system_line(message)
+        self.notify(
+            message,
+            title=f"{surface}: operation failed",
+            timeout=5,
+            severity="error",
+            markup=False,
+        )
+        self.journal.log(
+            "chat.operation_failed",
+            operation=operation,
+            surface=surface,
+            kind=kind.value,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        return message
+
+
     def _announce(self, title: str, message: str) -> None:
         """Turn-level notification (completion, not per token).
 
@@ -942,7 +1083,13 @@ class ChatApp(App[None]):
         current = str(self._session_id) if self._session_id else ""
         if not payload.get("session_id") or str(payload.get("session_id")) == current:
             draft = payload.get("draft")
-            if isinstance(draft, str) and draft:
+            # Restore only fills an EMPTY prompt (review R-W2-002): setup can
+            # complete while the operator is already mid-type — exactly the
+            # window issue #120's note promises "your text is kept" — and the
+            # on-disk draft predates that text whenever the 250 ms debounce
+            # has not fired yet. The live prompt wins; the restore still
+            # serves its crash-safety purpose when nothing was typed.
+            if isinstance(draft, str) and draft and not chat.prompt.value:
                 chat.prompt.value = draft
 
     # -- slash commands -----------------------------------------------------------
@@ -1019,11 +1166,21 @@ class ChatApp(App[None]):
                         }
                     )
         turns = await self._recent_turns(settings.last_k_turns)
+        # The query the reconstructed packet is scored by: the user row of
+        # the turn ``result`` describes — not the newest user row. A turn
+        # that wrote its user signal and then failed or was cancelled leaves
+        # a newer user row than the ledger's last completed turn, and pairing
+        # that row's message with the completed turn's recalled facts would
+        # score the wrong question against them (display-only, but wrong is
+        # wrong). Rows that predate turn-id stamping fall back to the newest
+        # user row — the pre-#142 approximation.
+        query = _context_query(turns, result.turn_id if result is not None else None)
         bundle = build_context_bundle(
             persona=settings.persona,
             recalled_facts=facts,
             recent_turns=turns,
             token_ceiling=result.token_ceiling if result is not None else None,
+            query=query,
         )
         provenance_lines = [f"facts packed: {len(bundle.provenance)}"]
         for item in bundle.provenance:
@@ -1046,9 +1203,16 @@ class ChatApp(App[None]):
         )
 
     async def _recent_turns(self, k: int) -> list[dict[str, str]]:
-        """This session's last-k turns from the cold lake (oldest first)."""
+        """This session's last-k turns from the cold lake (oldest first).
+
+        Each row carries its writing turn's id: ``/context`` derives its
+        query from it (see :func:`_context_query`).
+        """
         rows = await self._scan_session_turns(k, error_event="chat.recent_turns_failed")
-        return [{"role": role, "text": text} for role, text in rows]
+        return [
+            {"role": role, "text": text, "turn_id": turn_id}
+            for role, text, turn_id in rows
+        ]
 
     async def export_transcript(self, path_arg: str | None) -> None:
         """/export — the transcript as markdown; the stream is the source."""

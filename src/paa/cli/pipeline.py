@@ -117,6 +117,12 @@ def inspect(
                   f"resume={d.resume}  evidence={d.evidence_tier}")
     if d.description:
         console.print(f"[dim]{d.description}[/dim]")
+    if d.goal_contract:
+        # The goal's grammar is part of the ask: stated once on the
+        # declaration, rendered here (shape and a concrete example) so an
+        # operator can learn it before a refusal has to teach it (#139).
+        # Escaped because the contract carries literal JSON brackets.
+        console.print(f"goal: {rich.markup.escape(d.goal_contract)}")
 
     if d.capabilities:
         table = Table("capability", "ask")
@@ -753,15 +759,17 @@ async def _run_manager_pipeline(
 ) -> None:
     """One ``builtin.manager`` composition run, host-minted end to end.
 
-    The goal carries the operator's decomposition as JSON (``{"delegations":
-    [{"pipeline": ..., "goal": ..., "input"?: ...}]}``) — the decomposition
-    is the operator's word, never a model's guess, so the front door is a
-    string the operator can write, save and replay. The workers are the
-    registered builtins' own one-shot drivers, minted as in-process
-    runners (the C8.2 rule: composition runs host code; a local manifest's
-    command is never executed), the limits come from the declaration
-    tightened by any overlay, and the run journals on its own lineage as a
-    pipeline-shaped composition — traceable with ``paa pipeline trace``.
+    The goal carries the operator's decomposition as JSON, in the
+    shape the declaration's ``goal_contract`` field states once (with
+    a concrete example) and both refusals below embed — the
+    decomposition is the operator's word, never a model's guess, so
+    the front door is a string the operator can write, save and
+    replay. The workers are the registered builtins' own one-shot
+    drivers, minted as in-process runners (the C8.2 rule: composition
+    runs host code; a local manifest's command is never executed),
+    the limits come from the declaration tightened by any overlay, and
+    the run journals on its own lineage as a pipeline-shaped
+    composition — traceable with ``paa pipeline trace``.
     """
     import json
 
@@ -772,17 +780,27 @@ async def _run_manager_pipeline(
     from paa.pipelines.overlay import tightened_limits
     from paa.pipelines.registry import PipelineRegistry
 
+    # The declared goal contract, rendered into both refusals below so
+    # the parse error names the shape it wanted instead of the bare
+    # parser position (#139). A declaration without one (every
+    # free-text pipeline — unreachable on this manager-only door)
+    # degrades to the same refusal wording as before the field existed.
+    contract = declaration.goal_contract
+    goal_shape = f" {rich.markup.escape(contract)}" if contract else ""
+
     try:
         request = json.loads(goal) if goal.strip() else None
     except json.JSONDecodeError as exc:
         console.print(
-            f"[red]the goal must be the JSON decomposition:[/red] {exc}"
+            f"[red]the goal must be the JSON decomposition:{goal_shape}[/red]"
         )
+        # The parser's own detail, kept — a real syntax error deep inside
+        # a long goal still points at the offending position.
+        console.print(f"[dim]parse failed: {exc}[/dim]")
         raise typer.Exit(1) from exc
     if not isinstance(request, dict):
         console.print(
-            "[red]the goal must be a JSON object:[/red] "
-            '{"delegations": [{"pipeline": ..., "goal": ...}, ...]}'
+            f"[red]the goal must be a JSON object:{goal_shape}[/red]"
         )
         raise typer.Exit(1)
 

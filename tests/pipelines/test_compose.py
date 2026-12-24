@@ -23,7 +23,12 @@ What these tests pin, in the house style of ``tests/pipelines/test_journal.py``:
   re-execution, and a changed call diverges the run;
 * **journal row shapes** — ``sub_run`` rows carry the v=1 golden shape:
   params only as sha + shape preview, results attested by sha, FAILED
-  rows never attesting a result.
+  rows never attesting a result;
+* **the goal contract's drift pin** — the manager's declared goal grammar
+  (``goal_contract``: shape plus a runnable example) is the grammar
+  ``_delegations_of`` enforces: the example parses through the real
+  validator and the shape's field names equal the enforced set, so a
+  rename on either side fails (#139).
 """
 
 from __future__ import annotations
@@ -65,7 +70,7 @@ from paa.pipelines.compose import (
 from paa.pipelines.journal import CallJournal, CallOutcome, read_call_journal
 from paa.pipelines.registry import PipelineRegistry
 from paa.pipelines.replay import ReplayView
-from paa.pipelines.slots import PipelineDeclaration
+from paa.pipelines.slots import PipelineDeclaration, declaration_for
 
 # ---------------------------------------------------------------------------
 # Shared scripted building blocks
@@ -1129,3 +1134,48 @@ class TestJournalRows:
         assert "result_json" not in f
         assert "result_sha256" not in f
         assert "cycle" in f["reason"]
+
+
+# ---------------------------------------------------------------------------
+# 8. The goal contract's drift pin (#139): stated shape == enforced shape
+# ---------------------------------------------------------------------------
+
+
+class TestGoalContractDriftPin:
+    def test_the_goal_contract_matches_the_decomposition_validator(self) -> None:
+        """The grammar the doors render is the grammar the manager enforces.
+
+        ``builtin.manager``'s ``goal_contract`` (``slots.py``) states the
+        operator-facing grammar — shape plus a runnable example — and the
+        doors' refusals interpolate it; ``_delegations_of`` is the
+        behavioural half. This pin keeps the two one fact, mechanically:
+        the example is extracted from the contract itself, parsed as JSON
+        and run through the real validator (a refusal fails the pin), then
+        the shape half's quoted field names are asserted to equal the
+        enforced set — the top-level key the parse proved the model reads
+        plus the keys it normalizes every entry to — so a rename on either
+        side (validator field or contract text) fails here, and the
+        contract cannot silently lie (#139).
+        """
+        import re
+
+        from paa.pipelines.compose import _delegations_of
+
+        declaration = declaration_for("builtin.manager")
+        assert declaration is not None
+        contract = declaration.goal_contract
+        assert contract is not None
+        shape, sep, example_text = contract.partition("(example: ")
+        assert sep and example_text.endswith(")")
+        example: Mapping[str, Any] = json.loads(example_text[:-1])
+
+        parsed = _delegations_of(example)
+        assert isinstance(parsed, list)  # a refusal (a str) fails the pin
+        entries: list[Mapping[str, Any]] = example["delegations"]
+        # The example half is genuinely runnable: the validator returns
+        # exactly the example's entries, the optional ``input`` defaulted.
+        assert parsed == [{**entry, "input": {}} for entry in entries]
+        # The shape half documents exactly the field names the model enforces.
+        documented = set(re.findall(r'"(\w+)"', shape))
+        enforced = set(example) | set(parsed[0])
+        assert documented == enforced

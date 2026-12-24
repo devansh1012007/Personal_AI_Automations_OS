@@ -213,7 +213,7 @@ Supporting files — read substantially (the sections bearing on queue/cold-lake
 - Confidence: confirmed
 - Category: robustness
 - Component: storage.coldlake
-- Location: src/paa/storage/coldlake/cas.py:229-257 (`put` holds the whole payload; no cap), :259-363 (`put_stream` unbounded), minio_backend.py:943-970 (`put` likewise; boto3 single-put implicitly caps at 5 GiB), config.py:93-155 (no blob-size setting; `max_capture_bytes` at config.py:515 belongs to the sandbox)
+- Location: src/paa/storage/coldlake/cas.py:229-257 (`put` holds the whole payload; no cap), :259-363 (`put_stream` unbounded), minio_backend.py:943-970 (`put` likewise; boto3 single-put implicitly caps at 5 GiB), config.py:93-155 (no blob-size setting; `max_capture_bytes` at config.py:623 belongs to the sandbox)
 - Root cause: ADR-0031 budgets container start/work, not blob sizes; the BlobStore contract (base.py) declares no limit and no error for one.
 - Trigger: a caller archiving a pathologically large file (the API's signal path reads the whole body first, so HTTP-layer limits apply upstream, but MCP/chat callers go direct).
 - Expected: the skill's checklist item "size limits (ADR-0031 budgets), empty-content blobs". Empty blobs round-trip correctly and are tested (test_s3_live.py:584; oversized-path coverage in test_coldlake.py:402-459); limit+1 bytes has no defined behaviour.

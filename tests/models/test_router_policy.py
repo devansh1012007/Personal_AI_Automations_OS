@@ -20,11 +20,12 @@ The split they enforce mirrors the module's own design:
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from paa.config import ModelSettings
+from paa.config import ModelSettings, reset_dotenv_cache
 from paa.core.types import ComplexityModality, PermissionMode
 from paa.models.base import (
     CompletionRequest,
@@ -36,9 +37,10 @@ from paa.models.base import (
     StructuredOutputError,
 )
 from paa.models.echo_provider import EchoProvider
+from paa.models.registry import build_provider
 from paa.models.router import EscalatingModelRouter
 
-from .conftest import assert_no_key_leak
+from .conftest import RequestRecorder, assert_no_key_leak, mock_client, openai_chat_response
 
 #: Credential-shaped token long enough to trip the generic redactor in
 #: :func:`paa.models.base.redact` (``sk-`` + 12+ chars).
@@ -362,3 +364,40 @@ async def test_explicit_keys_win_over_underlying_prefixed_keys() -> None:
     # The explicit key carries the error *type*; the underlying detail loses.
     assert details["underlying_error"] == "ModelUnavailableError"
     assert details["underlying_body_excerpt"] == "rate limited, retry in 20s"
+
+
+async def test_local_only_wraps_the_named_credential_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What ``paa agent`` renders for issue #144: local=openrouter, no key.
+
+    The refusal the OpenAI-family provider raises at the request boundary
+    must survive the router's wrap as ``underlying_message`` — the bullet
+    the CLI renders — with the variable's *name* riding along as
+    ``underlying_api_key_env``. Before the fix this path surfaced the
+    provider's own 401 body, naming neither the variable nor the file.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    reset_dotenv_cache()
+    try:
+        recorder = RequestRecorder(lambda _req: openai_chat_response("pong"))
+        local = build_provider("openrouter", client=mock_client(recorder))
+        router = EscalatingModelRouter(local, None, settings=ModelSettings())
+
+        with pytest.raises(ModelUnavailableError) as excinfo:
+            await router.complete(
+                _request(),
+                modality=ComplexityModality.STANDARD,
+                permission_mode=PermissionMode.ASK,
+            )
+
+        details = excinfo.value.details
+        assert "OPENROUTER_API_KEY" in details["underlying_message"]
+        assert "./.env" in details["underlying_message"]
+        assert "current working directory" in details["underlying_message"]
+        assert details["underlying_api_key_env"] == "OPENROUTER_API_KEY"
+        # The router never even tried the local provider's wire.
+        assert recorder.request is None
+    finally:
+        reset_dotenv_cache()

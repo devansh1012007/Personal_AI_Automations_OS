@@ -32,6 +32,7 @@ def _unquote(value: str) -> str:
 class CommandKind(str, enum.Enum):
     NEW = "new"
     DRIVE = "drive"
+    CANCEL = "cancel"
     STATUS = "status"
     LEDGER = "ledger"
     GATE = "gate"
@@ -76,7 +77,12 @@ def dispatch(raw: str, snapshot: Snapshot) -> CommandResult:
     # and is stored unmangled, `drive "<uuid>"` reaches the id parser bare.
     rest = [_unquote(tok) for tok in parts[1:]]
 
-    if head in {"q", ":q", ":quit", "exit", "quit!"}:
+    # `quit` (#145) closes the discoverability hole: the dashboard footer
+    # and help panel advertise `q`, and the natural long spelling answering
+    # "unknown command" was a trap, not a feature. It rides the same QUIT
+    # kind as every other spelling, so the runner's single quit path
+    # (its QUIT break) handles them all identically.
+    if head in {"q", ":q", ":quit", "quit", "exit", "quit!"}:
         return CommandResult(kind=CommandKind.QUIT)
     if head in {"help", "?", "h"}:
         return CommandResult(kind=CommandKind.HELP, note="type 'help' for the command list")
@@ -97,6 +103,13 @@ def dispatch(raw: str, snapshot: Snapshot) -> CommandResult:
             return CommandResult(
                 kind=CommandKind.DRIVE, args={"correlation_id": str(cid)}
             )
+        case "cancel":
+            # Cancels the dashboard's one in-flight drive (issue #119); the
+            # runner owns the task, so there is no id to parse here — a bare
+            # `cancel` is the whole command.
+            if rest:
+                raise ValueError("usage: cancel")
+            return CommandResult(kind=CommandKind.CANCEL)
         case "status":
             if len(rest) < 1:
                 raise ValueError("usage: status <correlation-id>")
