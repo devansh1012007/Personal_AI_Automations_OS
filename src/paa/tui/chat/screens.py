@@ -55,7 +55,7 @@ from paa.tui.chat.widgets import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from paa.chat.extensions import DiscoveredSkill
     from paa.chat.session import ChatSessionRecord
@@ -90,6 +90,26 @@ def _chat_app(screen: Screen[None]) -> ChatApp:
     """The screen's app, narrowed to :class:`ChatApp` (the only host here)."""
     return cast("ChatApp", screen.app)
 
+
+async def _guard_screen_operation(
+    screen: Screen[None],
+    operation: str,
+    action: Callable[[], Awaitable[Any]],
+) -> Any | None:
+    """Keep substrate failures on-screen instead of letting a worker kill the TUI."""
+    try:
+        return await action()
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        app = _chat_app(screen)
+        note = app.report_operation_error(
+            exc, operation=operation, surface=type(screen).__name__
+        )
+        status = getattr(screen, "_status", None)
+        if callable(status):
+            status(note, ok=False)
+        return None
 
 _EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -348,6 +368,10 @@ class SessionsScreen(Screen[None]):
         self.query_one("#session-list", ListView).focus()
 
     async def refresh_sessions(self) -> None:
+        """Guard substrate-backed screen refreshes against uncaught failures."""
+        await _guard_screen_operation(self, "sessions.refresh", self._refresh_sessions)
+
+    async def _refresh_sessions(self) -> None:
         """Fold every session from the ledger and render one card each."""
         listing = self.query_one("#session-list", ListView)
         await listing.clear()
@@ -422,6 +446,10 @@ class MemoryScreen(Screen[None]):
         await self.refresh_memory()
 
     async def refresh_memory(self) -> None:
+        """Guard substrate-backed screen refreshes against uncaught failures."""
+        await _guard_screen_operation(self, "memory.refresh", self._refresh_memory)
+
+    async def _refresh_memory(self) -> None:
         """Pull the real numbers from the substrate — never invented ones."""
         table = self.query_one("#fact-table", DataTable)
         kpis, funnel, curator, facts = await _chat_app(self).memory_snapshot()
@@ -509,6 +537,10 @@ class LedgerScreen(Screen[None]):
         self.query_one("#ledger-filter", Input).focus()
 
     async def refresh_ledger(self) -> None:
+        """Guard substrate-backed screen refreshes against uncaught failures."""
+        await _guard_screen_operation(self, "ledger.refresh", self._refresh_ledger)
+
+    async def _refresh_ledger(self) -> None:
         """Read and verify once; typing filters this cached snapshot only."""
         app = _chat_app(self)
         if app.session_id_or_none is None:
@@ -596,6 +628,10 @@ class PolicyScreen(Screen[None]):
         await self.refresh_policy()
 
     async def refresh_policy(self) -> None:
+        """Guard substrate-backed screen refreshes against uncaught failures."""
+        await _guard_screen_operation(self, "policy.refresh", self._refresh_policy)
+
+    async def _refresh_policy(self) -> None:
         app = _chat_app(self)
         if app.session_id_or_none is None:
             # Same pre-setup race the Ledger screen guards: the screen is
@@ -972,6 +1008,10 @@ class ConsoleScreen(Screen[None]):
         return _chat_app(self).console_service
 
     async def refresh_console(self) -> None:
+        """Guard substrate-backed screen refreshes against uncaught failures."""
+        await _guard_screen_operation(self, "console.refresh", self._refresh_console)
+
+    async def _refresh_console(self) -> None:
         """Pull the real rows from the real registries — never invented ones."""
         service = self.service
         pipelines = self.query_one("#console-pipelines", DataTable)
@@ -1092,8 +1132,11 @@ class ConsoleScreen(Screen[None]):
     async def _conformance(self, pipeline: str) -> None:
         try:
             report = await self.service.run_conformance(pipeline)
-        except PaaError as exc:
-            self._status(exc.message, ok=False)
+        except Exception as exc:
+            note = _chat_app(self).report_operation_error(
+                exc, operation="console.conformance", surface="Loop Console"
+            )
+            self._status(note, ok=False)
             return
         _chat_app(self).journal.log(
             "console.conformance", pipeline=pipeline, green=report.passed
@@ -1125,8 +1168,11 @@ class ConsoleScreen(Screen[None]):
             return
         try:
             target = self.service.fork_skill(skill.name)
-        except PaaError as exc:
-            self._status(exc.message, ok=False)
+        except Exception as exc:
+            note = _chat_app(self).report_operation_error(
+                exc, operation="console.fork_skill", surface="Loop Console"
+            )
+            self._status(note, ok=False)
             return
         _chat_app(self).journal.log("console.fork_skill", skill=skill.name)
         self._status(
@@ -1140,8 +1186,11 @@ class ConsoleScreen(Screen[None]):
     async def _fork_pipeline(self, modal: ForkNameModal, name: str) -> None:
         try:
             path = self.service.fork_pipeline(modal.pipeline, name)
-        except PaaError as exc:
-            modal.note(exc.message)
+        except Exception as exc:
+            note = _chat_app(self).report_operation_error(
+                exc, operation="console.fork_pipeline", surface="Loop Console"
+            )
+            modal.note(note)
             return
         modal.dismiss()
         _chat_app(self).journal.log(
@@ -1277,12 +1326,14 @@ class ConsoleScreen(Screen[None]):
         skill = self._discovered[index]
         try:
             report = await self.service.install(skill, allow_unverified=True)
-        except PaaError as exc:
-            # The gates' own refusals arrive as reports (below); this is
-            # the flow's own named failure (e.g. PAA_HOME vanished) and
-            # renders in place too, never as a crash out of the console.
+        except Exception as exc:
+            # The gates' own refusals arrive as reports (below); substrate
+            # failures use the shared taxonomy and stay on the console.
             modal.clear_review()
-            modal.note(exc.message)
+            note = _chat_app(self).report_operation_error(
+                exc, operation="console.install", surface="Loop Console"
+            )
+            modal.note(note)
             return
         _chat_app(self).journal.log(
             "console.install",
@@ -1338,8 +1389,11 @@ class ConsoleScreen(Screen[None]):
     async def _activate(self, name: str) -> None:
         try:
             activation = await self.service.activate(name)
-        except PaaError as exc:
-            self._status(exc.message, ok=False)
+        except Exception as exc:
+            note = _chat_app(self).report_operation_error(
+                exc, operation="console.activate", surface="Loop Console"
+            )
+            self._status(note, ok=False)
             return
         _chat_app(self).journal.log("console.activate", skill=name)
         await self.refresh_console()
