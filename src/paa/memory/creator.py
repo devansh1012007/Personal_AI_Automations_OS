@@ -153,6 +153,14 @@ class MalformedSignalError(PaaError):
         self.signal_id = signal_id
 
 
+class UnsupportedAssertionError(Exception):
+    """A clear assertion form the current memory model cannot represent."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 class _CommitConflict(Exception):
     """A conflict re-detected inside the commit transaction.
 
@@ -458,6 +466,41 @@ _MEMORY_IMPERATIVE_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: Explicit negative prose cannot be represented by the current positive-only
+#: subject/predicate/object schema. Refuse it before either the rule-based or
+#: optional LLM extractor can silently turn it into an empty candidate set.
+#:
+#: The two verb branches match a closed negated-verb lexicon, so a match is
+#: already an assertion about a world entity. The ``copular`` branch has no
+#: lexicon — ``<subject> is not <anything>`` accepts any complement — so it
+#: alone also catches the hedged chat ("We are not sure it will last.") and
+#: the non-first-person pronoun aside ("It is not working.") that the
+#: extractor *refuses to store at all* (hedge drop / pronoun drop). Those
+#: sentences are drops, not unsupported negations of storable facts, so
+#: ``_unsupported_negation`` re-applies the extractor's guards before a
+#: copular-branch match is accepted — see ``_copular_match_is_assertion``.
+_NEGATED_VERBS = (
+    "depend on", "depends on", "belong to", "belongs to", "report to", "reports to",
+    "work with", "works with", "work for", "works for", "work at", "works at",
+    "work on", "works on", "live in", "lives in", "own", "owns", "use", "uses",
+    "have", "has", "require", "requires", "contain", "contains", "support",
+    "supports", "manage", "manages", "block", "blocks", "cause", "causes",
+    "produce", "produces", "maintain", "maintains", "freeze", "freezes",
+)
+_NEGATED_VERB_ALTERNATION = "|".join(
+    re.escape(verb) for verb in sorted(_NEGATED_VERBS, key=len, reverse=True)
+)
+#: ``subject`` and ``copular`` are captured so the classifier can tell which
+#: alternative matched and re-run the extractor's subject guards on it.
+_NEGATED_ASSERTION_RE = re.compile(
+    r"^(?P<subject>.{2,80}?)\s+(?:(?:does\s+not|do\s+not|did\s+not|doesn't|don't|didn't)"
+    r"\s+(?:" + _NEGATED_VERB_ALTERNATION + r")\s+.{2,200}|"
+    r"never\s+(?:" + _NEGATED_VERB_ALTERNATION + r")\s+.{2,200}|"
+    r"(?P<copular>(?:is\s+not|are\s+not|was\s+not|were\s+not|isn't|aren't|wasn't|weren't)"
+    r"\s+.{2,200}))$",
+    re.IGNORECASE,
+)
+
 _SENTENCE_RE = re.compile(
     r"^(?P<subject>.{2,80}?)\s+"
     rf"(?P<predicate>{_PREDICATE_ALTERNATION})"
@@ -514,10 +557,11 @@ _HEDGE_RE = re.compile(
 _LEADING_ARTICLE_RE = re.compile(r"^(the|a|an|our|their|its|his|her)\s+", re.IGNORECASE)
 
 #: Extraction confidence by rule, ordered by how much interpretation each does.
-#: An explicit triple states its own structure; a sentence match is a guess made
-#: by thirty regex alternatives. Encoding that difference here is what lets the
-#: contradiction score mean something — a shaky sentence extraction should lose
-#: to a structured one without a human ever being asked.
+#: An explicit triple states its own structure. The sentence path uses a closed
+#: predicate lexicon and rejects questions and hedges, so a direct assertion is
+#: still meaningful evidence. Keep it below structured/key-value facts, but
+#: above the contradiction threshold so two clearly divergent direct statements
+#: reach human quarantine instead of silently coexisting.
 _CONFIDENCE_TRIPLE = 0.95
 _CONFIDENCE_STRUCTURED = 0.90
 _CONFIDENCE_KEY_VALUE = 0.85
@@ -1267,7 +1311,32 @@ class MemoryCreator:
 
         try:
             _reject_offloaded(envelope)
+            unsupported = _unsupported_negation(envelope.payload)
+            if unsupported is not None:
+                raise UnsupportedAssertionError(
+                    "unsupported explicit negation: the memory store currently "
+                    "supports positive assertions only; no facts were written. "
+                    "Resolve or retract the existing fact through the human "
+                    "memory-conflict workflow."
+                )
             candidates = await self._extractor.extract(envelope)
+        except UnsupportedAssertionError as exc:
+            # Preserve the original signal for audit, but do not pretend that
+            # unsupported polarity was ordinary conversational noise.
+            await self._set_status(
+                envelope, "processed", now=now, error_detail=exc.reason
+            )
+            log.warning(
+                "memory.signal_unsupported_assertion",
+                signal_id=envelope.id,
+                reason=exc.reason,
+            )
+            return ProcessingResult(
+                envelope.id,
+                ProcessingOutcome.IGNORED,
+                error=exc.reason,
+                drop_counts=_snapshot_drop_counts(self._extractor),
+            )
         except MalformedSignalError as exc:
             await self._quarantine_malformed(envelope, str(exc))
             return ProcessingResult(
@@ -1639,11 +1708,24 @@ class MemoryCreator:
         divergence = 1.0 - self._similarity(
             str(incumbent.get("object_value", "")), candidate.object_value
         )
+        # Rule-based sentence assertions retain their calibrated 0.60
+        # confidence in storage and recall. For this direct-assertion path,
+        # a highly divergent conflicting value should still reach a human:
+        # lower the pair threshold rather than inflating every sentence fact.
+        # EITHER side of the pair counts: the sentence fact may be the
+        # incumbent (written first at 0.60, then challenged by a 0.95
+        # triple), and the direction the sentence arrived in must not
+        # decide whether a materially divergent pair quarantines — which is
+        # why find_incumbents fetches the incumbent's provenance at all.
+        direct_sentence = _is_sentence_fact(candidate.provenance) or _is_sentence_fact(
+            incumbent.get("provenance")
+        )
         return self._detector.assess(
             incumbent,
             _challenger_of(candidate, entity_id),
             similarity=1.0,
             value_divergence=divergence,
+            threshold=0.50 if direct_sentence else None,
         )
 
     async def _commit_with_retry(
@@ -1731,20 +1813,28 @@ class MemoryCreator:
                     if assessment.is_conflict:
                         raise _CommitConflict(assessment)
 
-                fact_ids.append(
-                    await self._facts.add_fact(
-                        entity_id,
-                        candidate.predicate,
-                        candidate.object_value,
-                        candidate.domain,
-                        candidate.confidence,
-                        candidate.importance,
-                        envelope.id if envelope.persisted else None,
-                        dict(candidate.provenance),
-                        now=now,
-                        conn=conn,
-                    )
+                fact_id = await self._facts.add_fact(
+                    entity_id,
+                    candidate.predicate,
+                    candidate.object_value,
+                    candidate.domain,
+                    candidate.confidence,
+                    candidate.importance,
+                    envelope.id if envelope.persisted else None,
+                    dict(candidate.provenance),
+                    now=now,
+                    conn=conn,
                 )
+                # The same triple twice in ONE signal (a duplicated line in
+                # the payload, or an extractor that repeats itself)
+                # collapses into one row — the second candidate returns the
+                # first's id — so ``facts_written`` names each written fact
+                # once. No consumer assumed uniqueness, but the embedding
+                # hand-off and the journal read the list as "the facts this
+                # signal left behind", and a fact named twice is not two
+                # facts.
+                if fact_id not in fact_ids:
+                    fact_ids.append(fact_id)
 
             if envelope.persisted:
                 await conn.execute(
@@ -1992,15 +2082,21 @@ class MemoryCreator:
         )
 
     async def _set_status(
-        self, envelope: SignalEnvelope, status: str, *, now: datetime | None = None
+        self,
+        envelope: SignalEnvelope,
+        status: str,
+        *,
+        now: datetime | None = None,
+        error_detail: str | None = None,
     ) -> None:
         from paa.storage.relational.database import to_iso, utc_now
 
         if not envelope.persisted:
             return
         await self._db.execute(
-            "UPDATE cold_lake_signals SET sync_status = ?, processed_at = ? WHERE id = ?",
-            (status, to_iso(now or utc_now()), envelope.id),
+            "UPDATE cold_lake_signals SET sync_status = ?, processed_at = ?, "
+            "error_detail = ? WHERE id = ?",
+            (status, to_iso(now or utc_now()), error_detail, envelope.id),
         )
 
     async def _quarantine_malformed(self, envelope: SignalEnvelope, reason: str) -> None:
@@ -2101,6 +2197,77 @@ def _log_drops(envelope: SignalEnvelope, counts: ExtractionDropCounts) -> None:
             dropped=counts.total,
             **counts.as_dict(),
         )
+
+
+def _unsupported_negation(payload: Any) -> str | None:
+    """Find explicit negative prose the positive-only fact schema cannot store.
+
+    Inspect the free-form text/statement fields used by chat and MCP, plus a
+    bare string payload. Structured triples are not rewritten or interpreted
+    here. The returned sentence is diagnostic only and never stored as fact.
+    """
+    candidates: list[str] = []
+    if isinstance(payload, str):
+        candidates.append(payload)
+    elif isinstance(payload, Mapping):
+        for key in ("text", "statement"):
+            value = payload.get(key)
+            if isinstance(value, str):
+                candidates.append(value)
+    for raw in candidates:
+        for chunk in _SENTENCE_SPLIT.split(raw):
+            sentence = chunk.strip().rstrip(".!")
+            # A negative question is still a question, not an attempted
+            # assertion. Leave it to the extractor's question/noise handling.
+            if sentence.endswith("?"):
+                continue
+            match = _NEGATED_ASSERTION_RE.fullmatch(sentence)
+            if match is None:
+                continue
+            # The copular branch is the one without a lexicon, so it is the
+            # one that needs the extractor's guards re-applied; the verb
+            # branches matched a closed lexicon and need none of them.
+            if match.group("copular") is not None and not _copular_match_is_assertion(
+                sentence, match.group("subject")
+            ):
+                continue
+            return sentence
+    return None
+
+
+def _copular_match_is_assertion(sentence: str, subject: str) -> bool:
+    """Whether a copular-negation match asserts something the schema could store.
+
+    The verb branches match a closed negated-verb lexicon, so a match is
+    already an assertion about a world entity. The copular branch accepts
+    any complement, and that complement includes the sentences the
+    extractor *refuses to store at all* — a hedge makes a sentence an
+    opinion rather than an assertion, and a pronoun subject the extractor
+    would drop resolves to no entity. Either of those is a drop, not an
+    unsupported negation of a storable fact, and classifying it as one
+    refused the whole signal fail-closed, discarding the storable facts in
+    the same message. The extractor's own guards are therefore re-applied
+    here, on the same sentence, in the same posture:
+
+    * ``_HEDGE_RE`` anywhere in the sentence — the extractor searches the
+      whole line, not just the complement;
+    * a subject that is a pronoun the extractor would drop — but never one
+      it maps to ``user``: the positive form of "we are X" is storable, so
+      its negation is a real unsupported negation and still refuses.
+
+    No noise guard is needed: a whole-line noise match cannot also carry
+    the copular branch's two-plus-character complement.
+    """
+    if _HEDGE_RE.search(sentence):
+        return False
+    stripped = _strip_article(subject)
+    # A pronoun subject the extractor would drop — never the first-person
+    # one it maps to ``user``: the positive form of "we are X" is storable,
+    # so its negation is a real unsupported negation and still refuses.
+    dropped_pronoun = (
+        stripped.lower() in _PRONOUN_SUBJECTS and _first_person_mapping(stripped) is None
+    )
+    return not dropped_pronoun
 
 
 def _is_storable(candidate: CandidateFact) -> bool:
@@ -2239,6 +2406,24 @@ def _provenance(env: SignalEnvelope, rule: str) -> dict[str, Any]:
         "channel": env.channel,
         "signal_id": env.id,
     }
+
+
+def _is_sentence_fact(provenance: Any) -> bool:
+    """Whether a fact came from the rule-based sentence extractor.
+
+    Takes the two shapes a conflicting pair's two halves carry: the
+    challenger's in-memory provenance mapping and the incumbent's column
+    value, parsed by ``find_incumbents``. Anything else — another
+    extractor's rule, a repository-written fact with no provenance, a
+    malformed column — is not a sentence fact, and its pairs are scored at
+    the ordinary threshold.
+    """
+    if not isinstance(provenance, Mapping):
+        return False
+    return (
+        provenance.get("extractor") == "rule_based"
+        and provenance.get("rule") == "sentence"
+    )
 
 
 def _challenger_of(candidate: CandidateFact, entity_id: str) -> dict[str, Any]:

@@ -319,6 +319,83 @@ class TestDiscover:
         assert [c.skill_name for c in contracts] == ["greeter"]
 
 
+    async def test_discovers_single_scripts_directory_entrypoint_automatically(
+        self, tmp_path: Path
+    ) -> None:
+        """ClawHub's common scripts layout works without editing SKILL.md."""
+        skill_dir = tmp_path / "time-checker"
+        (skill_dir / "scripts").mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(_SKILL_MD, encoding="utf-8")
+        (skill_dir / "scripts" / "check_time.py").write_text(
+            _ENTRYPOINT, encoding="utf-8"
+        )
+
+        contract = ClawHubAdapter(skill_dir).build_contract(skill_dir)
+
+        assert contract.invocation.entrypoint_file == "scripts/check_time.py"
+        assert contract.invocation.target == "scripts/check_time.py"
+
+    async def test_scripts_package_marker_is_not_a_candidate(self, tmp_path: Path) -> None:
+        """A package-style ``scripts/`` layout auto-discovers its one script.
+
+        ``scripts/__init__.py`` is a package marker, not an executable — the
+        root glob has always excluded it. The scripts/ fallback used to count
+        it, so ``scripts/__init__.py`` + ``scripts/check_time.py`` refused with
+        "2 candidate .py files" instead of discovering the script.
+        """
+        skill_dir = tmp_path / "packaged"
+        (skill_dir / "scripts").mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(_SKILL_MD, encoding="utf-8")
+        (skill_dir / "scripts" / "__init__.py").write_text("", encoding="utf-8")
+        (skill_dir / "scripts" / "check_time.py").write_text(
+            _ENTRYPOINT, encoding="utf-8"
+        )
+
+        contract = ClawHubAdapter(skill_dir).build_contract(skill_dir)
+
+        assert contract.invocation.entrypoint_file == "scripts/check_time.py"
+        assert contract.invocation.target == "scripts/check_time.py"
+
+    async def test_root_entrypoint_plus_scripts_init_py_is_one_candidate(
+        self, tmp_path: Path
+    ) -> None:
+        """Root ``app.py`` + ``scripts/__init__.py`` builds, not refuses.
+
+        A root-only skill that ships a helper package under ``scripts/`` used
+        to be refused with "2 candidate .py files: app.py, scripts/__init__.py"
+        even though only one of the two can be an entrypoint. The package
+        marker is excluded, ``app.py`` becomes the single candidate, and the
+        contract builds. (A root entrypoint plus a *second script* — ``app.py``
+        + ``scripts/helper.py`` — is still ambiguous and needs declared
+        frontmatter; that tradeoff is deliberate.)
+        """
+        skill_dir = tmp_path / "rooted"
+        skill_dir.mkdir()
+        (skill_dir / "scripts").mkdir()
+        (skill_dir / "SKILL.md").write_text(_SKILL_MD, encoding="utf-8")
+        (skill_dir / "scripts" / "__init__.py").write_text("", encoding="utf-8")
+        (skill_dir / "app.py").write_text(_ENTRYPOINT, encoding="utf-8")
+
+        contract = ClawHubAdapter(skill_dir).build_contract(skill_dir)
+
+        assert contract.invocation.entrypoint_file == "app.py"
+        assert contract.invocation.target == "app.py"
+
+    async def test_ambiguous_script_entrypoints_require_frontmatter(
+        self, tmp_path: Path
+    ) -> None:
+        skill_dir = tmp_path / "ambiguous"
+        (skill_dir / "scripts").mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(_SKILL_MD, encoding="utf-8")
+        (skill_dir / "scripts" / "one.py").write_text(_ENTRYPOINT, encoding="utf-8")
+        (skill_dir / "scripts" / "two.py").write_text(_ENTRYPOINT, encoding="utf-8")
+
+        with pytest.raises(SkillContractError, match=r"2 candidate \.py files") as exc:
+            ClawHubAdapter(skill_dir).build_contract(skill_dir)
+
+        assert "scripts/one.py" in str(exc.value)
+        assert "scripts/two.py" in str(exc.value)
+
 class TestInvoke:
     async def test_runs_entrypoint_and_captures_json(self, tmp_path: Path) -> None:
         _make_skill(tmp_path)

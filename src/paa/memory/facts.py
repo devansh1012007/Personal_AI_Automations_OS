@@ -7,6 +7,16 @@ be walked backwards. Overwriting would make the runtime unable to answer "why
 did you think that?", which is the question a human asks precisely when the
 system has gone wrong.
 
+One precise exception, added for issue #141: an **exact duplicate** — the
+same statement a live fact already holds — is not new information, and it
+neither supersedes nor appends. ``add_fact`` collapses it into the existing
+row (confidence and importance take the maximum, the decay idle clock is
+re-anchored, and the write's evidence is appended to the row's provenance),
+because storing it as a second row made every recall surface quote the same
+belief twice. The hard rule above still governs everything *new*: a differing
+value supersedes its predecessor and both rows stay addressable — a repeated
+value reinforces the row that already holds it.
+
 Two consequences shape this entire interface.
 
 **Confidence is derived, never selected.** ``initial_confidence`` is C₀; the
@@ -846,15 +856,111 @@ class FactRepository:
         now: datetime | None = None,
         conn: Any = None,
     ) -> str:
-        """Append a new fact version. Returns its id.
+        """Append a new fact version — or collapse into an exact duplicate.
+
+        Returns the id of the fact the write left behind: a fresh row's id
+        when the statement is new, the **existing row's id** when an
+        identical live fact already holds it — so a caller's
+        ``facts_written`` bookkeeping stays truthful either way: the write
+        *did* land, on the row it reinforced.
 
         ``conn`` lets a caller enlist this write in a transaction it already
         owns. The memory creator needs that: entity creation, every fact from
         one signal, and the signal's status change have to commit together or
         not at all, or a crash leaves a signal marked processed with only half
-        its facts written.
+        its facts written. The duplicate lookup runs on the same connection
+        for the same reason — a check on a different connection is the
+        check-then-write race the transaction exists to close.
+
+        **An exact duplicate is a reinforcement, not a new version.** The
+        module's hard rule — a fact is never overwritten, new information
+        *supersedes* old — is about *new information*: a write that differs
+        from what is already believed. A write that repeats, verbatim, an
+        assertion a live fact already holds (same ``entity_id``,
+        ``predicate``, ``object_value``, ``memory_domain`` and
+        ``memory_scope``) is not new information at all; before the collapse
+        it appended a second copy of the same belief, and every recall
+        surface — ``query_facts``, ``search_facts_by_text``, the context
+        bundle — then spent a recall slot on the copy (issue #141). The
+        duplicate write instead lands on the row the nightly curator's
+        consolidation would keep — among legacy duplicates (or a foreign
+        writer's rows) that is the highest-confidence row, so the
+        reinforcement and its evidence log survive the night; for rows
+        this path wrote, it is simply the first write's row:
+
+        * ``initial_confidence`` and ``importance`` take the **maximum** of
+          the existing row and the write — the entity upsert's rule: a
+          low-signal re-mention must not demote what an earlier, stronger
+          write established.
+        * ``last_queried_at`` — the decay idle clock — is re-anchored to the
+          write stamp. Decay derives confidence from C0 and idle time, so
+          bumping C0 alone would still leave the merged row reading as a
+          stale belief; a re-assertion is corroborating evidence with the
+          same freshness effect a recall has
+          (:func:`paa.memory.decay.idle_days`), so the row reads at its new
+          C0. The clock never moves backwards: the anchor is the later of
+          the write stamp and the row's current clock, so a write stamped
+          behind a recent recall cannot make a fresh fact look idle.
+          ``use_count`` is deliberately untouched — it counts *recalls*, and
+          feeds the reinforcement term of
+          :func:`paa.memory.decay.importance_index`.
+        * The write's evidence is **appended** to the row's provenance
+          under the reserved ``duplicate_writes`` key — its signal pointer,
+          confidence and provenance mapping — with the first write's
+          ``source_signal_id`` and provenance left exactly as they were
+          (the ledger-truth rule: the chain of evidence stays walkable).
+          The retained log is capped (newest kept) and a
+          ``duplicate_writes_total`` counter keeps counting the writes the
+          cap trimmed, so a trimmed log cannot lie about how many writes
+          the row absorbed. Both keys are reserved the way a schema column
+          is: a caller whose provenance mapping already carries either one
+          is **refused loudly** below rather than having its value
+          silently replaced by the log. The column's own corrupt shapes
+          fail soft (see :func:`_merge_duplicate_provenance`): a stored
+          total that is not a non-negative integer never bumps, and a
+          provenance column that is valid JSON but not an object is
+          preserved untouched — this write's evidence is simply not
+          logged, because logging it would mean overwriting the column
+          with a fresh object.
+        * ``embedding_status`` is untouched: the statement text did not
+          change, so neither did its embedding; the surviving row's
+          embedding lifecycle stands.
+
+        A write that differs in **domain or scope** is a different fact,
+        not a duplicate: the domain selects the decay policy and the scope
+        the statement's applicability boundary, so collapsing across them
+        would silently refile the caller's assertion under a retention
+        regime (or a scope) they did not choose. That boundary is the
+        **write path's own choice, deliberately stricter than the nightly
+        curator's consolidation**, whose key is ``(entity, predicate,
+        object)`` alone — it is therefore not a system invariant: a pair
+        of rows differing only in domain or scope (legacy rows, a foreign
+        writer's, or this path's own refusal) stay two live facts until
+        the nightly run, and that run's broader key then folds them into
+        one, the survivor's domain and scope standing for both — the
+        cross-domain duplicate collapses, but only at night. A write that
+        matches only a **superseded** row is likewise not a duplicate: a
+        retired version is chain evidence, and the write becomes a new
+        version rather than resurrecting the old row's life. And "exact"
+        is byte-exact: ``object_value`` is compared verbatim (only
+        ``predicate`` is stripped on both sides), so case or whitespace
+        variants of the object are two facts, not one — accepted, because
+        the rendered statement is different text, and recall then shows
+        two different statements rather than the same statement twice.
+
+        Residual race, honestly: the lookup and the write run in one
+        transaction (the caller's when ``conn`` is passed, else one opened
+        here — the same posture as :meth:`upsert_entity`), which closes the
+        race in-process and cross-process on the embedded substrate, whose
+        transactions are ``BEGIN IMMEDIATE``. On the server substrate two
+        concurrent transactions can still both see no duplicate and both
+        insert; closing that needs a partial unique index over
+        ``(entity_id, predicate, object_value, memory_domain,
+        memory_scope) WHERE superseded_by IS NULL`` — a schema migration
+        that would first have to merge the legacy duplicate rows it would
+        otherwise refuse. Not closed here; recorded for the reviewer.
         """
-        from paa.storage.relational.database import dumps, to_iso, utc_now
+        from paa.storage.relational.database import to_iso, utc_now
 
         if not predicate.strip():
             raise ValueError("predicate must not be blank")
@@ -875,36 +981,184 @@ class FactRepository:
             raise ValueError(f"confidence must be in [0,1], got {confidence}")
         if not 0.0 <= importance <= 1.0:
             raise ValueError(f"importance must be in [0,1], got {importance}")
+        # The collapse's evidence log lives under two reserved keys inside
+        # the row's provenance (see `_merge_duplicate_provenance`); a caller
+        # that wrote its own values there would have them silently replaced
+        # by the log on the first re-assertion. The module's posture for a
+        # collision a writer can see up front is refusal — the same stance
+        # as the NUL guards above.
+        if provenance is not None and (
+            _DUPLICATE_WRITES_KEY in provenance
+            or _DUPLICATE_WRITES_TOTAL_KEY in provenance
+        ):
+            raise ValueError(
+                "provenance keys 'duplicate_writes' and "
+                "'duplicate_writes_total' are reserved for the "
+                "duplicate-write evidence log"
+            )
 
         domain_value = domain.value if isinstance(domain, MemoryDomain) else str(domain)
-        fact_id = str(uuid.uuid4())
         stamp = to_iso(now or utc_now())
-        params = (
-            fact_id,
-            entity_id,
-            predicate.strip(),
-            object_value,
-            domain_value,
-            scope,
-            confidence,
-            importance,
-            source_signal_id,
-            dumps(dict(provenance or {})),
-            stamp,
-            stamp,
-        )
-        sql = (
-            "INSERT INTO hot_serving_active_facts "
-            "(id, entity_id, predicate, object_value, memory_domain, memory_scope,"
-            " initial_confidence, importance, source_signal_id, provenance,"
-            " created_at, last_queried_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
-        )
-
         if conn is not None:
-            await conn.execute(sql, params)
+            return await self._write_fact_on(
+                conn,
+                entity_id=entity_id,
+                predicate=predicate.strip(),
+                object_value=object_value,
+                domain_value=domain_value,
+                scope=scope,
+                confidence=confidence,
+                importance=importance,
+                source_signal_id=source_signal_id,
+                provenance=provenance,
+                stamp=stamp,
+            )
+        async with self._db.transaction() as owned:
+            return await self._write_fact_on(
+                owned,
+                entity_id=entity_id,
+                predicate=predicate.strip(),
+                object_value=object_value,
+                domain_value=domain_value,
+                scope=scope,
+                confidence=confidence,
+                importance=importance,
+                source_signal_id=source_signal_id,
+                provenance=provenance,
+                stamp=stamp,
+            )
+
+    async def _write_fact_on(
+        self,
+        conn: Any,
+        *,
+        entity_id: str,
+        predicate: str,
+        object_value: str,
+        domain_value: str,
+        scope: str,
+        confidence: float,
+        importance: float,
+        source_signal_id: str | None,
+        provenance: Mapping[str, Any] | None,
+        stamp: str,
+    ) -> str:
+        """Insert the fact, or collapse it into the identical live row.
+
+        The lookup and the write share ``conn`` — the transaction that makes
+        "is there a duplicate?" and "write it" one decision (see
+        :meth:`add_fact` for the race notes). The duplicate, when there is
+        one, is the row the nightly curator's consolidation would keep:
+        highest ``initial_confidence`` first, then the earliest
+        ``created_at`` — the curator's own order (``MemoryCurator``'s
+        consolidation phase in ``curator.py``), mirrored here so a
+        re-assertion's bump, idle-clock re-anchor and evidence log land on
+        the row that survives the night rather than on a row the curator
+        retires. The unique ``id`` is the final tie-break: when two rows
+        tie on both confidence and creation time the curator's own choice
+        is unspecified, and this path stays deterministic instead of
+        inheriting the engine's heap order.
+        """
+        from paa.storage.relational.database import dumps, from_iso, loads, to_iso
+
+        async with conn.execute(
+            "SELECT id, initial_confidence, importance, last_queried_at, provenance "
+            "FROM hot_serving_active_facts "
+            "WHERE entity_id = ? AND predicate = ? AND object_value = ? "
+            "AND memory_domain = ? AND memory_scope = ? AND superseded_by IS NULL "
+            "ORDER BY initial_confidence DESC, created_at ASC, id ASC LIMIT 1",
+            (entity_id, predicate, object_value, domain_value, scope),
+        ) as cur:
+            row = await cur.fetchone()
+
+        if row is None:
+            fact_id = str(uuid.uuid4())
+            await conn.execute(
+                "INSERT INTO hot_serving_active_facts "
+                "(id, entity_id, predicate, object_value, predicate_norm,"
+                " object_value_norm, memory_domain, memory_scope,"
+                " initial_confidence, importance, source_signal_id, provenance,"
+                " created_at, last_queried_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    fact_id,
+                    entity_id,
+                    predicate,
+                    object_value,
+                    # The folded search columns (#95): the same fold the
+                    # query is folded through (``fold_case``), stored beside
+                    # the verbatim values so reads match on both substrates.
+                    fold_case(predicate),
+                    fold_case(object_value),
+                    domain_value,
+                    scope,
+                    confidence,
+                    importance,
+                    source_signal_id,
+                    dumps(dict(provenance or {})),
+                    stamp,
+                    stamp,
+                ),
+            )
+            return fact_id
+
+        # The collapse (issue #141): reinforce the existing row instead of
+        # appending a second copy of the belief. The first write's
+        # source_signal_id and provenance stand; this write's evidence is
+        # appended under the reserved key.
+        existing_id = as_text(row["id"])
+        anchor = from_iso(stamp)
+        if from_iso(row["last_queried_at"]) > anchor:
+            # Never move the idle clock backwards: a write stamped behind a
+            # recent recall must not make a fresh fact look idle.
+            anchor = from_iso(row["last_queried_at"])
+        # Fail-soft on the column's *shape*, not just its syntax (``loads``
+        # already degrades parse errors to the default): a valid-JSON
+        # provenance that is not an object (an array, a bare string, a
+        # number) is corrupt, and the documented contract — the write is
+        # already landing, a bad column must not refuse it — has to hold
+        # for this shape too. But fail-soft cannot mean overwrite:
+        # replacing the foreign value with a fresh log object would
+        # silently destroy it, so the column is written back as it reads
+        # and this write's evidence is simply not logged. ``None`` — a SQL
+        # NULL or a JSON ``null`` — is nothing to preserve; the log starts
+        # in a fresh object there.
+        parsed_provenance = loads(row["provenance"], None)
+        if parsed_provenance is None or isinstance(parsed_provenance, Mapping):
+            provenance_sql = dumps(
+                _merge_duplicate_provenance(
+                    parsed_provenance or {},
+                    source_signal_id=source_signal_id,
+                    confidence=confidence,
+                    provenance=provenance or {},
+                    at=stamp,
+                )
+            )
         else:
-            await self._db.execute(sql, params)
-        return fact_id
+            provenance_sql = dumps(parsed_provenance)
+        await conn.execute(
+            "UPDATE hot_serving_active_facts "
+            "SET initial_confidence = ?, importance = ?, last_queried_at = ?, "
+            "provenance = ?, "
+            # A re-assertion of a legacy row written before migration v8
+            # (its norm columns NULL in the rolling window) backfills the
+            # folded search columns it was missing — COALESCE never
+            # overwrites a norm an earlier write already stored, so the
+            # backfill is idempotent and safe to repeat.
+            "predicate_norm = COALESCE(predicate_norm, ?), "
+            "object_value_norm = COALESCE(object_value_norm, ?) "
+            "WHERE id = ?",
+            (
+                max(float(row["initial_confidence"]), confidence),
+                max(float(row["importance"]), importance),
+                to_iso(anchor),
+                provenance_sql,
+                fold_case(predicate),
+                fold_case(object_value),
+                existing_id,
+            ),
+        )
+        log.debug("memory.fact_duplicate_collapsed", fact_id=existing_id)
+        return existing_id
 
     async def get_fact(self, fact_id: str, *, now: datetime | None = None) -> Fact | None:
         row = await self._db.fetch_one(
@@ -1099,13 +1353,32 @@ class FactRepository:
         something the model did not ask for. The tool turns the refusal into
         an error value.
 
-        **Recorded limitation (cross-substrate case folding).** The term is
-        bound raw — it is not case-folded before the LIKE. SQLite's ``LIKE``
-        folds ASCII case and PostgreSQL's does not, so the same query can
-        match on the embedded substrate and miss on the server substrate.
-        Closing the gap needs a folded search column (the ``aliases_norm``
-        treatment entity resolution got) — until one exists, callers needing
-        stable cross-substrate recall should query with the case they stored.
+        **Cross-substrate case folding (issue #95).** The term is bound
+        folded — :func:`fold_case` of the whitespace-collapsed query — and
+        the three arms read the *stored* folds (``predicate_norm``,
+        ``object_value_norm``, and the statement arm's normalised columns)
+        that the write path and migration v8 keep beside the raw text,
+        falling back to the raw text only for a row that has no fold yet.
+        SQLite's ``LIKE`` folds ASCII case and PostgreSQL's does not, and
+        neither engine's ``lower()`` folds non-ASCII the way Python does,
+        so parity comes from the fold being decided once, in Python, on
+        both sides of the comparison.
+
+        **A row without its fold degrades rather than vanishes.** Each arm
+        reads ``COALESCE`` of the stored fold and the raw column. The one
+        row shape that can lack the fold is a fact written by a pre-v8
+        binary into an already-migrated database — the runner refuses an
+        older build *opening* a newer database, so that is a process still
+        holding the connection it opened before the migration ran, the
+        upgrade window migration v8 shares with the v6 entity columns.
+        For such a row the engine's own fold answers, which is what a
+        folded pattern can find in raw text: exact case on either engine
+        and ASCII case on SQLite, with text differing only in non-ASCII
+        case out of reach. That is the same degrade the statement arm's
+        entity half gives a norm-less entity, and it is never a widening:
+        a raw text the folded pattern matches is a text whose fold the
+        pattern also matches, so the fallback can surface only rows the
+        stored fold would surface too.
 
         :raises ValueError: if ``query`` contains a NUL byte.
         """
@@ -1114,7 +1387,7 @@ class FactRepository:
             return []
         if "\x00" in term:
             raise ValueError("query must not contain a NUL byte")
-        pattern = like_pattern(term)
+        pattern = like_pattern(fold_case(term))
         # The third arm matches the *rendered statement* — the same text
         # ``Fact.statement`` produces (entity, predicate, object, joined by
         # spaces), which is also the embedding text. ``predicate`` and
@@ -1131,15 +1404,25 @@ class FactRepository:
         # which would escape as an unclassified StorageError; on SQLite ids
         # are TEXT so the CAST is a no-op.
         statement_arm = (
-            "(COALESCE(e.canonical_name, CAST(f.entity_id AS TEXT)) || ' ' || "
-            "f.predicate || ' ' || f.object_value)"
+            "(COALESCE(e.canonical_name_norm, e.canonical_name,"
+            " CAST(f.entity_id AS TEXT)) || ' ' || "
+            "COALESCE(f.predicate_norm, f.predicate) || ' ' || "
+            "COALESCE(f.object_value_norm, f.object_value))"
         )
+        # COALESCE rather than the bare norm column (docstring above): a
+        # row written without its norms keeps the engine's fold over its
+        # raw text instead of going invisible, and no row the stored fold
+        # serves — every row the write path and the backfill write — sees
+        # any change, because COALESCE returns the norm whenever it is
+        # not NULL.
+        predicate_arm = "COALESCE(f.predicate_norm, f.predicate)"
+        object_arm = "COALESCE(f.object_value_norm, f.object_value)"
         rows = await self._db.fetch_all(
             f"SELECT {_FACT_COLUMNS}, e.canonical_name AS entity_name "  # noqa: S608
             "FROM hot_serving_active_facts f "
             "LEFT JOIN hot_serving_entity_index e ON e.id = f.entity_id "
             "WHERE f.superseded_by IS NULL AND "
-            f"({like_predicate('f.predicate', 'f.object_value', statement_arm)}) "
+            f"({like_predicate(predicate_arm, object_arm, statement_arm)}) "
             "ORDER BY f.id LIMIT ?",
             (pattern, pattern, pattern, max_scan),
         )
@@ -1277,6 +1560,96 @@ def _merge_aliases(
 ) -> list[str]:
     combined = [str(a) for a in existing] + list(incoming)
     return list(_clean_aliases(combined, exclude=exclude))
+
+
+#: Reserved provenance keys under which :meth:`FactRepository.add_fact`
+#: records the writes an exact duplicate collapsed into a row (issue #141).
+#: They live *inside* the row's provenance mapping, so the evidence travels
+#: with the fact and no second column is needed. A caller that writes its
+#: own ``duplicate_writes`` key into a fact's provenance would collide with
+#: them — the keys are reserved for exactly the same reason a schema
+#: column is: one writer, one meaning — and the reservation is enforced, not
+#: merely documented: :meth:`FactRepository.add_fact` refuses the write
+#: outright when the caller's mapping carries either key.
+_DUPLICATE_WRITES_KEY = "duplicate_writes"
+_DUPLICATE_WRITES_TOTAL_KEY = "duplicate_writes_total"
+
+#: How many collapsed writes the provenance log retains (newest kept). The
+#: count of the rest is not lost — ``duplicate_writes_total`` keeps counting
+#: them — so a fact re-asserted in a loop cannot grow provenance without
+#: bound, and a trimmed log cannot lie about how many writes it absorbed.
+#: Retention, bounded, is the repo's own standing posture: the cold lake
+#: keeps every signal verbatim, so the *full* record of every write already
+#: outlives this log; the cap only bounds the hot row's size.
+_DUPLICATE_WRITES_CAP = 20
+
+
+def _merge_duplicate_provenance(
+    existing: Mapping[str, Any],
+    *,
+    source_signal_id: str | None,
+    confidence: float,
+    provenance: Mapping[str, Any],
+    at: str,
+) -> dict[str, Any]:
+    """One collapsed write's provenance, merged into the surviving row's.
+
+    The first write's keys are copied unchanged — its ``signal_id`` and rule
+    stay the row's provenance of record, so the story of *why the runtime
+    first believed this* is never rewritten. The incoming write's evidence
+    is appended as one log entry (its signal pointer, the confidence it
+    offered, its own provenance mapping, and the stamp), rather than merged
+    key-by-key: a shallow merge would either overwrite the first write's
+    values (evidence loss) or drop the second signal's id (evidence loss by
+    another name). Appending keeps both stories.
+
+    The log is capped at :data:`_DUPLICATE_WRITES_CAP` newest entries; the
+    total counter survives the cap, so the row always tells the truth about
+    how many writes it absorbed. A pre-existing entry list that is not a
+    list (corrupt provenance) degrades to a fresh log rather than raising —
+    the write is already landing, and a bad column must not refuse it. The
+    same contract binds the counter: a stored total that is not a
+    non-negative integer is left exactly as it reads and the counter
+    **refuses to bump**, because the only number this function could
+    otherwise write — the retained log's length — is a *reset* (``100.5``
+    becoming ``26`` is precisely the lie the "cannot" in "a trimmed log
+    cannot lie" exists to prevent). An int-valued float (``100.0``) is the
+    same count in the wrong type, and continues the count; ``bool`` is
+    rejected even though it subclasses ``int``, and a negative int is a
+    count no ledger could have produced.
+    """
+    merged = dict(existing)
+    log_entries = merged.get(_DUPLICATE_WRITES_KEY)
+    entries = list(log_entries) if isinstance(log_entries, list) else []
+    entries.append(
+        {
+            "at": at,
+            "source_signal_id": source_signal_id,
+            "confidence": confidence,
+            "provenance": dict(provenance),
+        }
+    )
+    total = merged.get(_DUPLICATE_WRITES_TOTAL_KEY)
+    prior: int | None
+    if total is None:
+        # Nothing stored: the writes the log can still see are the count.
+        prior = len(entries) - 1
+    elif isinstance(total, bool):
+        prior = None  # bool subclasses int; true/false are not counts
+    elif isinstance(total, int) and total >= 0:
+        prior = total
+    elif isinstance(total, float) and total >= 0 and total.is_integer():
+        prior = int(total)  # 100.0 is the count 100 in the wrong type
+    else:
+        prior = None  # negative, fractional, or non-numeric: corrupt
+    merged[_DUPLICATE_WRITES_KEY] = entries[-_DUPLICATE_WRITES_CAP:]
+    if prior is not None:
+        merged[_DUPLICATE_WRITES_TOTAL_KEY] = prior + 1
+    # else: the stored total is corrupt, and it stays exactly as it reads.
+    # Writing a recomputed number would silently reset the counter (the
+    # log's length is not the count of writes the row absorbed), and the
+    # evidence log above still records this write either way.
+    return merged
 
 
 def _best_candidate(rows: Sequence[Any], term: str, floor: float) -> tuple[Entity | None, float]:

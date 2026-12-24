@@ -13,6 +13,28 @@ pytestmark = pytest.mark.requires_api
 
 
 class TestHealth:
+    async def test_open_task_count_excludes_chat_audit_lineages(
+        self, client: TestClient, runtime: Any
+    ) -> None:
+        import uuid
+
+        from paa.core.types import EventType
+        from paa.ledger.events import LedgerEvent
+
+        cid = uuid.uuid4()
+        await runtime.ledger.append(
+            LedgerEvent.create(
+                cid,
+                EventType.CHAT_SESSION_STARTED,
+                payload={"v": 1, "session_id": str(cid), "scope": "personal"},
+            )
+        )
+
+        response = client.get("/health")
+
+        assert response.status_code == 200
+        assert response.json()["open_tasks"] == 0
+
     def test_health_reports_ok_and_backends(self, client: TestClient) -> None:
         resp = client.get("/health")
         assert resp.status_code == 200
@@ -22,6 +44,53 @@ class TestHealth:
 
 
 class TestTasks:
+    async def test_status_does_not_expose_a_chat_session_as_a_task(
+        self, client: TestClient, runtime: Any
+    ) -> None:
+        import uuid
+
+        from paa.core.types import EventType
+        from paa.ledger.events import LedgerEvent
+
+        cid = uuid.uuid4()
+        await runtime.ledger.append(
+            LedgerEvent.create(
+                cid,
+                EventType.CHAT_SESSION_STARTED,
+                payload={"v": 1, "session_id": str(cid), "scope": "personal"},
+            )
+        )
+
+        assert client.get(f"/tasks/{cid}").status_code == 404
+
+    async def test_gate_and_correction_reject_a_chat_audit_lineage(
+        self, client: TestClient, runtime: Any
+    ) -> None:
+        import uuid
+
+        from paa.core.types import EventType
+        from paa.ledger.events import LedgerEvent
+
+        cid = uuid.uuid4()
+        await runtime.ledger.append(
+            LedgerEvent.create(
+                cid,
+                EventType.CHAT_SESSION_STARTED,
+                payload={"v": 1, "session_id": str(cid), "scope": "personal"},
+            )
+        )
+
+        gate = client.post(
+            f"/tasks/{cid}/gate",
+            json={"approved": True, "approver": {"kind": "user", "id": "t"}},
+        )
+        correction = client.post(
+            f"/tasks/{cid}/correction", json={"correction": "this is not a task"}
+        )
+
+        assert gate.status_code == 404
+        assert correction.status_code == 404
+
     def test_submit_and_run_reaches_committed(self, client: TestClient) -> None:
         resp = client.post("/tasks", json={"goal": "summarise the notes", "run": True})
         assert resp.status_code == 201

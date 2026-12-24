@@ -159,6 +159,41 @@ async def test_first_retention_tick_is_a_preview_even_when_not_dry(
     assert second is not None and second.dry_run is False
 
 
+async def test_a_report_with_domain_errors_keeps_the_preview_unconsumed(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A preview carrying a domain error never graduates the tick to wet.
+
+    ``RetentionSweeper`` never raises — it isolates a failing domain into
+    ``report.<domain>.errors`` — so "the sweep returned" says nothing about
+    whether every domain previewed cleanly. Before the gate, a domain
+    erroring on every tick still flipped ``_retention_preview_done``, and
+    with ``dry_run`` off the second tick deleted for a domain that had never
+    previewed cleanly. The curation tick's own gate (its report's
+    ``completed_fully and errors == 0``), mirrored: the summed domain errors
+    must be zero before the preview is consumed.
+    """
+    from paa.retention.sweeper import RetentionReport, RetentionSweeper
+
+    async def erroring_sweep(
+        self: Any, *, now: Any = None, dry_run: bool = False
+    ) -> RetentionReport:
+        report = RetentionReport(dry_run=dry_run)
+        report.queue_dead.errors = 1  # one domain failed, isolated not raised
+        return report
+
+    monkeypatch.setattr(RetentionSweeper, "sweep", erroring_sweep)
+    runtime.settings.retention.dry_run = False
+    daemon = Daemon(runtime)
+
+    first = await daemon._run_retention_tick()
+    second = await daemon._run_retention_tick()
+
+    assert first is not None and first.dry_run is True
+    assert daemon._retention_preview_done is False  # the error keeps it dry
+    assert second is not None and second.dry_run is True  # still a preview
+
+
 async def test_settings_dry_run_keeps_every_tick_a_preview(
     runtime: Runtime,
 ) -> None:

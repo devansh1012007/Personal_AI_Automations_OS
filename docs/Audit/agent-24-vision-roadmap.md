@@ -176,7 +176,7 @@ beyond existence.
 - Root cause: The README truth pass was written during W4 (before W7 landed) and the W7 wave-close did not flip the README rows it satisfied (SPEC 2 §9 rule 1 violation — same class as F-24-01/02).
 - Trigger: Comparing README claims to the tree.
 - Expected: README status sections reflect `src/paa/acp/` (server 490 + client 666 LOC, ADR-0053, ~85 test functions) and the shipped eval harness (`src/paa/evals/`, `paa eval`).
-- Actual: README still says ACP does not exist and evaluation "is planned", while `paa eval run`, `paa acp serve/client`, `paa record`, `paa attest build`, `paa verify`, `paa observe`, `paa thread`, `paa pipeline`, `paa init` and `paa rollback` are all registered (`src/paa/cli/main.py:1546-1609`). The CLI enumeration at README.md:331 lists 11 commands while the quick start (README.md:49-67) names several of the missing ones — the README contradicts itself.
+- Actual: README still says ACP does not exist and evaluation "is planned", while `paa eval run`, `paa acp serve/client`, `paa record`, `paa attest build`, `paa verify`, `paa observe`, `paa thread`, `paa pipeline`, `paa init` and `paa rollback` are all registered (`src/paa/cli/main.py:468-2280`). The CLI enumeration at README.md:331 lists 11 commands while the quick start (README.md:49-67) names several of the missing ones — the README contradicts itself.
 - Impact: Under-claiming is safer than over-claiming, but the build-status table has no rows for the W7/W9 subsystems at all, so a reader cannot see the project's newest (and most differentiating) surfaces are built and tested.
 - Recommended fix: Add Build-status rows for ACP v1, recorder, attest, observe, thread, evals, effects/rollback; refresh the CLI list.
 - Missing test: Extend the conventions suite to assert every registered typer app appears in the README CLI list.
@@ -486,13 +486,13 @@ beyond existence.
    (`allocator.py:270` sole claim site, no enqueue site); usage accounting dead-end
    (agent-13/19) — confirmed (`models/base.py:511-519` populated, zero consumers,
    `g1-decision.md:70-74` admission). The "graph never written" cross-reference
-   (agent-11) did **not** reproduce: `memory/facts.py:815` and `memory/creator.py:1496`
+   (agent-11) did **not** reproduce: `memory/facts.py:825` and `memory/creator.py:1496`
    write graph entities at runtime — see Unresolved concerns.
 
 ## Unresolved concerns
 
 1. **Agent-11's "graph never written"** — I found runtime graph writes via the
-   memory path (`src/paa/memory/facts.py:815`, `src/paa/memory/creator.py:1496` call
+   memory path (`src/paa/memory/facts.py:825`, `src/paa/memory/creator.py:1496` call
    `upsert_entity`). Either F-11-02 refers to a different graph (docs graph?
    dependency graph?) or the finding is stale. Needs agent-11 reconciliation.
 2. **20/20 drill provenance** — the Linux drill result is recorded

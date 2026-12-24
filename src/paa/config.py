@@ -11,6 +11,7 @@ Configuration precedence: explicit kwargs > environment (``PAA_*``) >
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 import stat
 import tempfile
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from dotenv import dotenv_values
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from paa.core.types import ComplexityModality, PermissionMode
@@ -55,6 +56,7 @@ __all__ = [
     "get_settings",
     "reset_dotenv_cache",
     "reset_settings_cache",
+    "resolved_env_or_dotenv",
 ]
 
 Probability = Annotated[float, Field(ge=0.0, le=1.0)]
@@ -753,7 +755,12 @@ class ModelSettings(BaseModel):
     #: ``"none"`` to disable escalation entirely (air-gapped operation).
     escalation_provider: str = "anthropic"
     escalation_model: str = "claude-sonnet-5"
-    escalation_api_key_env: str = "ANTHROPIC_API_KEY"
+    #: The NAME of the environment variable the escalation credential is read
+    #: from — never the key itself. An empty name names no variable, so it is
+    #: refused here, at the configuration boundary, instead of threading
+    #: ``""`` into a provider to surface as a refusal message that quotes an
+    #: empty string.
+    escalation_api_key_env: str = Field(default="ANTHROPIC_API_KEY", min_length=1)
     escalation_base_url: str | None = None
     #: Base-URL override for a registry-selected escalation provider. ``None``
     #: uses the platform's published endpoint.
@@ -779,6 +786,25 @@ class ModelSettings(BaseModel):
     #: this, one 429 or 5xx from a hosted gateway ends the whole run, and
     #: escalation policy can forbid the fallback that would have absorbed it.
     max_transport_retries: int = Field(default=2, ge=0)
+
+    #: Opt-in wall-clock bound on ONE provider HTTP call — the wire request
+    #: *and* the transport retries it is allowed to make inside it. ``None``
+    #: (the default) leaves the behaviour exactly as it was: the loop's
+    #: budget is ``request_timeout_seconds * (max_transport_retries + 1)``
+    #: and httpx bounds each attempt per-read-chunk (ADR-0021). Setting it
+    #: replaces that budget with a single hard deadline, so a provider that
+    #: dribbles bytes — resetting httpx's read timer on every chunk — is cut
+    #: anyway, the cut is retried within whatever deadline is left, and
+    #: exhaustion raises a typed terminal failure (issue #136).
+    #:
+    #: It is opt-in on purpose and by the owner's decision: no default bound
+    #: is introduced for deployments that did not ask for one. Environment
+    #: spelling: ``PAA_MODELS__CALL_TIMEOUT_SECONDS``; ``paa agent
+    #: --timeout`` maps onto this setting for that one invocation. Note the
+    #: bound covers one ``_post_json``, not the whole logical turn — the
+    #: structured-repair loop can still spend ``(max_retries + 1)`` times the
+    #: knob, which is documented scope, not a bug.
+    call_timeout_seconds: float | None = Field(default=None, gt=0)
 
     #: Embedding model. 384 dimensions matches the RFC's Qdrant collections.
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
@@ -825,6 +851,26 @@ class ModelSettings(BaseModel):
     #: assigns each a ``package:<id>@<sha256(file bytes)>`` source, and never
     #: imports or executes anything found there (§8.1 prohibitions).
     provider_discovery_package_dirs: tuple[str, ...] = ()
+
+    @field_validator("call_timeout_seconds")
+    @classmethod
+    def _finite_call_timeout(cls, value: float | None) -> float | None:
+        """Refuse a non-finite bound — the daemon's only knob boundary.
+
+        ``gt=0`` already refuses ``nan`` (no comparison with it is True),
+        negatives and zero; ``inf`` — and spellings that overflow to it,
+        like ``1e400`` — compares positive and passes it. An infinite
+        deadline never expires, so the knob would announce itself as armed
+        and cut nothing. The env spelling has no CLI flag to catch the typo
+        first, so the field is where it is refused (the constructor of the
+        HTTP providers refuses the same values at its own boundary).
+        """
+        if value is not None and not math.isfinite(value):
+            raise ValueError(
+                "call_timeout_seconds must be a finite number of seconds or None, "
+                f"got {value}"
+            )
+        return value
 
 
 class QueueSettings(BaseModel):
@@ -991,8 +1037,11 @@ class RetentionSettings(BaseModel):
     #: one for bookkeeping is exactly what ADR-0008 warns against.
     vacuum_interval_hours: int = Field(default=24, ge=1)
 
-    #: Cold-lake blob GC posture. ``off``: no census, no deletion (v1
-    #: default). ``dry-run``: census + report, no deletion. ``on``: census,
+    #: Cold-lake blob GC posture. ``off``: no blob census, no blob deletion
+    #: (v1 default) — the crash-orphan staging ``.part`` sweep still runs on
+    #: wet ticks (``clear_staging`` runs before this knob is consulted; the
+    #: junk it removes is by definition abandoned, not policy-relevant).
+    #: ``dry-run``: census + report, no deletion. ``on``: census,
     #: double-checked reference gate, deletion. Enumeration is
     #: filesystem-CAS only (``iter_blobs``); an S3 cold lake reports
     #: unsupported and skips rather than pretending.
@@ -1538,8 +1587,8 @@ def dotenv_value(name: str) -> str | None:
     ``os.environ`` for the whole process, including test runs, so the file is
     parsed into a cache and consulted on demand.
 
-    Values already exported in the environment are expected to win; callers
-    check ``os.environ`` first and fall back here.
+    Values already exported in the environment are expected to win; the
+    two-hop composition lives one function up (:func:`resolved_env_or_dotenv`).
     """
     global _DOTENV_CACHE
     if _DOTENV_CACHE is None:
@@ -1549,6 +1598,26 @@ def dotenv_value(name: str) -> str | None:
         # stays ``dict[str, str]`` and ``KEY=`` means the same as an absent key.
         _DOTENV_CACHE = {k: v for k, v in parsed.items() if v}
     return _DOTENV_CACHE.get(name)
+
+
+def resolved_env_or_dotenv(name: str) -> str | None:
+    """Value of ``name`` from the environment, else the CWD ``.env``.
+
+    The two hops every provider credential takes, stated once: an exported
+    value wins, and ``./.env`` in the current working directory answers only
+    when the environment does not (:func:`dotenv_value`, which never writes
+    ``os.environ``). This is the recipe the model layer used to re-implement
+    per site — the registry spec, the openai family, Anthropic and Gemini —
+    and a recipe in five copies is five chances to disagree on the order, the
+    empty-value contract, or the file to read; the disagreement is exactly
+    what issue #144 was (a lookup that skipped the second hop and surfaced as
+    the provider's own unexplained 401).
+
+    An empty exported value counts as unset — the same contract
+    :func:`dotenv_value` states for ``KEY=`` — so ``FOO=`` in the environment
+    falls through to the ``.env`` hop rather than answering with ``""``.
+    """
+    return os.environ.get(name) or dotenv_value(name)
 
 
 @lru_cache(maxsize=1)

@@ -66,8 +66,8 @@ to `None` (ingestion skipped).
 | `Daemon` → `Runtime` | `boot_recovery()`, `run()`, `queue`, `agents` | Drive the runtime | `src/paa/daemon.py:64` |
 | `Daemon` → `MemoryCreator` | `run_batch()` | Ingest signals | `src/paa/daemon.py:245` |
 | `Daemon` → `MemoryCurator` | `run_maintenance()` | Curate memory (decay, prune, consolidate, orphans, reconcile, analyze) | `src/paa/daemon.py:631` |
-| `cli.main serve` → `Daemon` | `Daemon(rt)`, `start()`/`stop()` | `paa serve` | `cli/main.py:1052` |
-| `Runtime.build` → boot recovery | `orchestrator.boot()` | Recovery at boot | `runtime.py:973` |
+| `cli.main serve` → `Daemon` | `Daemon(rt)`, `start()`/`stop()` | `paa serve` | `cli/main.py:1059` |
+| `Runtime.build` → boot recovery | `orchestrator.boot()` | Recovery at boot | `runtime.py:1002` |
 
 ## Runtime behavior
 

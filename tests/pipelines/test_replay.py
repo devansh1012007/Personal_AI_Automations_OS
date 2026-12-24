@@ -32,6 +32,7 @@ from paa.coder.loop import ModelTurn, ToolCall
 from paa.coder.permissions import PermissionMode, ToolPermissionPolicy
 from paa.coder.pipeline import CoderLoopFacade, CoderToolLoopPipeline
 from paa.coder.session import Session
+from paa.ledger.events import canonical_json
 from paa.ledger.recovery import (
     close_interrupted_pipeline_calls,
     find_interrupted_pipeline_calls,
@@ -315,6 +316,49 @@ class TestIdempotencyView:
         ]
         view = IdempotencyView.from_call_records(records)
         assert len(view) == 0
+
+    def test_a_result_that_fails_its_own_attestation_is_skipped(self) -> None:
+        """The sibling view's corrupt-row rule, mirrored: never serve an edit.
+
+        ``ReplayView.check`` refuses a COMPLETED row whose folded result
+        cannot reproduce the row's own ``result_sha256`` — serving it
+        would forge — and this registry must not be the side door: a
+        hand-edited result registered here is served without execution
+        and re-journalled through ``call_completed``, which mints a fresh
+        attestation over the tampered value. The row is skipped, not
+        raised: the fold stays fail-open (the retry re-executes, exactly
+        like the unserveable non-Mapping row), so the registry is never
+        weaker for one corrupt row.
+        """
+        params = {"action": "fs.read", "resource": "doc"}
+        edited = _record(
+            1,
+            "policy_check",
+            params=params,
+            result={"allowed": False},
+            call_id="policy_check:fs.read:doc",
+        )
+        record = CallRecord(
+            seq=edited.seq,
+            method=edited.method,
+            fingerprint=edited.fingerprint,
+            outcome=edited.outcome,
+            result={"allowed": False},  # the value after the edit
+            result_sha256=hashlib.sha256(
+                canonical_json({"allowed": True}).encode("utf-8")
+            ).hexdigest(),  # still attests what call_completed recorded
+            call_id=edited.call_id,
+        )
+        # (a) The sibling view refuses the same row: the folded value
+        # cannot reproduce its attestation, so the outcome is unknown.
+        decision = ReplayView({1: record}).check(1, "policy_check", params)
+        assert decision.action is ReplayAction.OUTCOME_UNKNOWN
+        assert decision.action is not ReplayAction.SERVE
+        # (b) The registry does not serve the forgery either: the row is
+        # ignored, never registered, never raised — the retry executes.
+        view = IdempotencyView.from_call_records([record])
+        assert len(view) == 0
+        assert view.get("policy_check:fs.read:doc") is None
 
     def test_a_repeated_id_keeps_one_entry_the_last_row_wins(self) -> None:
         """The in-run duplicate path journals its own row; the fingerprints

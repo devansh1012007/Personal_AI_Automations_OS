@@ -227,6 +227,11 @@ def error_response(
     return {"jsonrpc": "2.0", "id": request_id, "error": error}
 
 
+#: Largest ``Content-Length`` body either end accepts (4 MiB). The client
+#: adapter imports this same value, so both sides refuse the same frames.
+MAX_CONTENT_LENGTH = 4 * 1024 * 1024
+
+
 def encode_frame(message: dict[str, Any]) -> bytes:
     """One NDJSON frame: compact JSON, UTF-8, newline-terminated.
 
@@ -278,6 +283,12 @@ async def _read_content_length(
         # A malformed length cannot be honoured; skip the block the same way
         # the client adapter does rather than killing the read loop.
         return ""
+    if length > MAX_CONTENT_LENGTH:
+        # Refuse before any body byte is read or buffered (#105). The body's
+        # contents are not trusted, so the session closes rather than resyncing
+        # to the next line: resyncing would parse the oversized body as NDJSON
+        # and could execute requests hidden inside it. Closing is bounded.
+        return None
     if length < 0:
         # A *parseable but negative* length would reach ``readexactly`` and
         # raise ``ValueError: readexactly size can not be less than zero``,

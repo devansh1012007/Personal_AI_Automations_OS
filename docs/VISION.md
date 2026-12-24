@@ -190,7 +190,7 @@ that is *recorded in the ledger* and *gated by policy*.
 | Models | Runtime → providers | Provider registry and escalation router | Built (plus controlled provider discovery, default-off — src/paa/models/discovery.py:339) |
 | Editors and UIs | Client → PAA | ACP server | Built (v1 — ADR-0053, `paa acp serve` + mediated client) |
 | Lifecycle hooks | Around tool calls, commits, gates | Out-of-process commands, JSON in/out | In-process built; out-of-process planned |
-| Agent harnesses | PAA → agents | ACP client under the sandbox | Built, offline-conformant (interop PR #70: mandate-aware §5.3 dispatcher over internal/ACP/command rows with evidence tiers, §10.3 conformance report, §10.4 routing corpus 50/50; §10.5 credential-backed vendor smoke still owed; .paapkg installer not yet wired into Runtime.build — seam at src/paa/agents/orchestrator.py:248, but the build passes no package_trust_boundary, src/paa/runtime.py:936) |
+| Agent harnesses | PAA → agents | ACP client under the sandbox | Built, offline-conformant (interop PR #70: mandate-aware §5.3 dispatcher over internal/ACP/command rows with evidence tiers, §10.3 conformance report, §10.4 routing corpus 50/50; §10.5 credential-backed vendor smoke still owed; .paapkg installer wired into Runtime.build by the 20261221-completion campaign — `_wire_specialists` at src/paa/runtime.py:1222 builds the DB-backed install registry, projects the package-bound manifest rows, and runs the boot orphan sweep, and the build passes its boundary into the orchestrator seam (src/paa/agents/orchestrator.py:248) as `package_trust_boundary` (src/paa/runtime.py:1243); the registry v1 serves the embedded sqlite backend, and PostgreSQL keeps the fail-closed default) |
 | Front-half systems (event intake, dispatch) | Their executor → PAA | **PAA as an Executor behind a port**: they hand over a ticket and mandate; PAA contains, verifies, and records | Planned; feasibility unverified |
 | Event sources | Source → PAA | Triggers with idempotent identity | Built, minimal (PR #46: `TRIGGER_RECEIVED`/`ELIGIBILITY_DECIDED`, the intake guard — ADR-0061; channels config-gated) |
 | Event export | Ledger → observers | JSONL, OpenTelemetry | JSONL shipped (`paa ledger export`, envelope `paa-export/1` — src/paa/ledger/export.py:9); the OpenTelemetry event channel is planned (OTLP span tracing ships separately — src/paa/observability/tracing.py:11) |
@@ -228,7 +228,7 @@ Event-sourced ledger, replay, and crash recovery; bounded context engine; polygl
 storage with pluggable backends; sandbox backends; deterministic validation; policy;
 memory subsystem; model providers with an escalation router; Unified Skill Adapter;
 signed-package marketplace (metadata path, plus specialist .paapkg installs with a
-gated runtime — interop PR #70; production Runtime wiring pending); API, daemon, and CLI; a router-backed coder loop; ACP v1 (Wave 7).
+gated runtime — interop PR #70; production Runtime wiring landed 2026-12-21); API, daemon, and CLI; a router-backed coder loop; ACP v1 (Wave 7).
 
 ### Horizon 1: Hands, authority, and honesty
 

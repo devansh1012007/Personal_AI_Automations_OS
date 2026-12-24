@@ -65,7 +65,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
    `ValidationArtifact` with `source_files`, `patch`, `payload(+schema)`,
    `workspace_path=settings.storage.workspace_root` — and **never** sets `run_tests` or
    `expected_manifest_hash`; `DeterministicValidationEngine()` is constructed with no sandbox
-   (`runtime.py:991`), so `test_runner` is `None`. The wired gate therefore runs at most
+   (`runtime.py:1641`), so `test_runner` is `None`. The wired gate therefore runs at most
    schema → AST → patch. Check order and short-circuit semantics verified
    (`src/paa/validation/engine.py:228-259`); empty-artifact → FAIL verified (`src/paa/validation/engine.py:263-264`).
 2. **Critic consumption** (`reasoning.py:310-321 _deterministic`): catches any engine exception
@@ -92,7 +92,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
    252-333, `_walk_schema_shape` 380-414). Unsupported-keyword screen lives only in
    `SchemaValidator.validate` (438-481) — **not** in `check`.
 7. **Test runner**: `PytestRunner.run` (test_runner.py:148-201) → sandbox contract
-   (sandbox/base.py:384-489: `exit_code: int | None`, `timed_out`, `killed_reason`,
+   (sandbox/base.py:385-490: `exit_code: int | None`, `timed_out`, `killed_reason`,
    `truncated_output`) → `parse` (203-287). Honest-pass invariant `ok` (82-93) requires
    pytest present ∧ collected ∧ exit 0 ∧ passed>0 — verified against the "missing pytest" and
    "no tests collected" traps.
@@ -110,7 +110,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
    probe failure = refusal) → fixed argv in `_run_git` (git_tools.py:268-291, which DOES insert
    `-c core.fsmonitor=false` at :283, contra my initial reading of the per-tool argv builders).
    Bypass reproduced end-to-end (F-25-01).
-10. **ADR-0035 enforcement points**: `_IRREVERSIBLE_PATTERNS` (policy.py:43-53, pattern at :52
+10. **ADR-0035 enforcement points**: `_IRREVERSIBLE_PATTERNS` (policy.py:46-56, pattern at :52
     with the ADR's `;|\n|$` terminator set), one matcher `_matches` (:56-65) shared by SAFE
     hard-block `_check_irreversible` (:232-239) and `_risk_score` (:323-334 → AUTO/ASK gating
     `_needs_gate` :336-370). Renderer `_render`/`_flatten` (:374-393, :85-98) space-joins
@@ -391,7 +391,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Confidence: confirmed
 - Category: security / correctness
 - Component: agents/policy (ADR-0035 enforcement)
-- Location: src/paa/agents/policy.py:52 (pattern), :85-98 + :374-393 (`_flatten`
+- Location: src/paa/agents/policy.py:55 (pattern), :85-98 + :374-393 (`_flatten`
   space-joins argv lists; `_render` newline-joins parts — the terminator `\n` only fires
   at the *end* of a flattened value), :56-65 (one matcher for SAFE block and risk score)
 - Root cause: the pattern requires `\w+` then `\s*(;|\n|$)`; any character after the table
@@ -410,7 +410,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
   re-reported here).
 - Impact: the exact hole ADR-0035 closed (position/format-dependent verdicts on an
   unrecoverable operation) is reopenable by how the command is spelled; SAFE mode's
-  "hard-block anything unrecoverable" promise (policy.py:246) fails for these forms.
+  "hard-block anything unrecoverable" promise (policy.py:409) fails for these forms.
 - Recommended fix: per-value scanning (flatten each step value to its own scanned line) or
   a pattern tolerant of trailing tokens/quotes, e.g.
   `\bDELETE\s+FROM\s+[\w."'` + backtick + `\[\]]+` with the ADR-0035 terminator set; decide the
@@ -450,7 +450,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Component: validation/test_runner
 - Location: src/paa/validation/test_runner.py:203-287 (`parse` reads `exit_code`, `stdout`,
   `stderr`, `timed_out`, `duration_ms` only; `SandboxResult.killed_reason` —
-  sandbox/base.py:436-446 `"timeout"|"start_timeout"|"memory"|"heartbeat"|…` — and
+  sandbox/base.py:437-447 `"timeout"|"start_timeout"|"memory"|"heartbeat"|…` — and
   `truncated_output` at :448-449 are never consulted or propagated to `PytestResult`)
 - Root cause: the parse layer predates/neglects the sandbox's kill taxonomy.
 - Trigger: suite OOM-killed mid-run (memory_mb=512 at :141, watchdog/cgroup kill), or a
@@ -481,7 +481,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
   relative path against the root.
 - Trigger: future caller passing a ledger-sourced manifest containing `../…` or absolute
   segments; today `WorkspaceSnapshot.restore` has no production caller (recovery uses its
-  own snapshotter, ledger/recovery.py:1354).
+  own snapshotter, ledger/recovery.py:1860).
 - Expected: a restore bound to the root cannot write outside it.
 - Actual: `root / "../../etc/cron.d/x"` escapes.
 - Impact: none today (dead code path); a loaded gun for the first caller.

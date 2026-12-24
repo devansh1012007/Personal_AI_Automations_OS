@@ -288,6 +288,9 @@ class TestTheCleanHistory:
         assert result.status is PipelineStatus.COMPLETED
         assert result.metrics["stopped_reason"] == "clean_history"
         assert result.metrics["high_friction"] == 0
+        # The domains that were looked at travel with the outcome.
+        assert result.metrics["domain_friction"]
+        assert len(result.metrics["domain_friction"]) == result.metrics["domains"]
         # Only the reflection ran: one call, no artifacts, no commit.
         assert await _fold(ledger, run_id) == [("improve.reflect", "COMPLETED")]
         assert not (
@@ -538,3 +541,35 @@ class TestTruncatedReflection:
         )
         assert report.truncated
 
+
+
+class TestCleanHistoryOutput:
+    def test_the_cli_names_each_inspected_domain(self, capsys: pytest.CaptureFixture[str]) -> None:
+        from paa.cli.improve import _print_inspection
+
+        _print_inspection(
+            {
+                "window_days": 7,
+                "friction_threshold": 0.4,
+                "domain_friction": [
+                    {
+                        "domain": "docs",
+                        "score": 0.1,
+                        "corrections": 0,
+                        "rollbacks": 1,
+                        "successes": 9,
+                    }
+                ],
+            }
+        )
+        out = " ".join(capsys.readouterr().out.split())
+        assert "docs: score 0.1" in out
+        assert "score >= 0.4" in out
+
+    def test_the_cli_says_when_nothing_was_there_to_inspect(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from paa.cli.improve import _print_inspection
+
+        _print_inspection({"window_days": 3, "domain_friction": []})
+        assert "no task history" in " ".join(capsys.readouterr().out.split())

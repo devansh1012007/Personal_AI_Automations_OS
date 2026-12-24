@@ -24,13 +24,13 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
   `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:1454`).
 - `_propagate_home` re-roots storage paths when `home` is overridden directly
   (`config.py:1482`).
-- `ensure_directories()` creates every directory the runtime needs (`config.py:1506`).
+- `ensure_directories()` creates every directory the runtime needs (`config.py:1564`).
 
 **Configuration precedence:** explicit kwargs > environment (`PAA_*`) >
 `.env` file > defaults (`config.py:7`).
 
 **Consumers:** `Runtime.build()` (`runtime.py:575`), `PolicyRiskAgent`
-(`policy.py:141`), `BackpressureController` (`backpressure.py:86`), model router
+(`policy.py:144`), `BackpressureController` (`backpressure.py:86`), model router
 (`router.py:146`), and essentially every subsystem.
 
 **Failure behavior:** Settings validation errors (`ValueError` from pydantic)
@@ -84,7 +84,7 @@ restores drift, re-queues resumable tasks, parks human-gated tasks.
 `WorkspaceSnapshotter`/`Requeuer` protocols.
 
 **Failure behavior:** One bad lineage does not abort the sweep
-(`ledger/recovery.py:1420-1431`). Recovery is idempotent — running twice yields the same end
+(`ledger/recovery.py:1426-1437`). Recovery is idempotent — running twice yields the same end
 state (`recovery.py:20`).
 
 ## 3. Agents — `agents/`
@@ -151,8 +151,8 @@ SAFE, path traversal/forbidden roots, operator rules (regex), anti-goals
 **Public interface:** `PolicyRiskAgent`, `PolicyVerdict`.
 
 **Failure behavior:** Malformed operator rules are logged and skipped, not
-fatal (`policy.py:243`). Anti-goal embedding failure → blocked rather than
-proceeding unchecked (`policy.py:304`).
+fatal (`policy.py:406`). Anti-goal embedding failure → blocked rather than
+proceeding unchecked (`policy.py:472`).
 
 ### `delegation.py` — Delegation graph
 **Responsibility:** `DelegationGraph` per correlation enforces depth, cycle,
@@ -303,12 +303,12 @@ known bound below ([**ADR-0029**](../adr/0029-entity-resolution-parity.md)).
 **Failure behavior:** a candidate query the engine refuses → returns `[]`
 (failing closed), so the fuzzy rung answers "no match" (`facts.py`). A term
 carrying a NUL is refused before any statement is issued, on both
-substrates (`facts.py:527`); so is a term with more than `_MAX_TERM_GRAMS`
-grams (`facts.py:136`, refused at `facts.py:553`), because the count proxy's
+substrates (`facts.py:548`); so is a term with more than `_MAX_TERM_GRAMS`
+grams (`facts.py:146`, refused at `facts.py:574`), because the count proxy's
 `CASE` sum would otherwise hit SQLite's expression-depth limit and be refused
 as "expression tree is too large" — which is not a `QueryRejected` and would
 escape the ladder.
-`supersede` refuses cycles (`memory/facts.py:894`).
+`supersede` refuses cycles (`memory/facts.py:1156`).
 
 **Known bound:** the parity is exact for ASCII and **bounded** outside it.
 The candidate query folds the *column* with the engine's `lower()`
@@ -381,8 +381,8 @@ ABC, `resolve_workspace`/`assert_inside_workspace` (workspace jail).
 **Public interface:** `SandboxSpec`, `SandboxResult`, `IsolationLevel`, `Sandbox`.
 
 **Failure behavior:** `resolve_workspace` raises `SandboxError` if the directory
-doesn't exist (`sandbox/base.py:625`). `SandboxSpec._reject_ambient_env_smell` trips on
-`env=dict(os.environ)` (`sandbox/base.py:338`).
+doesn't exist (`sandbox/base.py:626`). `SandboxSpec._reject_ambient_env_smell` trips on
+`env=dict(os.environ)` (`sandbox/base.py:339`).
 
 ### `sandbox/subprocess_backend.py` — SubprocessSandbox
 **Responsibility:** PROCESS isolation. Windows Job Object memory caps +
@@ -473,7 +473,7 @@ passed>0).
 | Duplicate ledger event | `ledger/store.py:173` | Return existing event (idempotent) |
 | Model unavailability | `router.py:335` | Escalate if permitted; else `ModelUnavailableError` |
 | Structured output invalid | `src/paa/models/router.py:364` | Escalate trigger; `StructuredOutputError` after retries |
-| Policy violation | `policy.py:166` | `STATUS_BLOCKED` verdict → `POLICY_BLOCKED`/`SECURITY_VIOLATION` event |
+| Policy violation | `policy.py:169` | `STATUS_BLOCKED` verdict → `POLICY_BLOCKED`/`SECURITY_VIOLATION` event |
 | Missing permission | `agents/base.py:333` | `AgentResult.failure` (`PermissionDeniedError`) |
 | Sandbox step failure | `src/paa/pipelines/builtin.py:812` | `VALIDATION_FAILED`; retry up to `max_step_retries` |
 | Validation failure | `validation/engine.py:235` | Binary FAIL; critic can only downgrade |

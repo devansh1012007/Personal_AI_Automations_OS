@@ -93,7 +93,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Root cause: `_critique` emits `CRITIQUE_CONCLUDED` with `discriminator=f"step-{index}"` and the default `attempt=0`, so every attempt of one step hashes to the same ADR-0008 key; the store suppresses the second row. The projection's `validation_verdict` is taken from the last *recorded* critique row — i.e. the first attempt's FAIL — even though the step later passed on a retry and the task committed.
 - Trigger: a critic (flaky model, or a deterministic engine failure that clears) rejects attempt 0 and passes attempt 1 of the same step; the step completes and the task commits.
 - Expected: the ledger/projection shows the verdict that actually admitted the step (PASS on attempt 1).
-- Actual: the only `CRITIQUE_CONCLUDED` row says FAIL; the committed projection carries `validation_verdict="FAIL_REJECT_RETRY"` with `phase=COMMITTED`. That verdict is operator-visible (src/paa/coder/runtime_tools.py:283 `task_status`, src/paa/tui/dashboard.py:350).
+- Actual: the only `CRITIQUE_CONCLUDED` row says FAIL; the committed projection carries `validation_verdict="FAIL_REJECT_RETRY"` with `phase=COMMITTED`. That verdict is operator-visible (src/paa/coder/runtime_tools.py:283 `task_status`, src/paa/tui/dashboard.py:364).
 - Impact: the audit trail — the repo's stated source of truth — contradicts the commit decision for every retried-then-passed step. Known trap: `tests/agents/test_orchestrator.py:281` (`test_a_retried_step_records_one_critique_not_three`) pins the suppression and names the loss, but the committed-with-FAIL-verdict consequence is pinned nowhere and never fixed.
 - Recommended fix: pass `attempt=attempt` (and/or a critique ordinal discriminator) in `_critique`'s emit so each attempt's verdict is its own row; keep the store's dedupe for true redeliveries.
 - Missing test: a critic-fails-then-passes test asserting the committed projection's `validation_verdict == "PASS"` (today it asserts only `COMMITTED` + presence of `VALIDATION_FAILED`, tests/agents/test_orchestrator.py:998-999 [re-anchored 2026-12-13 — the assertion starts on 998; 997 is the preceding blank line]).
@@ -186,7 +186,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: correctness
 - Component: agents/policy
-- Location: src/paa/agents/policy.py:208 (`self._rule_cache: … | None = None`), 267–278 (`_load_rules` caches on first read; no TTL, no invalidation)
+- Location: src/paa/agents/policy.py:211 (`self._rule_cache: … | None = None`), 267–278 (`_load_rules` caches on first read; no TTL, no invalidation)
 - Root cause: `hot_serving_policy_rules` rows are read once per process and cached for the process lifetime. The orchestrator is a long-lived daemon (daemon.py claims tasks continuously), so operator-authored block rules added or tightened after boot are invisible to the gate until restart.
 - Trigger: operator inserts a block rule while the daemon is running; next task with the banned pattern.
 - Expected: the security gate sees the current rule table (or an explicitly bounded staleness).

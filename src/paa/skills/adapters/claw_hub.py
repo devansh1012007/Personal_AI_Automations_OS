@@ -48,7 +48,6 @@ grandchild process.
 from __future__ import annotations
 
 import json
-import sys
 import time
 import uuid
 from pathlib import Path
@@ -466,13 +465,43 @@ class ClawHubAdapter(SkillAdapter):
         for name in _ENTRYPOINT_CANDIDATES:
             if (skill_dir / name).is_file():
                 return skill_dir / name
-        py_files = sorted(p for p in skill_dir.glob("*.py") if p.name != "__init__.py")
+        # ClawHub skills commonly keep executable files in scripts/.
+        # Keep discovery shallow: helper packages and vendored dependencies
+        # are not entrypoints. Explicit frontmatter still wins.
+        root_py = [
+            p
+            for p in skill_dir.glob("*.py")
+            if p.name != "__init__.py" and p.is_file() and not p.is_symlink()
+        ]
+        scripts_dir = skill_dir / "scripts"
+        # The same package-marker exclusion as the root glob: scripts/__init__.py
+        # marks scripts/ as an importable package, not an executable, and counting
+        # it refused skills that had exactly one real entrypoint.
+        script_py = (
+            [
+                p
+                for p in scripts_dir.glob("*.py")
+                if p.name != "__init__.py" and p.is_file() and not p.is_symlink()
+            ]
+            if scripts_dir.is_dir() and not scripts_dir.is_symlink()
+            else []
+        )
+        py_files = sorted(
+            [*root_py, *script_py],
+            key=lambda p: p.relative_to(skill_dir).as_posix(),
+        )
         if len(py_files) == 1:
             return py_files[0]
+        candidates = ", ".join(
+            p.relative_to(skill_dir).as_posix() for p in py_files[:8]
+        )
+        if len(py_files) > 8:
+            candidates += ", ..."
         raise SkillContractError(
             "could not identify a Python entrypoint; declare 'entrypoint' in "
             "SKILL.md frontmatter",
-            detail=f"{len(py_files)} candidate .py files",
+            detail=f"{len(py_files)} candidate .py files"
+            + (f": {candidates}" if candidates else ""),
         )
 
     async def invoke(
@@ -523,7 +552,7 @@ class ClawHubAdapter(SkillAdapter):
 
         effective_timeout = timeout if timeout is not None else inv.timeout_seconds
         spec = SandboxSpec(
-            command=(sys.executable, str(entrypoint), _ARGS_FLAG, str(args_file)),
+            command=(sandbox.python_interpreter(), str(entrypoint), _ARGS_FLAG, str(args_file)),
             workspace_path=workspace,
             read_only_mounts=(skill_dir.resolve(),),
             timeout_seconds=effective_timeout,

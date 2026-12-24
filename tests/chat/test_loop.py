@@ -32,6 +32,7 @@ from typing import Any
 
 import pytest
 
+from paa.chat.context_bundle import build_context_bundle
 from paa.chat.loop import ChatLoop, ChatReply, render_chat_prompt
 from paa.chat.session import ChatSessionJournal, text_sha256
 from paa.config import ChatSettings, ContextSettings
@@ -468,3 +469,109 @@ class TestTheProfileCeiling:
             reset_settings_cache()
         assert facade.agent_ctx.policy_profile is None
         assert facade._grants.require(Capability.THINK) is not None
+
+
+class TestQueryReachesTheBundle:
+    """Issue #142: the turn's message is the query the bundle scores by.
+
+    The facade threads ``query`` to the context-provider slot — and only to a
+    provider whose signature declares it, so a replacement compiler written
+    against the old four-keyword shape is called exactly as before (the same
+    discipline the native skill adapter applies to an optional broker).
+    """
+
+    async def test_the_turn_message_is_the_providers_query(self, chat) -> None:
+        seen: list[str | None] = []
+
+        def provider(
+            *,
+            persona: str,
+            recalled_facts: list[dict[str, Any]],
+            recent_turns: list[dict[str, Any]],
+            token_ceiling: int,
+            query: str | None = None,
+        ) -> Any:
+            seen.append(query)
+            return build_context_bundle(
+                persona=persona,
+                recalled_facts=recalled_facts,
+                recent_turns=recent_turns,
+                token_ceiling=token_ceiling,
+                query=query,
+            )
+
+        h = chat(context_provider=provider)
+        sid = await h.service.create_session()
+        await h.service.send(sid, USER_TURN_1)
+        await h.service.send(sid, USER_TURN_2)
+
+        assert seen == [USER_TURN_1, USER_TURN_2]
+
+    async def test_a_provider_that_declares_query_gets_a_scored_bundle(self, chat) -> None:
+        h = chat()
+        sid = await h.service.create_session()
+        await h.service.send(sid, USER_TURN_1)
+
+        facade = h.facade_for(sid, context_provider=build_context_bundle)
+        bundle = facade.build_context(
+            persona="p",
+            recalled_facts=[
+                {
+                    "id": "f-apollo",
+                    "statement": FACT_STATEMENT,
+                    "entity_name": "Apollo",
+                    "confidence": 0.6,
+                    "importance": 0.3,
+                }
+            ],
+            recent_turns=[],
+            token_ceiling=1500,
+            query=USER_TURN_2,
+        )
+        element = next(e for e in bundle.packet.elements if e.id == "fact:f-apollo")
+        assert 0.0 < element.relevance < 1.0  # "Friday" overlaps; "Apollo" does not
+        legacy = facade.build_context(
+            persona="p",
+            recalled_facts=[
+                {
+                    "id": "f-apollo",
+                    "statement": FACT_STATEMENT,
+                    "entity_name": "Apollo",
+                    "confidence": 0.6,
+                    "importance": 0.3,
+                }
+            ],
+            recent_turns=[],
+            token_ceiling=1500,
+        )
+        legacy_element = next(e for e in legacy.packet.elements if e.id == "fact:f-apollo")
+        assert legacy_element.relevance == 1.0
+
+    async def test_a_legacy_provider_is_called_exactly_as_before(self, chat) -> None:
+        """No ``query`` parameter on the replacement: the facade omits the
+        keyword rather than breaking the overlay-era contract."""
+        seen: list[dict[str, Any]] = []
+
+        def legacy(
+            *,
+            persona: str,
+            recalled_facts: list[dict[str, Any]],
+            recent_turns: list[dict[str, Any]],
+            token_ceiling: int,
+        ) -> Any:
+            seen.append({"persona": persona, "token_ceiling": token_ceiling})
+            return build_context_bundle(
+                persona=persona,
+                recalled_facts=recalled_facts,
+                recent_turns=recent_turns,
+                token_ceiling=token_ceiling,
+            )
+
+        h = chat(context_provider=legacy)
+        sid = await h.service.create_session()
+        result = await h.service.send(sid, USER_TURN_1)
+
+        assert seen and seen[0]["persona"] == ChatSettings().persona
+        assert result.status == PipelineStatus.COMPLETED.value
+        # The legacy provider's bundle is the pre-#142 packet: flat relevance.
+        assert result.reply == USER_TURN_1

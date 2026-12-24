@@ -83,10 +83,6 @@ _QUEUE_DONE_CENSUS_SQL = (
     "SELECT COUNT(*) FROM queue_messages WHERE status = 'done' AND completed_at < ?"
 )
 
-_QUEUE_DEAD_CENSUS_SQL = (
-    "SELECT COUNT(*) FROM queue_messages WHERE status = 'dead' AND completed_at < ?"
-)
-
 # Marks of terminal lineages beyond the newest K. The correlated COUNT
 # subquery ranks a mark within its own lineage by state_version (unique per
 # lineage — the schema's uq_recovery_mark), so a mark with K-or-more newer
@@ -317,18 +313,23 @@ class RetentionSweeper:
     async def _sweep_queue_dead(
         self, now: datetime, report: RetentionReport, dry_run: bool
     ) -> None:
-        """Bound dead letters; the backend names every removed id at WARNING."""
+        """Bound dead letters; the backend names every removed id at WARNING.
+
+        The census comes from the queue backend, not from SQL over
+        ``queue_messages``: the purge deletes through the backend, and on the
+        Redis topology the backend never writes that table — a relational
+        census there would preview a false zero beside real wet deletions off
+        the dead keys, which is exactly the dishonest preview this domain
+        exists never to give. ``count_dead_older_than`` mirrors the purge's
+        predicate on every substrate, so dry == wet everywhere.
+        """
         domain = report.queue_dead
         if self._queue is None:
             log.warning("retention.domain_unavailable", domain="queue_dead", reason="no queue")
             return
         cutoff = now - timedelta(days=self._settings.queue_dead_retention_days)
         try:
-            from paa.storage.relational.database import to_iso
-
-            domain.scanned = int(
-                await self._db.fetch_value(_QUEUE_DEAD_CENSUS_SQL, (to_iso(cutoff),)) or 0
-            )
+            domain.scanned = await self._queue.count_dead_older_than(cutoff)
             domain.would_delete = domain.scanned
             if dry_run:
                 return
