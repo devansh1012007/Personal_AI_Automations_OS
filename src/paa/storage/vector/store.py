@@ -632,6 +632,18 @@ class VectorStore(ABC):
         as a request to empty the collection.
         """
 
+    @abstractmethod
+    async def count_stale(self, collection: str, ids: Iterable[str]) -> int:
+        """Read-only preview of :meth:`retain_only`'s drop count.
+
+        Same keep-set semantics — a point is stale when its external id is
+        not in ``ids``, and an empty id set means the whole collection is
+        stale — but nothing is removed. The memory curator's dry-run pass
+        calls this to report the volume a deleting pass would drop; running
+        the write hook there would delete the very points the preview
+        exists to warn about.
+        """
+
     # -- convenience -------------------------------------------------------
 
     async def upsert_one(self, collection: str, point: VectorPoint) -> int:

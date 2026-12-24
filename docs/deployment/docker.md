@@ -965,6 +965,8 @@ Backend selection is driven entirely by `PAA_*` environment variables, set in
 | `PAA_STORAGE__REDIS_URL` | `redis://redis:6379/0` | |
 | `PAA_STORAGE__BACKEND_VECTOR` | `qdrant_server` | Qdrant server recall |
 | `PAA_STORAGE__QDRANT_URL` | `http://qdrant:6333` | |
+| `PAA_QDRANT_API_KEY` | from `.env` | the Qdrant server credential *value*; the variable's name is configurable (`PAA_STORAGE__QDRANT_API_KEY_ENV`), the value never enters settings |
+| `PAA_STORAGE__QDRANT_TIMEOUT_SECONDS` | `30.0` | the Qdrant client timeout |
 | `PAA_STORAGE__BACKEND_COLDLAKE` | `s3` | `S3BlobStore` |
 | `PAA_STORAGE__S3_ENDPOINT` | `http://seaweedfs:8333` | any S3 server; the deployment runs SeaweedFS |
 | `PAA_S3_ACCESS_KEY` / `PAA_S3_SECRET_KEY` | from `.env` | credential values |
