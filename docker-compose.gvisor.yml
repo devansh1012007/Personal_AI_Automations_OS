@@ -22,29 +22,17 @@
 #     Install per https://gvisor.dev/docs/user_guide/install/ and add to
 #     /etc/docker/daemon.json:
 #         { "runtimes": { "runsc": {
-#             "path": "/usr/local/bin/runsc",
-#             "runtimeArgs": [
-#                 "--host-uds=all" ] } } }
+#             "path": "/usr/local/bin/runsc" } } }
 #     then `systemctl restart docker`.
 #
-#   * NOTE the `runtimeArgs` above. gVisor does not let a container open a
-#     host Unix socket just because it was bind-mounted in — the permission
-#     has to be granted to the *runtime*, or the `docker` client inside the
-#     `paa` container fails with a permission error that reads like a socket
-#     problem and not like a gVisor problem. This is the single most common
-#     way to get the gVisor path half-working.
-#
-#     `--host-uds=all` is a category, not a path, and there is no spelling
-#     that names one socket to grant — the permission is the runtime's, all
-#     sockets or none. It covers BOTH socket spellings (`/var/run/docker.sock`
-#     and `/run/docker.sock`), because /var/run is a symlink to /run on the
-#     host but not necessarily inside the container. Without the flag, gVisor
-#     does not grant access to host Unix-domain sockets at all. The older
-#     `--hostuds=<path>` spelling is gone from the pinned build: a runtime
-#     given it exits 2, and the daemon reports a failed task with no hint
-#     that the RUNTIME's flags are the problem.
-#     deploy/docker/daemon.json carries the same `--host-uds=all` entry —
-#     keep them in step.
+#   * NOTE: `runsc` carries NO `--host-uds` flag. The workers run untrusted
+#     code and mount only the task workspace, so they get gVisor's default,
+#     `none`. Only a `paa` daemon that you put under gVisor needs to open a
+#     host socket (the Docker socket); deploy/docker/daemon.json registers a
+#     separate `runsc-uds` runtime with `--host-uds=open` for that case.
+#     If an older install registered `runsc` with a host-uds argument, remove
+#     it. The `--hostuds=<path>` spelling is gone from the pinned build: a
+#     runtime given it exits 2.
 #
 #   * The SANDBOX WORKER containers run under gVisor. The `paa` daemon itself
 #     deliberately does NOT — the daemon has to resolve the backing services
@@ -63,7 +51,7 @@
 #     docs/deployment/docker.md, "Why the daemon container is not under
 #     runsc".
 #     If a future gVisor can reach the embedded resolver under its sandbox
-#     netstack, uncomment `runtime: runsc` below for defence in depth, and
+#     netstack, uncomment `runtime: runsc-uds` below for defence in depth, and
 #     add:
 #         security_opt:
 #           - seccomp=unconfined
@@ -94,10 +82,10 @@ services:
     # the daemon could not resolve `postgres`/`redis`/`qdrant`/`seaweedfs`
     # and crash-looped at boot (issue #52). Keeping only the worker
     # containers under runsc is the minimal, sufficient hardening — the
-    # security-critical boundary is the workers. Uncomment `runtime: runsc`
+    # security-critical boundary is the workers. Uncomment `runtime: runsc-uds`
     # ONLY on a host whose gVisor reaches the embedded resolver, and add
     # `security_opt: [seccomp=unconfined]` (see the header).
-    # runtime: runsc
+    # runtime: runsc-uds
     environment:
       # The worker containers the runtime launches will request runsc.
       # Interpolated, so an operator can still choose: the value in this

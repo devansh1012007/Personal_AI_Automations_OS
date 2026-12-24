@@ -251,16 +251,16 @@ have bitten:
   alone is not enough. `docker-compose.yml` passes `group_add: ["${DOCKER_GID:-999}"]`; set
   `DOCKER_GID=$(stat -c %g /var/run/docker.sock)` in `.env`. Without it: *"permission denied
   while trying to connect to the docker API"*.
-- **Under gVisor the socket also needs `runtimeArgs: ["--host-uds=all"]`** in the Docker
-  daemon's runtime registration. gVisor does
-  not pass a host Unix socket through merely because it was bind-mounted in. Both socket
-  spellings are listed because `/var/run` is a symlink to `/run` on the host but not
-  necessarily inside the container. A ready-to-copy file is `deploy/docker/daemon.json`,
-  and the reasoning behind it is in `deploy/docker/README.md` — the file itself
-  must be plain JSON, because the Docker daemon **refuses to start** on a
-  top-level key it does not recognise. The same list appears in
-  `docker-compose.gvisor.yml` and `docs/deployment/docker.md` — keep the three
-  in step.
+- **Under gVisor the daemon needs its own runtime, `runsc-uds` (`--host-uds=open`).** gVisor
+  does not pass a host Unix socket through merely because it was bind-mounted in. The
+  workers run under `runsc`, which must carry **no** `--host-uds` flag: they run untrusted
+  code and mount only the task workspace. `--host-uds` takes a category, not a path list,
+  so never widen it to `all`. A ready-to-copy file is `deploy/docker/daemon.json`, and the
+  reasoning behind it is in `deploy/docker/README.md` — the file itself must be plain
+  JSON, because the Docker daemon **refuses to start** on a top-level key it does not
+  recognise. `tests/deployment/test_daemon_config.py` keeps `all` from coming back. An
+  install that copied the older file must remove the argument from `runsc` in
+  `/etc/docker/daemon.json` and restart Docker.
 - **The socket is host root.** Deliberate, recorded, and reversible — but it means a
   compromise of the daemon is a compromise of the host. The executor-sidecar design (the
   daemon never holds the socket) is the real fix and is deferred.

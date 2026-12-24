@@ -56,11 +56,17 @@ Slot refs declare the interface they satisfy (`CONTEXT_PROVIDER_INTERFACE`,
 `:156`) and a bad ref is refused at load, not at call time.
 
 ### `pipelines/base.py` — capabilities, grants, the pipeline and facade protocols
-The `Capability` enum (`pipelines/base.py:83`) is the closed ask vocabulary;
-`CapabilitySet`/`CapabilityToken` (:229, `:214`) are what a facade hands a
-pipeline; `Pipeline` (`:370`) and `CapabilityFacade` (:414) are the two
-sides of every execution. `PipelineStatus` (`:284`) is the closed terminal
-vocabulary (`completed`/`failed`/`needs_human`).
+The `Capability` enum (`pipelines/base.py:101`) is the closed ask vocabulary;
+`CapabilitySet`/`CapabilityToken` (:229, :215) are what a facade hands a
+pipeline; `Pipeline` (`:423`) and `CapabilityFacade` (:451) are the two
+sides of every execution. `PipelineStatus` (`:318`) is the terminal
+vocabulary — the frozen child-facing three (`completed`/`failed`/
+`needs_human`, ADR-0055 §5) plus one host-minted member,
+`not_implemented`, the honest non-success for a delegation that was
+recorded but never executed (#106): a child may never emit it — the
+child-facing doors pin their accepted set as a literal, never derived
+from the enum, so a host-only word cannot silently widen the freeze
+(ADR-0055's amendment).
 
 ### `pipelines/builtin.py` — the in-process host
 `BuiltinPipelineFacade` (`pipelines/builtin.py:237`) grants, journals and
@@ -68,9 +74,12 @@ gates for the in-process builtins; `BuiltinPlanExecuteCritique` (`:570`) is
 the reference pipeline the RFC's core loop runs.
 
 ### `pipelines/compose.py` — sub-runs and the manager (C8.2)
-`SubRunComposer` (`pipelines/compose.py:314`) drives child runs with halved
-budgets (`halve_budget`, `:234`) under a composition host whose grants never
-exceed the parent's; `ManagerPipeline` (`:565`) is the delegating built-in.
+`SubRunComposer` (`pipelines/compose.py:342`) drives child runs with halved
+budgets (`halve_budget`, `:253`) under a composition host whose grants never
+exceed the parent's; `ManagerPipeline` (`:624`) is the delegating built-in
+whose aggregate counts the four child statuses — a composition bearing a
+recorded-not-executed child (`not_implemented`) is never `completed`
+(#106).
 
 ### `pipelines/journal.py` — the call journal
 `CallJournal` (`pipelines/journal.py:201`) writes the `PIPELINE_RUN_*` /
@@ -212,7 +221,7 @@ within the major from here.
 child declares `{"effects": [{path, action}]}`, the host validates the
 whole declare through the shared validator against *its* workspace jail,
 mints the effect itself, and rides it on the declare row's own completion
-(`_execute_declare`, `:2264`) — the declare call *is* the owner, so the
+(`_execute_declare`, `:2444`) — the declare call *is* the owner, so the
 journal's owner-must-be-call invariant holds trivially. v1 carries one
 declared effect per declare call (the seq stream is the child's; a run
 declaring K effects pipelines K declare calls) — a larger list refuses the
