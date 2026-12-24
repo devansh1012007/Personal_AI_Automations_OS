@@ -332,6 +332,131 @@ class TestNaiveNowRefused:
             await MemoryCurator(db).run_maintenance(now=datetime(2026, 1, 1))
 
 
+class _PreviewVectors:
+    """Vector-store double for the reconcile preview: counts, never deletes.
+
+    ``count`` mirrors the daemon suite's fake (a non-empty collection) so the
+    phase's empty-store guard never short-circuits the preview path under
+    test; ``retain_only`` records calls so a test can prove a preview tick
+    never reached the write hook.
+    """
+
+    def __init__(self, stale: int) -> None:
+        self.stale = stale
+        self.count_stale_live: set[str] | None = None
+        self.retain_only_calls: int = 0
+
+    async def count(self, name: str) -> int:
+        return 2
+
+    async def count_stale(self, name: str, live: set[str]) -> int:
+        self.count_stale_live = set(live)
+        return self.stale
+
+    async def retain_only(self, name: str, live: set[str]) -> int:
+        self.retain_only_calls += 1
+        return self.stale
+
+
+class TestReconcilePreview:
+    """Issue #91: the reconcile phase previews its drop volume in dry run.
+
+    The dry-run preview must report the number of points a deleting pass
+    would drop — through the store's read-only ``count_stale`` hook — like
+    every other delete phase, instead of silently reporting 0.
+    """
+
+    async def test_dry_run_reports_the_would_drop_count(
+        self, db: Database, repo: FactRepository
+    ) -> None:
+        fid = await _fact(db, repo, "PreviewLive", "status", "indexed")
+        await db.execute(
+            "UPDATE hot_serving_active_facts SET embedding_status = 'indexed' "
+            "WHERE id = ?",
+            (fid,),
+        )
+
+        fake = _PreviewVectors(stale=3)
+        report = await MemoryCurator(db, vector_store=fake).run_maintenance(dry_run=True)
+
+        assert report.vectors_reconciled == 3
+        assert fake.retain_only_calls == 0  # a preview deletes nothing
+        assert fake.count_stale_live is not None and fid in fake.count_stale_live
+
+    async def test_the_live_set_excludes_superseded_and_unindexed_facts(
+        self, db: Database, repo: FactRepository
+    ) -> None:
+        """Preview and delete share one live-set query; pin its shape so the
+        two halves cannot drift apart."""
+        live = await _fact(db, repo, "Live", "status", "indexed")
+        superseded = await _fact(db, repo, "Chain", "status", "old")
+        pending = await _fact(db, repo, "Pending", "status", "queued")
+        await db.execute(
+            "UPDATE hot_serving_active_facts SET embedding_status = 'indexed' "
+            "WHERE id IN (?, ?)",
+            (live, superseded),
+        )
+        await db.execute(
+            "UPDATE hot_serving_active_facts SET superseded_by = ? WHERE id = ?",
+            (live, superseded),
+        )
+
+        fake = _PreviewVectors(stale=0)
+        await MemoryCurator(db, vector_store=fake).run_maintenance(dry_run=True)
+
+        assert fake.count_stale_live is not None
+        assert live in fake.count_stale_live
+        assert superseded not in fake.count_stale_live
+        assert pending not in fake.count_stale_live
+
+    async def test_a_store_without_count_stale_previews_as_zero(
+        self, db: Database, repo: FactRepository
+    ) -> None:
+        """A store from before the count_stale hook degrades, not errors:
+        the preview reports 0 and the pass still completes (an out-of-tree
+        ``VectorStore`` implementor must not gain a failing maintenance pass).
+        """
+
+        class _OldContractVectors:
+            async def count(self, name: str) -> int:
+                return 2
+
+            async def retain_only(self, name: str, live: set[str]) -> int:
+                return 1
+
+        report = await MemoryCurator(
+            db, vector_store=_OldContractVectors()
+        ).run_maintenance(dry_run=True)
+
+        assert report.vectors_reconciled == 0
+        assert report.completed_fully
+
+    async def test_a_store_outage_during_preview_is_best_effort(
+        self, db: Database, repo: FactRepository
+    ) -> None:
+        """A store outage during preview degrades to no report; the pass
+        completes fully so the maintenance loop advances.
+
+        The daemon only marks the preview done when the pass completed
+        fully, so an error here would brick every later delete phase —
+        the loop would stay in preview forever. Degrade is the contract,
+        the deleting pass's own best-effort guarantee applied to the
+        preview tick.
+        """
+
+        class _ExplodingVectors:
+            async def count(self, name: str) -> int:
+                raise RuntimeError("store unreachable")
+
+        report = await MemoryCurator(
+            db, vector_store=_ExplodingVectors()
+        ).run_maintenance(dry_run=True)
+
+        assert report.errors == 0
+        assert report.vectors_reconciled == 0
+        assert CurationPhase.RECONCILE_VECTORS in report.completed_phases
+
+
 class TestRobustness:
     async def test_a_failing_phase_does_not_abort_the_pass(
         self, db: Database, repo: FactRepository, monkeypatch: pytest.MonkeyPatch

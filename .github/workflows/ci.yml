@@ -633,6 +633,46 @@ jobs:
       - name: scan
         run: ./gitleaks git --redact --no-banner .
 
+  # Platform code (Win32 job objects, WSL2 backend, case-sensitive paths) only
+  # means something when it runs on that platform (#80). A focused subset, not a
+  # copy of the Linux gate. `-rs` prints every skip reason, so a suite that
+  # silently skips is visible in the log.
+  platforms:
+    name: platform tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - name: check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: set up python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: set up uv (pinned)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          enable-cache: "true"
+          cache-dependency-glob: uv.lock
+          cache-suffix: platforms-${{ matrix.os }}
+
+      - name: install the developer shape
+        run: uv sync --frozen --extra dev
+
+      - name: test platform-sensitive suites
+        run: >-
+          uv run --frozen pytest tests/sandbox tests/cli tests/coder/test_shell_tools.py
+          -o addopts="--strict-markers --strict-config"
+          -o faulthandler_timeout=60 -q -rs
+
   # ------------------------------------------------------------------
   # The documentation-truth job (N0.4, H1.7).
   #

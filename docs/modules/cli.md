@@ -40,11 +40,11 @@ the command is inherently long-running):
 
 | Command | Home | Behavior |
 |---|---|---|
-| `paa memory <sub>` | `memory_app` (`cli/main.py:1376`) | `facts`/`search`/`signals`/`drain`/`world-model` plus `conflicts list|resolve` for human contradiction review |
+| `paa memory <sub>` | `memory_app` (`cli/main.py:1383`) | `facts`/`search`/`signals`/`drain`/`world-model` plus `conflicts list|resolve` for human contradiction review |
 | `paa observe -- <cmd>` | `cli/observe.py:136` | The T1 observer: run one CLI in a workspace, leave a `paa-observe-bundle/1` with the manifest diff, git changes and transcript (SPEC 2 W7) |
 | `paa record run -- <cmd>` | `cli/record.py:115` | The flight recorder (SPEC 2 W7 C7.3): the harness under a real SandboxSession, tool calls through the MCP policy proxy, the attested bundle at close |
 | `paa record verify <run-dir>` | `cli/record.py:359` | The flight record's own verifier: schema, sequence, every chain link, summary, torn tail, finalised |
-| `paa chat` | `cli/chat.py:229` | The chat surface (SPEC 2 §3.1 C4.4): Textual TUI, or `--plain` for terminals without the `[tui]` extra; `--session`/`--resume` name a lineage; `--model` overrides `PAA_CHAT__MODEL`; `--theme <name>` picks the palette (W9B-4 — builtins or `PAA_HOME/themes/<name>.toml`; the plain loop refuses the flag, it has no palette) |
+| `paa chat` | `cli/chat.py:257` | The chat surface (SPEC 2 §3.1 C4.4): Textual TUI, or `--plain` for terminals without the `[tui]` extra; `--session`/`--resume` name a lineage; `--model` overrides `PAA_CHAT__MODEL`; `--theme <name>` picks the palette (W9B-4 — builtins or `PAA_HOME/themes/<name>.toml`; the plain loop refuses the flag, it has no palette) |
 | `paa mcp serve` | `cli/mcp.py:139` | The stdio MCP server (SPEC 2 §3.1 C4.5): JSON-RPC 2.0 over stdin/stdout, spawned by the MCP client; the session is journalled as a `builtin.mcp-host` pipeline run (W9-C9.4, see [`interfaces/mcp-server.md`](../interfaces/mcp-server.md)) |
 
 All one-shot commands use `_build_runtime(run_recovery=False)` (`cli/main.py:118`) —
@@ -80,13 +80,13 @@ the asking half of the boundary (`typer.prompt`/`typer.confirm`); the default
 run is non-interactive and idempotent — a re-run reports what is already set
 and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 1 a step refused (named), 2 usage. The door is registered at the end of
-`cli/main.py:2266` with a lazy import, so no cited line above it moves.
+`cli/main.py:2371` with a lazy import, so no cited line above it moves.
 
 ## Runtime behavior
 
 - `submit` default `run=True` (`cli/main.py:152`).
 - `serve` binds loopback only; `api_host` validator enforced at `Settings`
-  construction (`config.py:1454`).
+  construction (`config.py:1474`).
 - Every command closes the `Runtime` in `finally` (`cli/main.py:258`, `:280`, etc.).
 
 ## Failure behavior

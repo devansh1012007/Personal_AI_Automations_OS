@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 
 from paa.chat.extensions import ChatExtensionSurface, _read_frontmatter, render_capability_lines
-from paa.chat.loop import ChatReply
+from paa.chat.loop import ChatReply, _DirectiveGate
 from paa.core.errors import SkillContractError
 from paa.core.types import EventType, PermissionMode
 from paa.ledger.store import LedgerStore
@@ -634,3 +634,56 @@ def test_staged_version_key_obeys_full_semver_precedence() -> None:
     assert _staged_version_key(Path("1.0.0")) > _staged_version_key(Path("1.0.0-rc.9"))
     assert _staged_version_key(Path("2.0.0+build.1")) > _staged_version_key(Path("1.9.0"))
 
+
+
+class TestDirectiveStreaming:
+    """Directive text never reaches the user's stream; status does."""
+
+    async def test_the_directive_is_not_streamed_and_a_repeat_is_not_rerun(
+        self, tmp_path: Path, db: Database, ledger: LedgerStore, chat
+    ) -> None:
+        surface = _surface(ledger, db, tmp_path / "home")
+        report = await surface.install((await surface.discover(_make_hub(tmp_path)))[0])
+        assert report.installed
+
+        class _StuckModel:
+            async def reply(self, prompt: str, *, on_delta: Any) -> ChatReply:
+                text = '@use-skill greeter\n{"name": "Ada"}'
+                if on_delta is not None:
+                    for char in text:
+                        await on_delta(char)
+                return ChatReply(text=text, tokens_used=1)
+
+        seen: list[str] = []
+
+        async def on_delta(delta: str) -> None:
+            seen.append(delta)
+
+        h = chat(model=_StuckModel(), extensions=surface)
+        sid = await h.service.create_session()
+        result = await h.service.send(sid, "greet Ada", on_delta=on_delta)
+
+        streamed = "".join(seen)
+        assert result.status == "completed"
+        assert result.skill_calls == ("greeter",)
+        assert "@use-skill" not in streamed
+        assert "running skill greeter" in streamed
+        assert "hello Ada" in result.reply
+        assert streamed.endswith(result.reply)
+
+
+class TestDirectiveGate:
+    @pytest.mark.parametrize(
+        "text", ["plain answer", "@user says hi", "@use", "@use-skill broken\nnot json"]
+    )
+    async def test_nothing_is_lost_once_released(self, text: str) -> None:
+        seen: list[str] = []
+
+        async def sink(delta: str) -> None:
+            seen.append(delta)
+
+        gate = _DirectiveGate(sink)
+        for char in text:
+            await gate(char)
+        await gate.release()
+        assert "".join(seen) == text
