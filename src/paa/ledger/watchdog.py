@@ -139,7 +139,9 @@ class StallWatchdog:
         *stalest* one — the earliest evidence of the problem, not the
         loudest); none open at all → ``NO_ACTIVE_RUN``.
         """
-        heads = await self._store.open_correlations(limit=10_000)
+        from paa.ledger.recovery import open_task_correlations
+
+        heads = await open_task_correlations(self._store, limit=None)
         if not heads:
             return StallVerdict(status=WatchdogStatus.NO_ACTIVE_RUN)
         now = self._now()

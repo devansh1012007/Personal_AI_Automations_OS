@@ -204,7 +204,7 @@ def test_schema_version_is_six() -> None:
     (version derived from the migration list, never restated) is
     unchanged.
     """
-    assert SCHEMA_VERSION == 7
+    assert SCHEMA_VERSION == 8
 
 
 async def test_a_fresh_database_has_the_normalised_columns(tmp_path: Path) -> None:

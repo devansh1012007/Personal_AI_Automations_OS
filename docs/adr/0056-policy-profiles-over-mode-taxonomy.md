@@ -85,8 +85,8 @@ table at `src/paa/ledger/profiles.py:125`.
    replacing the taxonomy.
 
 3. **Undeclared mutation teeth.** `_check_read_only`
-   (`src/paa/agents/policy.py:388`, table at
-   `src/paa/agents/policy.py:354`) scans the statement view for mutating
+   (`src/paa/agents/policy.py:556`, table at
+   `src/paa/agents/policy.py:522`) scans the statement view for mutating
    command shapes — `rm`, `find -delete`, filesystem mutation, in-place
    edit, `tee`, output redirection (fd-dups excluded), Git mutation (list
    forms excluded), branch/tag mutation, package installation —
@@ -97,7 +97,7 @@ table at `src/paa/ledger/profiles.py:125`.
    `ask_on_sensitive`, a plan step declaring any of {NET_EGRESS,
    EXTERNAL_WRITE, FILE_DELETE, SCHEMA_MIGRATE}
    (`src/paa/ledger/profiles.py:93`) gates a human in `_needs_gate`
-   (`src/paa/agents/policy.py:574`) regardless of computed risk —
+   (`src/paa/agents/policy.py:748`) regardless of computed risk —
    "configured high-impact capabilities" is a property of the capability,
    not of a score. An unanswered gate parks the lineage AWAITING_HUMAN
    (ADR-0034 semantics); on the mediated surface the unattended ask
@@ -120,7 +120,7 @@ table at `src/paa/ledger/profiles.py:125`.
    | task submission | terminal `POLICY_BLOCKED`, discriminator `profile-admission`, before any planner/model call (`src/paa/agents/orchestrator.py:499`) | terminal lineage BLOCKED |
    | facade capabilities | the profile leg of the grant intersection, ceiling ∅ (`src/paa/pipelines/base.py:308`) → `require()` fails | −32006 |
    | MCP tool calls | `_policy_ceiling` profile arm (`src/paa/mcp/server.py:847`) → the existing ceiling-difference branch | −32002 (the operator's posture refused the call — the honest code there; −32006 would tell a pipeline author their manifest was wrong when it was the profile) |
-   | `paa record run` | the wrap door refuses (`src/paa/cli/record.py:185`): mediating a harness is agent execution | exit 1 |
+   | `paa record run` | the wrap door refuses (`src/paa/cli/record.py:217`): mediating a harness is agent execution | exit 1 |
 
    `submit()` is deliberately not the refusal point: its contract is
    durability-first ("cheap and always succeed so the caller's request is

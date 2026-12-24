@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -58,6 +60,36 @@ class _StdoutSink:
 
     async def drain(self) -> None:
         self._buffer.flush()
+
+
+def _resolve_harness(command: list[str], workspace: Path) -> list[str]:
+    """Turn a bare harness name into the path the operator's own shell would run.
+
+    The child ``PATH`` is deliberately minimal, so ``codex`` installed under
+    ``~/.local/bin`` would not be found there. The operator typed this command,
+    so it is looked up on their ``PATH``; the child's ``PATH`` is not changed.
+    Names the sandbox can already find are left alone. A hit inside the
+    workspace or through a relative ``PATH`` entry is never substituted: the
+    workspace is what the harness may rewrite.
+    """
+    from paa.sandbox.base import child_search_path
+
+    if not command or os.path.dirname(command[0]):
+        return command
+    name = command[0]
+    if shutil.which(name, path=child_search_path()) is not None:
+        return command
+    found = shutil.which(name)
+    if found is None or not os.path.isabs(found):
+        return command
+    candidates = (Path(os.path.abspath(found)), Path(found).resolve())
+    if any(path.is_relative_to(workspace) for path in candidates):
+        return command
+    # stderr, so --json output on stdout stays parseable.
+    Console(stderr=True).print(
+        f"resolved {name!r} on your PATH to {found}", markup=False, soft_wrap=True
+    )
+    return [found, *command[1:]]
 
 
 async def _stdin_reader() -> asyncio.StreamReader:
@@ -182,7 +214,7 @@ def record_run(
     from paa.core.types import AcceptMode
     from paa.recorder.core import POLICY_MODES, PolicySpec, RecorderCore, RecordOutcome
     from paa.sandbox import get_sandbox
-    from paa.sandbox.base import RESERVED_CHILD_ENV
+    from paa.sandbox.base import RESERVED_CHILD_ENV, IsolationLevel
 
     # The accept mode is validated at the vocabulary, not by string compare:
     # an unknown label is a usage refusal naming the three values (the same
@@ -291,8 +323,13 @@ def record_run(
         except ProcessSandboxRefused as exc:
             raise PaaError(str(exc)) from exc
         core = RecorderCore(sandbox, home=settings.home)
+        argv = list(command)
+        # Only a host process can run a host path; inside a container the
+        # name has to resolve against the image.
+        if sandbox.isolation_level is IsolationLevel.PROCESS:
+            argv = _resolve_harness(argv, workspace.resolve())
         return await core.record(
-            command,
+            argv,
             workspace=workspace.resolve(),
             timeout_s=float(timeout_s),
             memory_mb=memory_mb,
@@ -365,6 +402,11 @@ def record_run(
         from paa.report import from_record_outcome, render_text
 
         console.print(render_text(from_record_outcome(outcome)), markup=False)
+        if outcome.state != "clean_exit":
+            from paa.report.failure import failure_tail
+
+            for line in failure_tail(outcome.observe_bundle_path or ""):
+                console.print(line, markup=False, highlight=False)
 
     if outcome.state != "clean_exit":
         raise typer.Exit(1)

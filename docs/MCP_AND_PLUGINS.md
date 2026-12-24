@@ -73,10 +73,10 @@ Everything else in this document is plumbing around those two.
 | Piece | State | Where |
 |---|---|---|
 | MCP protocol client (JSON-RPC 2.0 over stdio, both framings, robust to crash/timeout/bad JSON) | **works, tested** | `src/paa/skills/adapters/mcp.py` (963 lines) |
-| MCP server → `SkillContract` mapping | **works** | `src/paa/skills/adapters/mcp.py:682-735` |
-| MCP server process launch | **via `SandboxSession` — fixed in C5.3 (Wave 5)** | `src/paa/skills/adapters/mcp.py:220-285` — `sandbox.open(spec)` with the `SandboxSpec` env allowlist, workspace-jail cwd, memory ceiling and whole-tree kill on close; the ad-hoc `create_subprocess_exec` this row used to describe is gone, and a dispatch with no sandbox is refused. Only `SubprocessSandbox` implements `open()` today (`PROCESS`, not gVisor); Docker/WSL/dry-run refuse. |
+| MCP server → `SkillContract` mapping | **works** | `src/paa/skills/adapters/mcp.py:683-736` |
+| MCP server process launch | **via `SandboxSession` — fixed in C5.3 (Wave 5)** | `src/paa/skills/adapters/mcp.py:221-286` — `sandbox.open(spec)` with the `SandboxSpec` env allowlist, workspace-jail cwd, memory ceiling and whole-tree kill on close; the ad-hoc `create_subprocess_exec` this row used to describe is gone, and a dispatch with no sandbox is refused. Only `SubprocessSandbox` implements `open()` today (`PROCESS`, not gVisor); Docker/WSL/dry-run refuse. |
 | The claim that this is contained | **was false; the false claim was deleted in C5.3** | the containment story is now stated honestly with the backend's own `IsolationLevel` label — `src/paa/skills/adapters/mcp.py:8-38` — and refusals at the boundary are `TOOL_CALL_DENIED` ledger rows (`manifest ∩ mandate ∩ policy`) |
-| Sandbox contract | **two contracts: `run` for one-shots, `open` for long-lived duplex children (`SandboxSession`)** | `src/paa/sandbox/base.py:716-742` — `Sandbox.run(spec) -> SandboxResult` alongside `Sandbox.open(spec)` |
+| Sandbox contract | **two contracts: `run` for one-shots, `open` for long-lived duplex children (`SandboxSession`)** | `src/paa/sandbox/base.py:734-760` — `Sandbox.run(spec) -> SandboxResult` alongside `Sandbox.open(spec)` |
 | Docker + gVisor backend | **one-shot `run()` implemented, honest; `open()` refused for now** | `src/paa/sandbox/docker_backend.py` — `run()` adds `--runtime runsc` only when the daemon reports it and reports `IsolationLevel.VM` only then, else `NAMESPACE`; `DockerSandbox.open()` raises `SandboxError` until a daemon-backed duplex session can be tested. |
 | gVisor container hardening | **already good** | `--read-only`, `--tmpfs /tmp`, `--memory`+`--memory-swap`, `--cpus`, `--pids-limit`, `--cap-drop ALL`, `--security-opt no-new-privileges`, `--network none` |
 | `runsc` on this host | **installed and registered** | `/usr/local/bin/runsc` → `runsc version release-20261012.0` (official release, checksum-verified); `/etc/docker/daemon.json` registers the runtime with `--host-uds=all` (kept for the *sandboxed worker containers* still under gVisor; the daemon itself no longer needs it now that it is off runsc — see §3.14.1). |
@@ -99,7 +99,7 @@ Everything else in this document is plumbing around those two.
    "build the *host boundary* MCP needs, then wire it".
 2. **The `Sandbox` ABC could not express a conversation.** `run()` returns a *total* outcome
    (`SandboxResult`) and closes stdin (`stdin=asyncio.subprocess.DEVNULL` in the Docker
-   backend, `src/paa/sandbox/docker_backend.py:1395`). An MCP stdio server is a duplex pipe held open for the
+   backend, `src/paa/sandbox/docker_backend.py:1404`). An MCP stdio server is a duplex pipe held open for the
    life of a session. This was the single hardest blocker and the reason the plan led
    with a sandbox refactor rather than with a tool registry; `open()` now supplies the
    duplex contract in the ABC (implemented today only by `SubprocessSandbox`, with Docker
@@ -223,7 +223,7 @@ between the runtime and the tool.
 
 ### L5 — Environment & secrets
 
-`build_child_env` (`src/paa/sandbox/base.py:660-714`) builds the child env **from empty**. The host
+`build_child_env` (`src/paa/sandbox/base.py:661-732`) builds the child env **from empty**. The host
 env is never inherited. The plugin manifest declares env vars **by name**
 (`token_env = "ACME_API_KEY"`); the host resolves the *value* at spawn time from
 `os.environ` / `config.dotenv_value` and passes only the named ones.
@@ -912,7 +912,7 @@ The current `MCPClient` is stdio-only. Streamable HTTP needs:
   stream**.
 * A **session id** header (`Mcp-Session-Id`) for correlation.
 * **Server-initiated requests** (`sampling/createMessage`, `roots/list`) must be serviceable.
-  The current client explicitly ignores them (`src/paa/skills/adapters/mcp.py:429-431`). Under stdio that is
+  The current client explicitly ignores them (`src/paa/skills/adapters/mcp.py:430-432`). Under stdio that is
   survivable; under HTTP a server that asks for sampling and gets silence behaves badly.
   → *Open question in §7: implement the server-request side, or declare the runtime a
   "no server-initiated requests" client and refuse servers that need them?*

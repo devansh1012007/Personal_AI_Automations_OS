@@ -5,17 +5,24 @@ Mistral, Fireworks, Perplexity and Azure. The point of the sweep is that each
 platform's *quirk* — base URL, path prefix, auth header shape, Azure's
 ``api-version`` — is exercised against the real request bytes, not asserted in
 the abstract.
+
+The second half of the file pins the missing-credential refusal (issue #144):
+a hosted row whose key is in neither the environment nor the CWD ``.env`` must
+refuse the call before any network I/O, naming the variable and the file —
+everything else here assumes the key is present and asserts the bytes.
 """
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import httpx
 import pytest
 import structlog
 
-from paa.models.base import CompletionRequest, Message
+from paa.config import reset_dotenv_cache
+from paa.models.base import CompletionRequest, Message, ModelUnavailableError
 from paa.models.registry import build_provider, resolve_spec
 
 from .conftest import (
@@ -119,8 +126,6 @@ async def test_platform_error_body_is_redacted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A provider that echoes the key back in a 400 must not leak it onward."""
-    from paa.models.base import ModelUnavailableError
-
     spec = resolve_spec(name)
     monkeypatch.setenv(spec.api_key_env[0], FAKE_KEY)
 
@@ -185,3 +190,164 @@ async def test_a_no_models_listing_platform_answers_405_with_healthy() -> None:
 
     openai = build_provider("openai", client=mock_client(RequestRecorder(method_not_allowed)))
     assert await openai.healthcheck() is False
+
+
+# -- the missing-credential refusal (issue #144) -----------------------------
+
+
+@pytest.fixture
+def no_key_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The issue #144 shape: a CWD with no ``.env`` and no exported key.
+
+    ``cd /tmp/workspace && paa agent ...`` with the keys living in the
+    repository's ``.env``: every credential variable the openai family names
+    resolves to nothing. The dotenv cache is reset on both sides of the test
+    so the absence (or write) of a ``.env`` is never observed by a later test.
+    """
+    monkeypatch.chdir(tmp_path)
+    for variable in ("OPENROUTER_API_KEY", "AZURE_OPENAI_API_KEY", "AZURE_OPENAI_KEY"):
+        monkeypatch.delenv(variable, raising=False)
+    reset_dotenv_cache()
+    yield tmp_path
+    reset_dotenv_cache()
+
+
+def _ping() -> CompletionRequest:
+    return CompletionRequest(messages=(Message.user("ping"),))
+
+
+async def test_a_missing_key_refuses_the_request_before_it_leaves(
+    no_key_cwd: Path,
+) -> None:
+    """The issue's exact repro, in unit form.
+
+    ``build_provider("openrouter")`` with the key in neither the environment
+    nor a CWD ``.env`` used to POST unauthenticated and surface the
+    provider's own 401 — ``No cookie auth credentials found`` — an error
+    naming neither the variable nor the file it should come from. The
+    refusal fires before any network I/O and names both.
+    """
+    recorder = RequestRecorder(lambda _req: openai_chat_response("pong"))
+    provider = build_provider("openrouter", client=mock_client(recorder))
+
+    with pytest.raises(ModelUnavailableError) as excinfo:
+        await provider.complete(_ping())
+
+    message = excinfo.value.message
+    assert "OPENROUTER_API_KEY" in message
+    assert "./.env" in message
+    assert "current working directory" in message
+    assert excinfo.value.details["api_key_env"] == "OPENROUTER_API_KEY"
+    # The load-bearing half of the fix: nothing left the machine.
+    assert recorder.request is None
+
+
+async def test_the_structured_path_refuses_the_same_way(no_key_cwd: Path) -> None:
+    """``complete_structured`` routes through ``complete``, so the refusal
+    covers the structured contract too — a schema does not soften it."""
+    recorder = RequestRecorder(lambda _req: openai_chat_response("{}"))
+    provider = build_provider("openrouter", client=mock_client(recorder))
+
+    with pytest.raises(ModelUnavailableError) as excinfo:
+        await provider.complete_structured(_ping(), _SCHEMA)
+
+    assert "OPENROUTER_API_KEY" in excinfo.value.message
+    assert recorder.request is None
+
+
+async def test_multi_candidate_rows_name_every_candidate(no_key_cwd: Path) -> None:
+    """Azure accepts two spellings of its key; the refusal names both.
+
+    A single-variable message here would tell an operator whose
+    ``AZURE_OPENAI_KEY`` is set that it is unset — wrong, and worse than
+    the 401 it replaced.
+    """
+    recorder = RequestRecorder(lambda _req: openai_chat_response("pong"))
+    provider = build_provider(
+        "azure",
+        model="my-deploy",
+        base_url="https://res.openai.azure.com",
+        client=mock_client(recorder),
+    )
+
+    with pytest.raises(ModelUnavailableError) as excinfo:
+        await provider.complete(_ping())
+
+    message = excinfo.value.message
+    assert "AZURE_OPENAI_API_KEY" in message
+    assert "AZURE_OPENAI_KEY" in message
+    assert excinfo.value.details["api_key_envs"] == ["AZURE_OPENAI_API_KEY", "AZURE_OPENAI_KEY"]
+    assert recorder.request is None
+
+
+async def test_a_key_exported_after_construction_is_used(
+    no_key_cwd: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lookup is per call, not a snapshot taken at build time.
+
+    A provider built keyless while the operator was still exporting the
+    variable must authorise the very next call — pinning the resolution at
+    construction (the old ``spec.resolved_api_key`` behaviour) would keep it
+    keyless until a rebuild nobody knows to perform.
+    """
+    recorder = RequestRecorder(lambda _req: openai_chat_response("pong"))
+    provider = build_provider("openrouter", client=mock_client(recorder))
+    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_KEY)
+
+    await provider.complete(_ping())
+
+    assert recorder.header("authorization") == f"Bearer {FAKE_KEY}"
+
+
+async def test_a_dotenv_written_after_construction_is_used(no_key_cwd: Path) -> None:
+    """ADR-0020's end-to-end, from the call-time side of the resolution.
+
+    A ``.env`` that appears in the CWD after the provider was built is
+    picked up on the next call, because the credential is re-read per
+    request rather than cached in the constructor.
+    """
+    recorder = RequestRecorder(lambda _req: openai_chat_response("pong"))
+    provider = build_provider("openrouter", client=mock_client(recorder))
+
+    (no_key_cwd / ".env").write_text(f"OPENROUTER_API_KEY={FAKE_KEY}\n")
+    reset_dotenv_cache()
+    await provider.complete(_ping())
+
+    assert recorder.header("authorization") == f"Bearer {FAKE_KEY}"
+
+
+async def test_the_environment_wins_over_dotenv_per_call(
+    no_key_cwd: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The two-hop order, asserted on the wire: environment first, then ``.env``."""
+    (no_key_cwd / ".env").write_text("OPENROUTER_API_KEY=from-dotenv\n")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "from-environment")
+    recorder = RequestRecorder(lambda _req: openai_chat_response("pong"))
+    provider = build_provider("openrouter", client=mock_client(recorder))
+
+    await provider.complete(_ping())
+
+    assert recorder.header("authorization") == "Bearer from-environment"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["lmstudio", "llamacpp", "vllm", "tgwebui", "openai_compatible", "ollama_openai"],
+)
+async def test_keyless_local_rows_are_untouched_by_the_refusal(name: str) -> None:
+    """Rows that name no credential variables keep completing with no header.
+
+    The refusal is keyed on the row *naming* variables; the localhost family
+    — and the generic ``openai_compatible`` row — are legitimately keyless
+    and must not inherit it. The row's emptiness is asserted, not assumed,
+    so a future row edit that names a variable moves this pin loudly.
+    """
+    assert resolve_spec(name).api_key_env == ()
+
+    recorder = RequestRecorder(lambda _req: openai_chat_response("local pong"))
+    provider = build_provider(name, client=mock_client(recorder))
+
+    response = await provider.complete(_ping())
+
+    assert response.text == "local pong"
+    assert recorder.header("authorization") is None

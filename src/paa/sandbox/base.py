@@ -33,6 +33,7 @@ import abc
 import enum
 import os
 import posixpath
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Self
@@ -709,6 +710,23 @@ RESERVED_CHILD_ENV: frozenset[str] = frozenset(
 )
 
 
+def child_search_path() -> str:
+    """The ``PATH`` every sandboxed child gets, built without reading the host's.
+
+    On Windows it is derived from ``SystemRoot``; elsewhere it is fixed.
+    """
+    if IS_WINDOWS:
+        system_root = os.environ.get("SYSTEMROOT") or r"C:\Windows"
+        return os.pathsep.join(
+            [
+                f"{system_root}\\system32",
+                system_root,
+                f"{system_root}\\System32\\Wbem",
+            ]
+        )
+    return "/usr/local/bin:/usr/bin:/bin"
+
+
 def build_child_env(
     spec: SandboxSpec,
     *,
@@ -756,17 +774,11 @@ def build_child_env(
         # A minimal PATH derived from SystemRoot rather than the host PATH.
         # The host PATH leaks the shape of the developer's toolchain and can
         # place attacker-writable directories ahead of system ones.
-        env["PATH"] = os.pathsep.join(
-            [
-                f"{system_root}\\system32",
-                system_root,
-                f"{system_root}\\System32\\Wbem",
-            ]
-        )
+        env["PATH"] = child_search_path()
         env["TEMP"] = ws
         env["TMP"] = ws
     else:
-        env["PATH"] = "/usr/local/bin:/usr/bin:/bin"
+        env["PATH"] = child_search_path()
         env["HOME"] = ws
         env["TMPDIR"] = ws
         env["LANG"] = "C.UTF-8"
@@ -926,6 +938,17 @@ class Sandbox(abc.ABC):
         Must never raise: the factory calls it to choose a backend, and a
         healthcheck that throws would take down backend selection itself.
         """
+
+    def python_interpreter(self) -> str:
+        """The Python interpreter a skill entrypoint runs under in this backend.
+
+        The default is the host interpreter, which is right for every backend
+        that executes on the host. A backend that runs commands inside its own
+        image must return an interpreter that exists in that image: the host's
+        ``sys.executable`` is a path the container cannot see, so every run
+        fails before the entrypoint starts.
+        """
+        return sys.executable
 
     async def diagnose(self) -> dict[str, Any]:
         """What the backend can say about itself, for ``paa doctor``.

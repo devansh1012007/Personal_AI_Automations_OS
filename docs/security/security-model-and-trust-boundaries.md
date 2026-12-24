@@ -54,7 +54,7 @@ never decide whether an action is safe** — that decision is deterministic Pyth
 
 ### 5. Sandbox containment (honestly declared)
 
-`IsolationLevel` (`sandbox/base.py:59`) ranks backends honestly:
+`IsolationLevel` (`sandbox/base.py:60`) ranks backends honestly:
 
 | Level | Backend | Real containment? | Stops |
 |---|---|---|---|
@@ -63,14 +63,14 @@ never decide whether an action is safe** — that decision is deterministic Pyth
 | NAMESPACE (2) | WSL, Docker | Yes (process-level) | Plus filesystem visibility, (with `--network=none`) network |
 | VM (3) | Docker + runsc/gVisor | Yes (syscall boundary) | Syscall interception — **not available on target hardware** |
 
-`is_real_containment` is true only at `NAMESPACE` and above (`sandbox/base.py:98`).
+`is_real_containment` is true only at `NAMESPACE` and above (`sandbox/base.py:99`).
 The subprocess backend runs as the **same OS user** with the same network stack;
 it is "a guard against a confused agent, not a hostile one" (`sandbox/base.py:26`).
 
 ### 6. Workspace jail
 
 `resolve_workspace` / `assert_inside_workspace` resolve paths (collapse `..`,
-follow symlinks) and confine writes to one directory (`sandbox/base.py:610`,
+follow symlinks) and confine writes to one directory (`sandbox/base.py:611`,
 `:628`). Comparison on resolved paths defeats `..`/symlink escapes.
 
 ### 7. Environment allowlist (no ambient secret leakage)
@@ -78,8 +78,8 @@ follow symlinks) and confine writes to one directory (`sandbox/base.py:610`,
 `build_child_env` builds the child environment from empty; it never inherits
 `os.environ` by copy-and-delete. Only minimal OS bootstrap keys (`PATH`,
 `SystemRoot`, ...) plus the caller's explicit `spec.env` allowlist
-(`sandbox/base.py:660`). `SandboxSpec._reject_ambient_env_smell` trips on
-`env=dict(os.environ)` (`sandbox/base.py:338`).
+(`sandbox/base.py:661`). `SandboxSpec._reject_ambient_env_smell` trips on
+`env=dict(os.environ)` (`sandbox/base.py:339`).
 
 ### 8. AST pre-scan (deny-by-default)
 
@@ -104,18 +104,18 @@ short-circuits on CRITICAL or structural failure; never acts on "mostly valid"
 
 `PolicyRiskAgent` (`agents/policy.py`):
 - Permissions: every declared `required_permissions` must be granted by the
-  active `PermissionMode`; unknown permission → block (`policy.py:174`).
+  active `PermissionMode`; unknown permission → block (`policy.py:177`).
 - LOCKDOWN: network patterns and `NET_EGRESS`/`EXTERNAL_WRITE` declarations
-  blocked regardless of what the plan declares (`policy.py:194`).
+  blocked regardless of what the plan declares (`policy.py:197`).
 - SAFE: irreversible operations (`rm -rf`, `DROP TABLE`, `git push --force`,
-  …) hard-blocked (`policy.py:250`, `_IRREVERSIBLE_PATTERNS`).
+  …) hard-blocked (`policy.py:413`, `_IRREVERSIBLE_PATTERNS`).
 - Paths: forbidden write roots (`/etc`, `/usr`, `C:\Windows`, …) and `..`
-  traversal blocked (`policy.py:222`).
+  traversal blocked (`policy.py:225`).
 - Operator rules (regex) from `hot_serving_policy_rules`; malformed rules
   logged and skipped (fail open on a *single* rule, not the whole gate)
-  (`policy.py:243`).
+  (`policy.py:406`).
 - Anti-goals: cosine similarity ≥ 0.82 (vector) or phrase match (fallback)
-  blocks the task (`policy.py:262`).
+  blocks the task (`policy.py:425`).
 - Risk score [0,1] decides human-gate need; `always_gate_risk_profile=0.90`
   (`config.py:400`).
 
@@ -143,7 +143,7 @@ correlations (`delegation.py:167`).
 
 `max_capture_bytes` (default 8 MiB) bounds stdout/stderr captured from a
 sandbox to prevent RAM exhaustion through the pipe; output beyond the cap is
-dropped but the pipe is still drained (`config.py:495`, `subprocess_
+dropped but the pipe is still drained (`config.py:613`, `subprocess_
 backend.py` `_read_capped`).
 
 ### 14. Human gates cannot be auto-cleared
@@ -162,7 +162,7 @@ backend.py` `_read_capped`).
 | User ↔ API | Loopback bind enforced at startup | Yes (config.py:436) |
 | Ledger ↔ tampering | Hash chain, verify_chain | Yes (ledger/) |
 | Skill ↔ secrets | Bound SecretProxy; PERM_SECRET_READ check | Yes (skills/secrets.py) |
-| Operator ↔ policy rules | Regex rules in DB; malformed rules skipped | Yes (policy.py:234) |
+| Operator ↔ policy rules | Regex rules in DB; malformed rules skipped | Yes (policy.py:397) |
 
 ## Known limitations (not vulnerabilities — candid disclosure)
 
@@ -184,7 +184,7 @@ backend.py` `_read_capped`).
   but not verified to be emitted in all paths.
 - **Provider API keys in `.env`** are read by `dotenv_value` without
   `os.environ`, but the process environment may still contain them if exported
-  by the user (`config.py:1416`).
+  by the user (`config.py:1568`).
 - **`EvalProvider`/`EchoProvider` cannot drive a plan** — its minimal-schema
   output isn't a plan; this is a correctness property, not a security control
   (`AGENTS.md:215`).
