@@ -449,19 +449,33 @@ class TestRejectionReasonIntegrity:
                 "'api works' in the workspace root.",
                 workspace_path=str(workspace),
             )
-            # The goal names a dotted artifact, so the keyword expander
-            # makes it a required slot the empty memory cannot fill — the
-            # same context-density park the issue's repro hit. Approve it,
-            # exactly as the reporter's flow did, then drive to terminal.
+            # The repro's original form parked this task first: the goal
+            # names a dotted artifact, which the keyword expander promoted
+            # to a required memory slot — a vacancy empty memory could
+            # never fill — so the context-density gate opened and a human
+            # approved it before the drive continued. That park was the
+            # #207 bug (PR #230, synced into this branch by the main
+            # merges): since the fix the expander infers slots only from
+            # snake_case tokens — a predicate's one resolvable shape — so
+            # "api-marker.txt" stays a search term and the density gate
+            # never opens. The drive now runs straight to its terminal
+            # verdict, and the point under test is unchanged: every
+            # refusal on that drive has to carry its recorded reason.
             first = await rt.run(cid)
-            assert first.phase is TaskPhase.AWAITING_HUMAN
-            await rt.orchestrator.clear_human_gate(cid, approved=True)
-            outcome = await rt.run(cid)
+            # The honest-artifact rule still refuses the stdout-less step
+            # (Stage 2's policy question is deliberately open); the FAILED
+            # phase documents the not-fixed half of the issue honestly.
+            assert first.phase is TaskPhase.FAILED
 
-            # The honest-artifact rule still refuses (Stage 2's policy
-            # question is deliberately open); the phase documents the
-            # not-fixed half of the issue honestly.
+            # Terminal is idempotent: the second run returns the same
+            # verdict without re-executing anything (no model call) or
+            # re-emitting anything (no new ledger row).
+            events_after_first = await rt.ledger.read_correlation(cid)
+            calls_after_first = model.call_count
+            outcome = await rt.run(cid)
             assert outcome.phase is TaskPhase.FAILED
+            assert await rt.ledger.read_correlation(cid) == events_after_first
+            assert model.call_count == calls_after_first
 
             events = await rt.ledger.read_correlation(cid)
             failures = [

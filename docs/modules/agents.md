@@ -130,7 +130,7 @@ from DB (:243), anti-goals (cosine ≥0.82 or phrase match, `:270`). Risk score
 - Critic deterministic failure → short-circuits, no model call
   (`reasoning.py:226`).
 - Policy block → `POLICY_BLOCKED`/`SECURITY_VIOLATION` event; terminal phase
-  (`src/paa/pipelines/builtin.py:418`).
+  (`src/paa/pipelines/builtin.py:620-627`).
 - Step exhaustion → `PaaError` → `EXECUTION_FAILED` (`src/paa/pipelines/builtin.py:826`).
 
 ## Modification impact

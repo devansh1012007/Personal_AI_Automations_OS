@@ -221,10 +221,10 @@ Inspected by targeted search (not line-by-line): `src/paa/ledger/events.py`, `sr
 - Confidence: confirmed
 - Category: robustness/ops
 - Component: `paa.runtime` / `paa.storage.graph`
-- Location: `src/paa/storage/graph/base.py:319-321` ("safe to call at boot"), `src/paa/storage/graph/sqlite_backend.py:138-158` (the check's stated purpose is failing early), `src/paa/storage/graph/kuzu_backend.py:151-158` (pay DDL cost up front); `src/paa/runtime.py:1621` builds the store, nothing calls `ensure_schema` on it (grep-verified; only tests call it)
+- Location: `src/paa/storage/graph/base.py:319-321` ("safe to call at boot"), `src/paa/storage/graph/sqlite_backend.py:138-158` (the check's stated purpose is failing early), `src/paa/storage/graph/kuzu_backend.py:151-158` (pay DDL cost up front); `src/paa/runtime.py:1507` builds the store, nothing calls `ensure_schema` on it (grep-verified; only tests call it)
 - Root cause: boot wiring omitted the call; kuzu self-heals because every `_batch` runs `_connect_sync` -> DDL (`kuzu_backend.py:191-217`), so behavior is unaffected — but the SQLite backend's misconfigured-database diagnostic never runs, and the failure it exists to prevent ("no such table" mid-traversal) arrives late instead.
 - Trigger: graph store pointed at an unmigrated database.
-- Expected: `await graph_store.ensure_schema()` at boot, next to the vector store's `ensure_rfc_collections()` (`runtime.py:650-656`), which *does* run.
+- Expected: `await graph_store.ensure_schema()` at boot, next to the vector store's `ensure_rfc_collections()` (`runtime.py:1500-1506`), which *does* run.
 - Actual: absent.
 - Impact: cosmetic today; the error the method was written to improve is reachable only through the same silent-warning path.
 - Recommended fix: call it in `_try_graph` inside the existing try/except (a failure then downgrades to `graph_store=None`, consistent with the factory's degrade-never-raise rule).
