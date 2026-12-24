@@ -46,6 +46,7 @@ from paa.tui.chat.errors import (
     ErrorKind,
     microcopy,
 )
+from paa.tui.chat.render import TerminalSanitizer
 from paa.tui.chat.screens import (
     ChatScreen,
     ConsoleScreen,
@@ -342,6 +343,249 @@ async def test_utility_screens_render_honestly_before_setup_finishes(
         ) or "no Python frames"
         details.append(f"{task.get_name()}: {task.get_coro()!r}; stack: {location}")
     assert not details, "async tasks survived ChatApp.run_test():\n" + "\n".join(details)
+
+
+# ---------------------------------------------------------------------------
+# Issue #125: the live stream is sanitize-once and append-only. The counters
+# are characters fed through TerminalSanitizer.feed (sanitize() and the
+# per-turn sink share it) — measured work, not wall-clock, so a slow box
+# cannot flake the complexity contract.
+# ---------------------------------------------------------------------------
+
+
+class _ScriptedTurnsModel:
+    """Serves one scripted chunk list per reply, paced in wall-clock time.
+
+    The pacing is the point: real sleeps put the app's flush gate on the
+    0.5 s time-gate — the pre-fix O(n²) shape — where a sleep(0)-paced
+    stream would ride the doubling char-gate and only show ~3n. ``park_on``
+    parks that turn's reply before returning (30 s) so a test can observe
+    the *live* block and then Esc it.
+    """
+
+    def __init__(
+        self, turns: list[list[str]], *, pace: float, park_on: int | None = None
+    ) -> None:
+        self._turns = list(turns)
+        self._pace = pace
+        self._park_on = park_on
+        self._turn_index = -1
+
+    async def reply(self, prompt: str, *, on_delta: Any) -> ChatReply:
+        self._turn_index += 1
+        chunks = self._turns[self._turn_index]
+        for chunk in chunks:
+            await asyncio.sleep(self._pace)
+            if on_delta is not None:
+                await on_delta(chunk)
+        if self._turn_index == self._park_on:
+            await asyncio.sleep(30.0)
+        text = "".join(chunks)
+        return ChatReply(text=text, tokens_used=max(1, len(text) // 4))
+
+
+class _DriftingModel:
+    """Streams a suffix that differs from the ledger's authoritative reply."""
+
+    async def reply(self, prompt: str, *, on_delta: Any) -> ChatReply:
+        await asyncio.sleep(0.05)
+        if on_delta is not None:
+            await on_delta("drifted suffix " * 5)
+        return ChatReply(text="the authoritative ledger reply", tokens_used=7)
+
+
+def _wired(
+    ledger: LedgerStore, db: Database, paa_home: Path, tmp_path: Path, model: Any
+) -> ChatWiring:
+    """The standard wiring with one injected model seam."""
+    return ChatWiring.from_parts(
+        ledger=ledger,
+        db=db,
+        creator=MemoryCreator(db),
+        settings=ChatSettings(),
+        signals=SignalRepository(db, ContentAddressedStore(tmp_path / "cold")),
+        home=paa_home,
+        permission_mode=PermissionMode.ASK,
+        model=model,
+    )
+
+
+async def _turn_done(app: ChatApp, pilot: Any, turn_task: asyncio.Task[None]) -> None:
+    """Pump the pilot until the turn task settles (or the deadline fails it)."""
+    deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        await pilot.pause()
+        if turn_task.done():
+            return
+    pytest.fail("turn task did not finish within the timeout")
+
+
+async def test_the_live_stream_sanitizes_each_delta_once(
+    paa_home: Path,
+    db: Database,
+    ledger: LedgerStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #125: a turn's sanitize work is O(n), not O(n x flushes).
+
+    A 1440-char reply in 12-char deltas paced at 25 ms (the flushes mix the
+    doubling char-gate with the 0.5 s time-gate — ~9 flushes for the turn);
+    pre-fix, every flush re-sanitized the whole accumulated text (~4x n over
+    the turn — the quadratic the issue filed), while the fix feeds each
+    delta through one per-turn sanitizer and appends only clean suffixes.
+    The counter is zeroed at the turn's own door (``send_turn``), so the
+    setup-time echo notice is out of the accounting: what is left is the
+    deltas once, the authoritative finalize once, and the one-shot
+    sanitizes of the prompt and the completion note — 2n plus a fixed,
+    n-independent overhead, asserted with slack.
+    """
+    chunk = "0123456789ab"
+    n = len(chunk) * 120
+    fed = {"chars": 0}
+    original_feed = TerminalSanitizer.feed
+
+    def counting_feed(sanitizer: TerminalSanitizer, delta: str) -> str:
+        fed["chars"] += len(delta)
+        return original_feed(sanitizer, delta)
+
+    monkeypatch.setattr(TerminalSanitizer, "feed", counting_feed)
+    model = _ScriptedTurnsModel([[chunk] * 120], pace=0.025)
+    app = ChatApp(_wired(ledger, db, paa_home, tmp_path, model))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+
+        fed["chars"] = 0  # the turn's door: setup notes are out of scope
+        await app.send_turn("count the sanitize work")
+        turn_task = app._turn_task
+        assert turn_task is not None
+        await _turn_done(app, pilot, turn_task)
+
+        assert ("assistant", chunk * 120) in chat.stream.messages()
+
+    assert fed["chars"] <= 2 * n + 200
+
+
+async def test_the_stream_sanitizer_is_per_turn(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """A turn ending mid-escape never leaks sanitizer state into the next turn.
+
+    Turn 1's reply ends inside a CSI sequence, so the per-turn sanitizer is
+    mid-state when the turn completes (and is discarded with the sink);
+    turn 2 then streams the sequence's continuation ``31m`` — with leaked
+    state it would be swallowed as CSI payload, with a per-turn parser it
+    renders as literal text on the live block.
+    """
+    model = _ScriptedTurnsModel(
+        [["a\x1b["], ["31m", "padding " * 11]], pace=0.05, park_on=1
+    )
+    app = ChatApp(_wired(ledger, db, paa_home, tmp_path, model))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+
+        await app.send_turn("first turn ends mid escape")
+        turn_task = app._turn_task
+        assert turn_task is not None
+        await _turn_done(app, pilot, turn_task)
+        assert ("assistant", "a") in chat.stream.messages()
+
+        await app.send_turn("second turn streams the continuation")
+        turn_task = app._turn_task
+        assert turn_task is not None
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if chat.stream._blocks[-1].text.startswith("31m"):
+                break
+        assert chat.stream._blocks[-1].text.startswith("31m")
+
+        await pilot.press("escape")  # the parked turn: stop it
+        await _turn_done(app, pilot, turn_task)
+
+
+async def test_cancel_mid_escape_keeps_the_partial_text_without_leaking_state(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """Esc mid-escape: the partial text stays — un-flushed deltas included.
+
+    The stream ends inside a CSI sequence and below the flush threshold, so
+    nothing has rendered yet; the cancel path must flush the clean text
+    before stopping the block (the ledger attests exactly that partial
+    reply, the screen shows it) — and turn 2 proves no state leaked through
+    the cancellation into the continuation. The Esc waits for the delta to
+    reach the sink first: the turn task starts with the recall/bundle phase,
+    so a same-tick Esc would cancel before any delta ever streamed.
+    """
+    model = _ScriptedTurnsModel(
+        [["safe text\x1b["], ["31m", "padding " * 11]], pace=0.05, park_on=0
+    )
+    app = ChatApp(_wired(ledger, db, paa_home, tmp_path, model))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+
+        await app.send_turn("cancel me mid escape")
+        turn_task = app._turn_task
+        assert turn_task is not None
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if app._stream_buf:  # the delta is sanitized in, un-flushed
+                break
+        assert app._stream_buf == ["safe text"]
+        await pilot.press("escape")
+        await _turn_done(app, pilot, turn_task)
+        assert ("assistant", "safe text") in chat.stream.messages()
+
+        await app.send_turn("the continuation after the cancel")
+        turn_task = app._turn_task
+        assert turn_task is not None
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if _turn_two_assistant(chat).text.startswith("31m"):
+                break
+        assert _turn_two_assistant(chat).text.startswith("31m")
+
+        await pilot.press("escape")
+        await _turn_done(app, pilot, turn_task)
+
+
+def _turn_two_assistant(chat: ChatScreen) -> Any:
+    """Turn 2's assistant block — robust to system notes appended after it."""
+    return [b for b in chat.stream._blocks if b.role == "assistant"][-1]
+
+
+async def test_finalize_streaming_replaces_the_streamed_text_with_the_ledger_reply(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """The ledger's reply is authoritative: incremental drift corrects once.
+
+    Regression guard for the append-only path (passes pre-fix as well):
+    whatever the suffixes accumulated, ``finalize_streaming(result.reply)``
+    is the single writer of the final text — the property the incremental
+    path leans on.
+    """
+    app = ChatApp(_wired(ledger, db, paa_home, tmp_path, _DriftingModel()))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+
+        await app.send_turn("show me authority")
+        turn_task = app._turn_task
+        assert turn_task is not None
+        await _turn_done(app, pilot, turn_task)
+
+        messages = chat.stream.messages()
+        assert ("assistant", "the authoritative ledger reply") in messages
+        assert not any("drifted" in text for _, text in messages)
 
 
 async def test_enter_before_setup_refuses_visibly_and_keeps_the_text(

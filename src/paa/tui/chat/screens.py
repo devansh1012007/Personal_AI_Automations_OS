@@ -505,6 +505,14 @@ class LedgerScreen(Screen[None]):
 
     SCREEN_NAME: Final[str] = "ledger"
 
+    #: The display cap for the ledger table (issue #125): the *filter* runs
+    #: over the whole cached lineage, but the fill is bounded to the newest
+    #: matching rows so a multi-thousand-event session costs O(cap)
+    #: ``add_row`` calls on the event loop, not O(lineage) — the same
+    #: honest-degrade shape as the runner's ``page_size=1_000`` scan window
+    #: and the transcript's ``_RESUME_WINDOW``.
+    DISPLAY_CAP: Final[int] = 1_000
+
     BINDINGS: ClassVar[list[BindingType]] = [
         _BACK_BINDING,
         Binding("r", "refresh", "refresh", show=False),
@@ -560,7 +568,16 @@ class LedgerScreen(Screen[None]):
         self._render_filtered_events()
 
     def _render_filtered_events(self) -> None:
-        """Apply the current filter to cached, already-verified events."""
+        """Apply the current filter to cached, already-verified events.
+
+        The filter itself is complete — it runs over the whole cached
+        lineage, never a windowed prefix — but the fill is capped at
+        ``DISPLAY_CAP`` newest matching rows with one honest trailing row
+        that says exactly how many older matching rows are hidden (issue
+        #125): the badge keeps the true total, the newest tail is what an
+        operator is chasing, and a `r` refresh re-reads the cache when the
+        older rows are actually needed.
+        """
         if not self._ledger_loaded or self._verification_cache is None:
             return
         ok, problems = self._verification_cache
@@ -576,16 +593,31 @@ class LedgerScreen(Screen[None]):
         needle = self.query_one("#ledger-filter", Input).value.strip().upper()
         table = self.query_one("#ledger-table", DataTable)
         table.clear()
-        for event in events:
-            kind = event.event_type.value
-            if needle and needle not in kind:
-                continue
+        # Ledger order is state_version ascending (oldest first), so the
+        # *newest* matching rows are the tail of the list.
+        matching = [
+            event for event in events if not needle or needle in event.event_type.value
+        ]
+        shown = matching[-self.DISPLAY_CAP :]
+        for event in shown:
             table.add_row(
                 str(event.state_version),
-                Text(kind),
+                Text(event.event_type.value),
                 Text((event.discriminator or "")[:24]),
                 event.recorded_at.strftime("%H:%M:%S"),
                 (event.event_hash or "")[:8],
+            )
+        hidden = len(matching) - len(shown)
+        if hidden:
+            table.add_row(
+                "",
+                Text(
+                    f"… {hidden} older matching events not shown — "
+                    "narrow the filter or press r"
+                ),
+                "",
+                "",
+                "",
             )
 
     async def action_refresh(self) -> None:

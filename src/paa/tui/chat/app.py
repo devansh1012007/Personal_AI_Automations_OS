@@ -75,7 +75,7 @@ from paa.tui.chat.errors import (
     microcopy,
 )
 from paa.tui.chat.journal import Journal, journal_for_home
-from paa.tui.chat.render import TerminalSanitizer, sanitize
+from paa.tui.chat.render import TerminalSanitizer
 from paa.tui.chat.screens import (
     ChatScreen,
     ConsoleScreen,
@@ -960,10 +960,16 @@ class ChatApp(App[None]):
     # -- system lines and drafts ------------------------------------------------
 
     def system_line(self, text: str) -> None:
-        """One dim note in the stream (recalls, denials, journal notes)."""
+        """One dim note in the stream (recalls, denials, journal notes).
+
+        No pre-``sanitize`` here (issue #125's sanitize-once discipline): the
+        widget's ``system_line`` is the door for full-text entries and
+        neutralises once — an app-level pre-pass walked every character a
+        second time for nothing.
+        """
         chat = self.chat_screen
         if chat is not None:
-            chat.stream.system_line(sanitize(text))
+            chat.stream.system_line(text)
 
     def note_draft(self, text: str) -> None:
         """Debounced (250 ms) draft persistence — input survives a crash."""
