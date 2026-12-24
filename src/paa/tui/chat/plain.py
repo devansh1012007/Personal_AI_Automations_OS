@@ -38,6 +38,7 @@ import time
 import uuid
 from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import Future
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from rich.console import Console
@@ -101,6 +102,13 @@ _RAIL_FACT_LIMIT: Final[int] = 12
 #: readline history bound, when the platform provides readline.
 _HISTORY_LINES: Final[int] = 500
 
+#: Where the plain surface's readline history lives — under PAA_HOME, as
+#: terminal comfort state rather than substrate state. The cold lake keeps
+#: the transcript verbatim already, so this file adds no data class, but it
+#: is plaintext, un-rotated and un-attested: it exists so the next run's ↑
+#: recalls what this run typed, and nothing else.
+_HISTORY_FILE: Final = "chat_history"
+
 #: Silence a provider call may own before the reply line says it is waiting:
 #: a first delta inside the window (the offline echo, a warm provider) keeps
 #: the line clean; past it, the wait is owned on the same line (issue #53).
@@ -110,13 +118,18 @@ _THINKING_AFTER_SECONDS: Final[float] = 0.3
 _THINKING_PREFIX: Final = "thinking… "
 
 
-def _prime_readline() -> bool:
+def _prime_readline(home: Path | None) -> bool:
     """Enable readline line-editing for ``input()`` when the platform has it.
-
     Importing :mod:`readline` is what wires the GNU hooks into ``input()`` —
-    there is nothing to call for the editing itself; the one call here bounds
-    the history so a long session cannot eat memory. Returns whether the
-    editing is active (Windows without pyreadline: it is not).
+    there is nothing to call for the editing itself; the calls here bound the
+    history so a long session cannot eat memory and bind Tab to the plain
+    slash set's completer. Returns whether the editing is active (Windows
+    without pyreadline: it is not).
+
+    With a home, the previous run's history file (``_HISTORY_FILE``) is
+    folded in at boot so ↑ recalls across runs, not just within one; a
+    missing file is simply a first run. The exit-side counterpart is
+    :func:`_write_history`, called from :meth:`PlainChat.run`'s finally.
     """
     try:
         import readline
@@ -124,7 +137,49 @@ def _prime_readline() -> bool:
         return False
     with contextlib.suppress(Exception):
         readline.set_history_length(_HISTORY_LINES)
+        readline.set_completer(_slash_completer)
+        readline.parse_and_bind("tab: complete")
+    if home is not None and (home / _HISTORY_FILE).is_file():
+        # A history file that predates the length cap or grew past it loads
+        # whole; the cap bounds what this run writes back out.
+        with contextlib.suppress(OSError):
+            readline.read_history_file(str(home / _HISTORY_FILE))
     return True
+
+
+def _write_history(home: Path | None) -> None:
+    """Persist the edited history for the next run (run()'s exit side).
+
+    Writing the whole bounded history — never appending to the file that was
+    loaded at boot — keeps a run's exit idempotent: load-then-append would
+    grow the file by its own length every run. A failed write is not the
+    operator's problem at exit (read-only PAA_HOME, vanished directory): the
+    REPL leaves quietly either way, and the ledger keeps every turn.
+    """
+    if home is None:
+        return
+    try:
+        import readline
+    except ImportError:  # pragma: no cover — platform-specific
+        return
+    with contextlib.suppress(OSError):
+        readline.write_history_file(str(home / _HISTORY_FILE))
+
+
+def _slash_completer(text: str, state: int) -> str | None:
+    """Tab-completion over the plain slash set, offered only after a ``/``.
+
+    readline calls this with ``state`` counting 0, 1, 2 … until it returns
+    ``None`` — the classic generator-shaped protocol. A buffer without the
+    leading slash completes nothing: a message is not a command, and
+    offering the slash set while the operator types prose would be noise.
+    The candidates are exactly :data:`PLAIN_SLASH_COMMANDS`'s keys, so what
+    Tab offers is what ``/help`` lists — one source, no drift.
+    """
+    if not text.startswith("/"):
+        return None
+    matches = sorted(name for name in PLAIN_SLASH_COMMANDS if name.startswith(text))
+    return matches[state] if state < len(matches) else None
 
 
 class PlainChat:
@@ -166,7 +221,7 @@ class PlainChat:
             model=self._wiring.settings.model,
             policy=self._wiring.permission_mode.value,
         )
-        readline_active = _prime_readline()
+        readline_active = _prime_readline(self._wiring.home)
         try:
             try:
                 self._submit(self._setup_session()).result()
@@ -206,6 +261,7 @@ class PlainChat:
                 "with paa chat --session <id>"
             )
             self._journal.log("ui.exit", surface="plain")
+            _write_history(self._wiring.home)
 
     # -- loop bridge -------------------------------------------------------------
 
@@ -686,7 +742,9 @@ class PlainChat:
             "type a message; /help for commands; Ctrl+C stops a streaming "
             "reply; Ctrl+D leaves"
         )
-        if not readline_active:
+        if readline_active:
+            hints += "; Tab completes the slash set"
+        else:
             hints += " (no readline on this terminal)"
         self._print_dim(hints)
 

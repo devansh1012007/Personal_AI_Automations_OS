@@ -701,3 +701,117 @@ def test_plain_rail_statement_matches_the_shared_truncation_of_the_tui_bound(
     for source in ("x" * 40, "界" * 40):
         statement = _rail_statement(loop_thread, monkeypatch, source)
         assert statement == truncate_cells(source, RAIL_STATEMENT_WIDTH)
+
+
+# ---------------------------------------------------------------------------
+# Issue #122's readline wins: history persists across runs under PAA_HOME,
+# and Tab completes the plain slash set. Both are terminal comfort state —
+# in-memory editing already worked in-session; nothing crossed runs before.
+# ---------------------------------------------------------------------------
+
+
+def test_readline_history_persists_across_runs_under_paa_home(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """One run writes the history file; the next boots from it, idempotently.
+
+    The exit write is the whole bounded history, never an append: the second
+    run loads the line at boot and writes it back exactly once — a
+    load-then-append design would grow the file by its own length every run.
+    """
+    readline = pytest.importorskip("readline")
+    if not hasattr(readline, "clear_history"):  # pragma: no cover — GNU-only
+        pytest.skip("readline.clear_history is GNU readline only")
+
+    def loaded_lines() -> list[str]:
+        """What a boot would fold in, measured through readline itself.
+
+        The file's on-disk format escapes spaces (``\040``) and is not the
+        contract; the lines the next run's ``read_history_file`` hands back
+        are.
+        """
+        readline.clear_history()
+        readline.read_history_file(str(tmp_path / "chat_history"))
+        return [
+            readline.get_history_item(i + 1)
+            for i in range(readline.get_current_history_length())
+        ]
+
+    wiring = _FakeWiring(_FoldingService())
+    wiring.home = tmp_path
+    buffer = StringIO()
+    console = Console(file=buffer, width=120, markup=False, force_terminal=False)
+    readline.clear_history()
+    try:
+        readline.add_history("persisted prompt")
+        chat = PlainChat(wiring, loop_thread, journal=Journal(None), console=console)
+        _feed(monkeypatch, ["/quit"])
+        chat.run()
+
+        assert (tmp_path / "chat_history").is_file()
+        assert loaded_lines() == ["persisted prompt"]
+
+        readline.clear_history()
+        chat2 = PlainChat(wiring, loop_thread, journal=Journal(None), console=console)
+        _feed(monkeypatch, ["/quit"])
+        chat2.run()
+
+        # The second run loaded the line at boot and wrote the whole history
+        # back exactly once — a load-then-append design would have grown it.
+        assert loaded_lines() == ["persisted prompt"]
+    finally:
+        readline.clear_history()
+
+
+def test_readline_history_stays_absent_without_a_home(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A wiring without a home (the test fakes, and nothing real) writes no file.
+
+    The REPL's contract is comfort state *under PAA_HOME* — a stray file in
+    the process CWD would be a different, undeclared contract.
+    """
+    pytest.importorskip("readline")
+
+    chat = _chat(loop_thread, _FoldingService())  # _FakeWiring.home is None
+    _feed(monkeypatch, ["/quit"])
+    monkeypatch.chdir(tmp_path)
+    chat.run()
+
+    assert not (tmp_path / "chat_history").exists()
+
+
+def test_slash_completer_offers_only_the_plain_slash_set() -> None:
+    """Tab completes the slash set, and only the slash set.
+
+    readline's protocol walks ``state`` 0..n until ``None``; a buffer that
+    is not slash-led completes nothing — a message is not a command.
+    """
+    from paa.tui.chat.plain import _slash_completer
+
+    assert _slash_completer("/m", 0) == "/memory"
+    assert _slash_completer("/m", 1) == "/model"
+    assert _slash_completer("/m", 2) is None
+    # The full set for the bare slash, /help first (sorted, deterministic).
+    offers = [_slash_completer("/", state) for state in range(8)]
+    assert offers == [
+        "/help",
+        "/memory",
+        "/model",
+        "/new",
+        "/quit",
+        "/sessions",
+        None,
+        None,
+    ]
+    assert _slash_completer("hello there", 0) is None
+    assert _slash_completer("", 0) is None
+
+
+def test_prime_readline_registers_the_completer_and_binds_tab() -> None:
+    """_prime_readline wires the completer into the live readline instance."""
+    readline = pytest.importorskip("readline")
+    from paa.tui.chat.plain import _prime_readline, _slash_completer
+
+    assert _prime_readline(None) is True
+    assert readline.get_completer() is _slash_completer
