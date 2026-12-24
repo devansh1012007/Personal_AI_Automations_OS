@@ -146,7 +146,7 @@ Not reviewed (delegated to their owning agents, cited only where cross-cutting):
 - Trigger: one long-running chat session (thousands of messages/notes); every streamed reply.
 - Expected: per-flush UI work bounded (constant or O(log n)); resident memory bounded or trimmable.
 - Actual: with n blocks, each ~30 ms flush is O(n) twice in Python; a session with 10k blocks does ~660k list operations per second of streaming, and memory holds every message text until `/new` or session switch (`clear()` at widgets.py:291-294).
-- Impact: streaming replies get visibly laggier as the conversation grows, and a long-running session's RSS grows without bound on a 4 GB host. The resume path is correctly bounded (`_RESUME_WINDOW = 500`, src/paa/tui/chat/app.py:123) — only the live session is exposed.
+- Impact: streaming replies get visibly laggier as the conversation grows, and a long-running session's RSS grows without bound on a 4 GB host. The resume path is correctly bounded (`_RESUME_WINDOW = 500`, src/paa/tui/chat/app.py:127) — only the live session is exposed.
 - Recommended fix: store the streaming block's index at append instead of `index()`; replace the per-flush prefix-sum fix-up with per-block counts and lazy absolute offsets; optionally trim blocks beyond a window with an elision marker.
 - Missing test: a widget test asserting `_refresh_block` performs no `list.index` scan and no O(n) loop as block count grows (or a profile assertion at 5k blocks).
 
