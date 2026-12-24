@@ -37,6 +37,7 @@ __all__ = [
     "configure_logging",
     "get_correlation_id",
     "get_trace_id",
+    "quiet_for_conversation",
     "set_trace_id",
 ]
 
@@ -138,6 +139,17 @@ def configure_logging(
     logging.basicConfig(
         level=level, format="%(message)s", stream=stream or sys.stderr, force=True
     )
+
+
+def quiet_for_conversation(settings: Any) -> None:
+    """Keep INFO chatter (HTTP status lines, event logs) out of a chat (#55).
+
+    Warnings and errors still print. ``log_level=DEBUG`` leaves everything on.
+    """
+    resolved = getattr(settings, "observability", settings)
+    if str(getattr(resolved, "log_level", "INFO")).upper() == "DEBUG":
+        return
+    configure_logging(resolved.model_copy(update={"log_level": "WARNING"}))
 
 
 def _supports_colour(stream: Any) -> bool:

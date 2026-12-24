@@ -761,8 +761,8 @@ def test_the_gvisor_override_does_not_put_the_daemon_under_runsc() -> None:
         "the gvisor override no longer explains the embedded-DNS limitation "
         "that keeps the daemon off runsc"
     )
-    assert re.search(r"^\s*#\s*runtime: runsc\s*$", text, re.MULTILINE), (
-        "the commented `runtime: runsc` escape hatch is gone from the gvisor "
+    assert re.search(r"^\s*#\s*runtime: runsc-uds\s*$", text, re.MULTILINE), (
+        "the commented `runtime: runsc-uds` escape hatch is gone from the gvisor "
         "override — restore it, commented, so the re-enable path is visible"
     )
 

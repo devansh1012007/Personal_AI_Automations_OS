@@ -315,3 +315,41 @@ class TestAFailedRun:
         assert row.trace_id == spans[0].trace_id
         assert row.is_finished
         assert row.exit_code == 1
+
+    async def test_a_stub_composition_is_not_a_clean_success_row(
+        self, runtime: Runtime
+    ) -> None:
+        """A recorded-not-executed composition closes the row as a failure.
+
+        A well-formed manager decomposition whose every child is served by
+        the host's shared stub runner table returns *without raising* —
+        the dispatch's except-walk never sees it — and only COMPLETED
+        closes the row as a success on this door. The stub's word is the
+        host-only ``not_implemented`` (#106): the span names it and the
+        run row closes ``exit_code=1``. Before the honest word existed
+        the stub reported ``completed`` and this row closed 0 — the exact
+        "unexecuted work read as success" the issue names, on the
+        run-record door.
+        """
+        cid = await runtime.submit(
+            json.dumps(
+                {"delegations": [{"pipeline": "builtin.chat", "goal": "say hi"}]}
+            ),
+            pipeline="builtin.manager",
+        )
+
+        result = await runtime.run(cid)
+        assert result.status is PipelineStatus.NOT_IMPLEMENTED
+
+        # -- the span: the aggregate's own honest word ----------------------
+        spans = _spans_for(runtime, cid)
+        assert [s.name for s in spans] == ["task.run"]
+        assert spans[0].attributes["outcome.phase"] == "not_implemented"
+
+        # -- the row: closed as a failure, joined by the same trace id ------
+        rows = await runtime.runs.query_runs(correlation_id=cid)
+        assert len(rows) == 1
+        row = rows[0]
+        assert row.trace_id == spans[0].trace_id
+        assert row.is_finished
+        assert row.exit_code == 1

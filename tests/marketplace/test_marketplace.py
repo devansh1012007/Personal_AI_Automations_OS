@@ -13,11 +13,13 @@ from typing import Any
 
 import pytest
 import structlog.testing
+from hypothesis import given
+from hypothesis import strategies as st
 
 from paa.core.types import PermissionMode
 from paa.marketplace.installer import InstallGate, PackageInstaller
 from paa.marketplace.package import PackageError, PackageManifest, SkillPackage
-from paa.marketplace.registry_client import LocalDirectoryRegistry
+from paa.marketplace.registry_client import LocalDirectoryRegistry, _latest_key
 from paa.marketplace.signing import generate_keypair, sign, signing_is_secure, verify
 from paa.sandbox.subprocess_backend import SubprocessSandbox
 from paa.storage.relational.database import Database
@@ -26,6 +28,13 @@ from paa.validation.ast_scanner import AstSecurityScanner
 #: An entrypoint the smoke gate can actually run: exit 0 with one JSON
 #: object on stdout — the skill contract's own pass bar.
 _ENTRYPOINT = b'import json\nprint(json.dumps({"status": "ok"}))\n'
+
+#: The characters a publishable version may carry — ``_VERSION_RE``'s own
+#: alphabet, drawn from so the ordering property test spans exactly the
+#: grammar the registry accepts (the shape's "first character is
+#: alphanumeric" rule is irrelevant to the ordering invariant, which must
+#: hold for any strings at all).
+_PUBLISHABLE_VERSION_CHARS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._+~-"
 
 
 def _manifest(**over: object) -> PackageManifest:
@@ -511,6 +520,193 @@ class TestFetchServesExactlyWhatWasAsked:
 
         with pytest.raises(FileNotFoundError):
             await reg.fetch("google_search", "1.0.0")
+
+    async def test_latest_is_version_ordered_not_filename_ordered(
+        self, tmp_path: Path
+    ) -> None:
+        """The issue's own case: 1.9.0 on disk alongside 1.10.0.
+
+        The unpinned walk used to sort ``Path`` objects — byte-wise string
+        comparison, where ``"1.9.0" > "1.10.0"`` — so a request for the
+        latest ``demo`` was served the *older* package. "Latest" now orders
+        candidates by real version precedence, and the unpinned fetch
+        answers 1.10.0.
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(package_name="demo", version="1.9.0"))
+        await reg.publish(_package(package_name="demo", version="1.10.0"))
+
+        fetched = await reg.fetch("demo")
+
+        assert fetched.manifest.version == "1.10.0"
+
+    async def test_a_release_outranks_its_own_prerelease(
+        self, tmp_path: Path
+    ) -> None:
+        """1.10.0 and 1.10.0-rc1 on disk: the release is the latest.
+
+        SemVer rule 9 — a prerelease has lower precedence than its own
+        release. The filename string order happens to agree here (the
+        ``.paapkg`` suffix flips ``-`` below ``.``), so this pins the
+        precedence rule itself: a future key that sorts prereleases above
+        releases fails here even when string order would have saved it.
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(package_name="demo", version="1.10.0-rc1"))
+        await reg.publish(_package(package_name="demo", version="1.10.0"))
+
+        fetched = await reg.fetch("demo")
+
+        assert fetched.manifest.version == "1.10.0"
+
+    async def test_numeric_prerelease_identifiers_compare_numerically(
+        self, tmp_path: Path
+    ) -> None:
+        """2.0.0-9 and 2.0.0-10 on disk: the tenth is the latest.
+
+        SemVer rule 11 — numeric prerelease identifiers compare
+        numerically. As strings ``"2.0.0-9" > "2.0.0-10"``, so the old
+        filename order served the *ninth* candidate build to a request
+        for the newest.
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(package_name="demo", version="2.0.0-9"))
+        await reg.publish(_package(package_name="demo", version="2.0.0-10"))
+
+        fetched = await reg.fetch("demo")
+
+        assert fetched.manifest.version == "2.0.0-10"
+
+    async def test_an_unparseable_version_loses_to_a_semver_one(
+        self, tmp_path: Path
+    ) -> None:
+        """``abc`` publishes (the version grammar is open) but never wins.
+
+        The registry accepts any ``_VERSION_RE``-shaped version, so
+        "latest" must be a total order over that *open* grammar, not just
+        over semver: an unparseable version sorts below every parseable
+        one, deterministically tie-broken by its own string. As a filename
+        ``demo-abc.paapkg`` sorted above ``demo-1.0.0.paapkg``, so the old
+        order served it as "latest".
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(package_name="demo", version="abc"))
+        await reg.publish(_package(package_name="demo", version="1.0.0"))
+
+        fetched = await reg.fetch("demo")
+
+        assert fetched.manifest.version == "1.0.0"
+
+    async def test_an_unparseable_version_is_still_served_when_it_is_all_there_is(
+        self, tmp_path: Path
+    ) -> None:
+        """A registry holding only ``demo-abc`` still answers ``fetch("demo")``.
+
+        The bottom tier is a *ranking*, not a refusal: the registry serves
+        what it holds, manifest-verified, and only a miss — no candidate
+        whose manifest is the asked-for package at the version its own
+        filename names — is an error. A directory whose one version does
+        not parse as semver is not an empty registry.
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(package_name="demo", version="abc"))
+
+        fetched = await reg.fetch("demo")
+
+        assert fetched.manifest.version == "abc"
+
+    async def test_build_metadata_ties_break_deterministically(
+        self, tmp_path: Path
+    ) -> None:
+        """1.0.0+b1 and 1.0.0+b2: equal precedence, one deterministic answer.
+
+        SemVer rule 10 — build metadata is ignored by precedence, so the
+        two files have no defined "newer". The pick falls to a stable
+        tie-break (the version string) instead of glob order or a coin
+        flip, and two consecutive unpinned fetches over the same directory
+        answer identically — "latest" must be a selection, not a sample.
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(package_name="demo", version="1.0.0+b1"))
+        await reg.publish(_package(package_name="demo", version="1.0.0+b2"))
+
+        first = await reg.fetch("demo")
+        second = await reg.fetch("demo")
+
+        assert first.manifest.version == "1.0.0+b2"
+        assert second.manifest.version == first.manifest.version
+
+    async def test_a_semver_shape_outranks_a_looser_one(self, tmp_path: Path) -> None:
+        """``1.0`` and ``1.0.0`` both publish; ``1.0.0`` is the latest.
+
+        The open grammar and the semver grammar meet in one directory, and
+        the rule is stated rather than accidental: a parseable semver
+        version outranks a shape semver cannot read. The old string order
+        served ``1.0`` here — ``"demo-1.0.paapkg" > "demo-1.0.0.paapkg"``
+        as strings.
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(package_name="demo", version="1.0"))
+        await reg.publish(_package(package_name="demo", version="1.0.0"))
+
+        fetched = await reg.fetch("demo")
+
+        assert fetched.manifest.version == "1.0.0"
+
+    async def test_a_file_that_lies_about_its_version_is_not_served(
+        self, tmp_path: Path
+    ) -> None:
+        """A file named ``demo-1.10.0.paapkg`` whose manifest says demo 9.9.
+
+        The unpinned walk's guard is the manifest, and it now checks the
+        full identity the filename claims: a file whose manifest names the
+        asked-for package but *not* the version its filename claims is a
+        lie, and a lie about being the newest must not win "latest". The
+        walk skips it — logged with the same identity-mismatch event the
+        pinned path emits — and serves the newest honest file instead;
+        the old walk served the greatest-sorting file's manifest, 9.9,
+        here.
+        """
+        reg = LocalDirectoryRegistry(tmp_path)
+        await reg.publish(_package(package_name="demo", version="9.9"))
+        (tmp_path / "demo-1.10.0.paapkg").write_bytes(
+            (tmp_path / "demo-9.9.paapkg").read_bytes()
+        )
+        await reg.publish(_package(package_name="demo", version="1.9.0"))
+
+        with structlog.testing.capture_logs() as logs:
+            fetched = await reg.fetch("demo")
+
+        assert fetched.manifest.version == "1.9.0"
+        assert [
+            entry["event"]
+            for entry in logs
+            if entry["event"] == "marketplace.fetch_identity_mismatch"
+        ] == ["marketplace.fetch_identity_mismatch"]
+
+    @given(
+        a=st.text(alphabet=_PUBLISHABLE_VERSION_CHARS, min_size=1, max_size=64),
+        b=st.text(alphabet=_PUBLISHABLE_VERSION_CHARS, min_size=1, max_size=64),
+    )
+    def test_the_latest_key_is_a_total_order_over_the_publishable_grammar(
+        self, a: str, b: str
+    ) -> None:
+        """For any two publishable versions, exactly one of <, ==, > holds.
+
+        "Latest" is a *selection*, and a selection over the registry's
+        open version grammar needs an order that is total — every pair
+        comparable, no pair raising, no pair silently unordered — or the
+        newest file depends on which two the glob returned. The key
+        provides totality by construction: every key is the same six-tuple
+        shape, and the trailing original string tie-breaks whatever the
+        grammar itself cannot order. Deterministic too: the same version
+        keys to the same tuple every time, so the same directory answers
+        the same "latest" on every fetch.
+        """
+        ka, kb = _latest_key(a), _latest_key(b)
+
+        assert (ka < kb) + (ka == kb) + (ka > kb) == 1
+        assert _latest_key(a) == ka
 
 
 class TestInstallerGates:
