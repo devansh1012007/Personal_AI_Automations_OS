@@ -905,3 +905,71 @@ class TestTheSemanticTierSurvivesANegativeCosine:
 
         result = await builder.handle(_planner_msg("widget calibration data"), _worker_ctx())
         assert result.ok, result
+
+
+class TestTheWorkerBuilderWiringDisclosure:
+    """The module docstring must not claim a boundary the pipeline never runs.
+
+    ``WorkerContextBuilder`` is constructed and registered on every
+    ``Runtime.build`` (``context_builder_worker``), but the built-in
+    pipeline's ``StageAgents`` has no worker-context slot and
+    ``_execute_steps`` dispatches the worker with only ``{"step", "index"}``
+    — no runtime path builds or delivers a worker packet, so a worker
+    receives no retrieved context at all. The class docstring has
+    disclosed that since WS-M6; issue #82's defect was the *module*
+    docstring (and five docs) still asserting the planner/worker split as
+    a runtime-enforced boundary in the present tense. These tests fail if
+    the disclosure is removed again — and, the reconciliation pattern of
+    ``tests/sandbox/test_recursion.py``'s ``TestWiringDisclosure``, if the
+    builder is ever wired into the pipeline without updating the
+    disclosures to say so.
+    """
+
+    def test_the_module_docstring_discloses_the_unwired_state(self) -> None:
+        import paa.agents.context_agents as context_agents
+
+        doc = context_agents.__doc__ or ""
+        # The enforcement claim is qualified to when the builder actually runs.
+        assert "when it runs" in doc, "the module docstring must qualify the enforcement claim"
+        # The wiring gap is stated in the module's own voice, not only the class's.
+        assert "never dispatches" in doc, (
+            "the module docstring must state the builder is never dispatched"
+        )
+
+    def test_the_module_docstring_no_longer_overclaims(self) -> None:
+        import paa.agents.context_agents as context_agents
+
+        doc = context_agents.__doc__ or ""
+        # The pre-#82 sentence asserted an unqualified present-tense boundary.
+        assert "enforces it by dropping" not in doc, (
+            "the unqualified enforcement claim is back; qualify it with the wiring status"
+        )
+
+    def test_the_class_docstring_keeps_its_wiring_status(self) -> None:
+        doc = WorkerContextBuilder.__doc__ or ""
+        assert "Wiring status" in doc
+        assert "context_builder_worker" in doc
+        assert "available rather than exercised" in doc
+        assert "runtime-enforced guarantee" in doc
+
+    def test_no_stage_role_or_slot_reaches_the_worker_builder(self) -> None:
+        from paa.core.types import AgentRole
+        from paa.pipelines.builtin import _STAGE_ROLES, StageAgents
+
+        assert AgentRole.CONTEXT_BUILDER_WORKER not in _STAGE_ROLES, (
+            "a worker-context stage role landed; update the disclosures with it"
+        )
+        assert "worker_context_builder" not in StageAgents.__dataclass_fields__, (
+            "StageAgents gained a worker-context slot; update the disclosures with it"
+        )
+
+    def test_the_builder_is_delegation_only_not_a_shipped_manifest_row(self) -> None:
+        from paa.agents.manifest import shipped_registry
+
+        # No shipped manifest row grants the builder dispatch vocabulary, so
+        # nothing routes to it by role; it is reachable only by an explicit
+        # delegation by name, which the orchestrator resolves to its
+        # auto-minted read-only manifest.
+        assert not any(
+            "context_builder" in manifest_id for manifest_id in shipped_registry().ids()
+        )
