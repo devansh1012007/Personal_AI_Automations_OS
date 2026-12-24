@@ -37,7 +37,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Any
 
 import structlog
@@ -400,7 +400,14 @@ class DockerSandbox(Sandbox):
         translation and did not get one, and the symptom is a mount that
         looks fine and contains nothing.
         """
-        raw = posixpath.normpath(str(path))
+        # ``Path.as_posix`` first: on Windows a concrete ``Path`` renders with
+        # the host's backslashes, and a backslashed "rooted" path matches no
+        # POSIX prefix in the map — the translation would silently no-op and
+        # hand the daemon a mount source it cannot resolve. Rendering the
+        # path in POSIX form before the lookup makes the answer identical on
+        # every platform; a plain string passes through unchanged.
+        rendered = path.as_posix() if isinstance(path, PurePath) else str(path)
+        raw = posixpath.normpath(rendered)
         try:
             pairs = self._settings.host_path_pairs
         except ValueError as exc:
