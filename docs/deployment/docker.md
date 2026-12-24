@@ -171,22 +171,21 @@ It is **opt-in** and **Linux-only**.
    no such file or directory`, and it arrives as a *failed task* rather than
    as anything that names the sidecar.
 
-2. Register it with the daemon in `/etc/docker/daemon.json` — **including the
-   `runtimeArgs`**, which are not optional (see below). A ready-to-copy file
-   is in [`deploy/docker/daemon.json`](../../deploy/docker/daemon.json), and
+2. Register it with the daemon in `/etc/docker/daemon.json`. A ready-to-copy
+   file is in [`deploy/docker/daemon.json`](../../deploy/docker/daemon.json), and
    the reasoning behind it is in
    [`deploy/docker/README.md`](../../deploy/docker/README.md):
 
    ```json
-   { "runtimes": { "runsc": {
-       "path": "/usr/local/bin/runsc",
-       "runtimeArgs": [
-         "--host-uds=all" ] } } }
+   { "runtimes": {
+       "runsc": { "path": "/usr/local/bin/runsc" },
+       "runsc-uds": { "path": "/usr/local/bin/runsc",
+                      "runtimeArgs": [ "--host-uds=open" ] } } }
    ```
 
-   The permission is a **category**, not a path: `--host-uds=all` lets the
-   sandbox connect to host Unix-domain sockets. Keep this flag in step with
-   `deploy/docker/daemon.json` and `docker-compose.gvisor.yml`.
+   The worker containers use `runsc`, which opens **no** host socket.
+   `runsc-uds` is only for a `paa` daemon you choose to run under gVisor.
+   If an older install gave `runsc` a `--host-uds` argument, remove it.
 
    > **The spelling changed, and the old one is worse than useless.** The
    > pinned build (`release-20261012.0`) spells the flag `--host-uds` and
@@ -229,10 +228,9 @@ socket was bind-mounted into it. The permission has to be given to the
 reads like a socket-permission problem and not like a gVisor problem, and that
 makes the whole gVisor path look half-working.
 
-The flag is `--host-uds=all`: it permits the sandbox to connect to host
-Unix-domain sockets. The three places that carry it must agree:
-`deploy/docker/daemon.json`, `docker-compose.gvisor.yml`, and this document —
-and `tests/deployment/test_daemon_config.py` is what keeps them in step.
+The flag is `--host-uds=open`: the sandbox may connect to a host socket that is
+mounted into it, and may not create one. It belongs on `runsc-uds` only, never on
+the workers' `runsc`. `tests/deployment/test_daemon_config.py` enforces that.
 
 If you run the `paa` container itself under runsc — which the override does
 **not** do by default; see [Why the daemon container is not under
@@ -652,7 +650,8 @@ runtime.
 
 The second is the end-to-end proof, and it is not redundant: **registration
 is necessary but not sufficient.** gVisor's `runsc` needs the host Unix socket
-passed into the sandbox explicitly (the `--host-uds` runtimeArgs), and it
+passed into the sandbox explicitly (the `runsc-uds` runtime, only for a daemon
+under gVisor), and it
 needs the host's namespaces and `/proc` to be what it expects. A
 `hello-world` under `--runtime=runsc` is the cheapest way to find out which
 of those is missing, and none of it is fixable from the application code.
@@ -965,6 +964,8 @@ Backend selection is driven entirely by `PAA_*` environment variables, set in
 | `PAA_STORAGE__REDIS_URL` | `redis://redis:6379/0` | |
 | `PAA_STORAGE__BACKEND_VECTOR` | `qdrant_server` | Qdrant server recall |
 | `PAA_STORAGE__QDRANT_URL` | `http://qdrant:6333` | |
+| `PAA_QDRANT_API_KEY` | from `.env` | the Qdrant server credential *value*; the variable's name is configurable (`PAA_STORAGE__QDRANT_API_KEY_ENV`), the value never enters settings |
+| `PAA_STORAGE__QDRANT_TIMEOUT_SECONDS` | `30.0` | the Qdrant client timeout |
 | `PAA_STORAGE__BACKEND_COLDLAKE` | `s3` | `S3BlobStore` |
 | `PAA_STORAGE__S3_ENDPOINT` | `http://seaweedfs:8333` | any S3 server; the deployment runs SeaweedFS |
 | `PAA_S3_ACCESS_KEY` / `PAA_S3_SECRET_KEY` | from `.env` | credential values |
@@ -1036,13 +1037,14 @@ the restore is the cold-lake signal replay described there.
   given to the *runtime*:
 
   ```json
-  "runtimeArgs": [ "--host-uds=all" ]
+  "runtimeArgs": [ "--host-uds=open" ]
   ```
 
-  A ready-to-copy file is `deploy/docker/daemon.json`.
+  It is registered as `runsc-uds` in `deploy/docker/daemon.json`; give the
+  `paa` service that runtime.
 - **`failed to create shim task … did not terminate successfully: exit status 2`**
   under `--runtime=runsc` — the runtime was given a flag it does not have.
-  The pinned build spells the socket permission `--host-uds=all`; the older
+  The pinned build spells the socket permission `--host-uds`; the older
   `--hostuds=<path>` was removed, and a runtime handed it exits 2 with "flag
   provided but not defined". The daemon does not validate a runtime's flags
   when it registers one, so `docker info` will still list `runsc`.

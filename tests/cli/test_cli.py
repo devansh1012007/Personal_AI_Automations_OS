@@ -115,7 +115,7 @@ class TestSimpleCommands:
     def test_help_lists_core_commands(self) -> None:
         result = runner.invoke(app, ["--help"])
         assert result.exit_code == 0
-        for cmd in ("submit", "status", "ledger", "recover", "gate", "doctor", "serve"):
+        for cmd in ("submit", "status", "ledger", "runs", "recover", "gate", "doctor", "serve"):
             assert cmd in result.stdout
 
     def test_mode_valid(self) -> None:
@@ -1193,7 +1193,13 @@ class TestAttestRefusalsStayClean:
 
         assert result.exit_code == 2
         assert "attest refused" in result.stdout
-        assert "not a readable attestation key file" in result.stdout
+        # The refusal echoes the key's *path*, and the line hard-wraps at the
+        # console width — on macOS the long /private/var/folders/... temp
+        # paths push the wrap into the phrase itself ('not a readable \n
+        # attestation key file'). Compare against whitespace-collapsed stdout
+        # so the assert is about the wording, not the platform's path length.
+        collapsed = " ".join(result.stdout.split())
+        assert "not a readable attestation key file" in collapsed
 
     def test_pr_survives_a_manifest_swapped_under_the_renderer(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
