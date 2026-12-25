@@ -14,11 +14,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
 - `paa tui`: command errors are shown in the error colour without literal `[red]` tags, and a failed
   `drive` now shows its error (#118).
 
+### Changed
+
+- Docs deduplication: `docs/plans and audits/` is renamed to `docs/plans-and-audits/` (no spaces);
+  the stale `MCP_AND_PLUGINS.md` snapshot in it is replaced by a redirect note to the maintained
+  `docs/MCP_AND_PLUGINS.md`; `docs/plans/archive/w6-w7-w9-legacy-copy.md` is deleted in favour of
+  `docs/plans/archive/w6-w7-w9.md`; the frozen `audit/consolidated.csv` snapshot is deleted in
+  favour of the live `docs/Audit/remediation/findings-ledger.csv` (#99).
+
 ### Fixed
 
 - `paa record run` looks a bare harness name up on your `PATH` when the sandbox cannot find it
   (process-isolation backend only), and a command missing from the sandbox `PATH` now says so
   instead of only "failed to start sandboxed session process" (#133).
+
+### Removed
+
+- The working tree no longer carries the design-exploration assets (`docs/design-exploration/`,
+  ~10 MB of screenshots and exploration notes, 90 files) or the generated audit-plan binaries
+  (`docs/Audit/remediation/PAA_Audit_Remediation_Plan.docx` / `.pdf`); the markdown sources in
+  `docs/Audit/remediation/` remain the source of record. All removed paths are `.gitignore`-guarded
+  so they cannot be recommitted. Git history is unchanged (no rewrite), so existing clones stay
+  large until re-cloned; fresh checkouts of `main` get the smaller tree (#100).
 
 ## 4.2.0
 
