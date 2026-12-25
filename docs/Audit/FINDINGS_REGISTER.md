@@ -140,7 +140,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-19-08 | Medium | security (sensitive leakage into logs/ev | src/paa/recorder/proxy.py; src/paa/recor | src/paa/recorder/proxy.py:284-287 (`tool_call` journals arguments, each value ca | confirmed | not individually verified | OPEN |
 | F-20-04 | Medium | performance | chat.loop / memory.facts | `src/paa/chat/loop.py:810-816` (loop over `_recall_probes(query)`, each probe a  | confirmed | not individually verified | OPEN |
 | F-20-05 (merged alias — see canonical) | Medium | performance / consistency | memory.curator / memory.decay / storage. | `src/paa/memory/curator.py:454-527` (`_phase_reconcile_vectors` fetches the live | confirmed | not individually verified | OPEN |
-| F-20-06 (merged alias — see canonical) | Medium | performance / ux | tui.chat.widgets / tui.chat.app | `src/paa/tui/chat/widgets.py:338-343` (`_append_block` — `self._blocks.append(bl | confirmed | not individually verified | OPEN |
+| F-20-06 (merged alias — see canonical) | Medium | performance / ux | tui.chat.widgets / tui.chat.app | `src/paa/tui/chat/widgets.py:609-616` (`_append_block` — `self._blocks.append(bl | confirmed | not individually verified | OPEN |
 | F-20-07 | Medium | consistency / performance (orphan accumu | storage.coldlake.signals / memory.creato | `src/paa/storage/coldlake/signals.py:106-112` (module-claimed contract: "a worke | confirmed | not individually verified | OPEN |
 | F-20-12 | Medium | testing | tests (whole tree) | grep over `tests/` for `benchmark|performance|10_000|scale` returns only inciden | confirmed | not individually verified | OPEN |
 | F-21-03 | Medium | testing | src/paa/sandbox/wsl_backend.py | tests/sandbox/test_wsl_backend.py:1-33 (single test `test_the_wsl_backend_says_i | confirmed | not individually verified | OPEN |
@@ -279,8 +279,8 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-17-17 | Low | correctness | cli/init_wizard.py | src/paa/cli/init_wizard.py:348-349 (`from_environment = os.environ.get(entry.key | suspected | not individually verified | OPEN |
 | F-18-09 | Low | consistency | paa.chat.context_bundle | src/paa/chat/context_bundle.py:411-413 (`floorless = gatherer_settings.model_cop | confirmed | not individually verified | OPEN |
 | F-18-11 | Low | correctness / docs | paa.tui.dispatcher / runner | src/paa/tui/dispatcher.py:107-113 (`--note=`/`--note ` tokens are parsed then `p | confirmed | not individually verified | OPEN |
-| F-18-13 | Low | ux / consistency | paa.tui.chat.app | src/paa/tui/chat/app.py:580-584 (`except Exception` -> `chat.stream.mark_cancell | confirmed | not individually verified | OPEN |
-| F-18-14 | Low | consistency | paa.tui.chat.app / paa.chat.loop | src/paa/tui/chat/app.py:1157-1159 (`action_quit` -> `self.exit()` without checki | likely | not individually verified | OPEN |
+| F-18-13 | Low | ux / consistency | paa.tui.chat.app | src/paa/tui/chat/app.py:982-985 (`except Exception` -> `chat.stream.mark_cancell | confirmed | not individually verified | OPEN |
+| F-18-14 | Low | consistency | paa.tui.chat.app / paa.chat.loop | src/paa/tui/chat/app.py:1862-1865 (`action_quit` -> `self.exit()` without checki | likely | not individually verified | OPEN |
 | F-18-15 | Low | ux / continuity | paa.chat.loop / paa.tui.chat.app | src/paa/chat/loop.py:1094-1098 (remember runs only after think completes — a can | confirmed | not individually verified | OPEN |
 | F-18-16 | Low | ux | paa.tui.chat.app | src/paa/tui/chat/app.py:444-459 (`iter_by_channel(CHAT_CHANNEL, newest_first=Tru | confirmed | not individually verified | OPEN |
 | F-18-17 | Low | correctness | paa.chat.loop | `src/paa/chat/loop.py:1139-1147` (each skill result is appended and the accumulated tuple is rendered into the next prompt) | confirmed | superseded by current implementation | SUPERSEDED |

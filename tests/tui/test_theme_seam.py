@@ -53,11 +53,18 @@ from paa.tui.dashboard import (
 )
 from paa.tui.snapshot import CorrelationRow, Snapshot
 from paa.tui.theme import (
+    BUILTIN_THEMES,
     DEFAULT_THEME,
+    DRACULA_THEME,
     HIGH_CONTRAST_THEME,
     LIGHT_THEME,
+    PAPER_THEME,
+    SOLARIZED_DARK_THEME,
     ThemeError,
     load_theme,
+)
+from paa.tui.theme import (
+    Theme as DataTheme,
 )
 
 _ANSI_STYLE = re.compile(r"\x1b\[[0-9;]*m")
@@ -115,6 +122,14 @@ class TestChatSeam:
             "surface": "#c8c8c80f",
             "muted": "#8b8b94",
             "footer-key-foreground": "#31d0e0",
+            # The caret pair (issue #61): the derived default-on-default
+            # cursor was invisible; the seam pins the accent block and its
+            # near-black rider — a rendering decision, pinned like the rest
+            # of the derived row so it cannot silently regress to the
+            # Textual derivation.
+            "input-cursor-background": "#31d0e0",
+            "input-cursor-foreground": "#0b0b0b",
+            "input-cursor-text-style": "none",
         }
         assert theme.primary == "#31d0e0"
         assert theme.secondary == "#e0a458"
@@ -143,6 +158,46 @@ class TestChatSeam:
         assert theme.primary == LIGHT_THEME.colour("chat.memory")
         # The light builtin reads with Textual's dark flag off.
         assert theme.dark is False
+
+    @pytest.mark.parametrize(
+        ("theme", "dark"),
+        [
+            (DRACULA_THEME, True),
+            (PAPER_THEME, False),
+            (SOLARIZED_DARK_THEME, True),
+        ],
+        ids=["dracula", "paper", "solarized-dark"],
+    )
+    def test_each_61_builtin_builds_its_own_textual_theme(
+        self, theme: DataTheme, dark: bool
+    ) -> None:
+        """One seam pin per #61 builtin, the light-builtin pattern.
+
+        The palette flows (memory and surface through the variables,
+        memory as ``primary``), and the dark flag follows the palette's
+        own reading — the two dark palettes keep the dark-terminal
+        assumption, paper joins light in reading with it off.
+        """
+        built = chat_theme(theme)
+        assert built.name == CHAT_THEME_NAME  # same id, new palette
+        assert built.variables["memory"] == theme.colour("chat.memory")
+        assert built.variables["surface"] == theme.colour("chat.surface")
+        assert built.primary == theme.colour("chat.memory")
+        assert built.dark is dark
+
+    def test_every_builtin_carries_a_visible_cursor_pair(self) -> None:
+        """The #61 caret fix holds for every builtin — present, never default.
+
+        The seam paints the memory accent as the block cursor with a
+        near-black rider; the failure this guards against is a new builtin
+        (or a refactor) landing the derived ``ansi_default`` pair again —
+        the caret cell would render default-on-default, invisible.
+        """
+        for theme in BUILTIN_THEMES.values():
+            variables = chat_theme(theme).variables
+            assert variables["input-cursor-background"] == theme.colour("chat.memory")
+            assert variables["input-cursor-foreground"] == "#0b0b0b"
+            assert variables["input-cursor-text-style"] == "none"
 
     def test_the_renderer_exact_gate_refuses_rich_only_spellings(self) -> None:
         """The second gate: Textual must be able to parse what it renders.
@@ -259,8 +314,9 @@ class TestDashboardSeam:
 
     def test_every_phase_renders_under_every_builtin(self) -> None:
         # No builtin may leave a phase lookup raising: every enum value
-        # resolves through every shipped palette.
-        for theme in (DEFAULT_THEME, HIGH_CONTRAST_THEME, LIGHT_THEME):
+        # resolves through every shipped palette — the #61 additions
+        # join the sweep for free, which is the point of the loop.
+        for theme in BUILTIN_THEMES.values():
             for phase in TaskPhase:
                 assert _phase_colour(phase, theme)
 

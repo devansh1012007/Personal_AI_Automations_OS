@@ -1352,6 +1352,22 @@ class ChatSettings(BaseModel):
     #: on deliberately (env or ``.env``) and the save door stops refusing.
     save_model_choice: bool = False
 
+    #: The persisted palette the TUI doors boot through (issue #61):
+    #: ``PAA_CHAT__THEME`` names a builtin (default, high-contrast, light,
+    #: dracula, paper, solarized-dark) or a ``PAA_HOME/themes/<name>.toml``
+    #: override, and a ``paa chat`` start with no ``--theme`` flag resolves
+    #: it exactly like the flag (a typo is still the loader's named
+    #: refusal). ``None`` (the default) boots the shipped default palette;
+    #: ``--theme <name>`` wins over the key, the ``--model`` precedence
+    #: shape.
+    theme: str | None = None
+
+    #: Whether ``/theme save`` may persist the current palette into the CWD
+    #: ``.env`` as ``PAA_CHAT__THEME``. Default off for the same reason as
+    #: :attr:`save_model_choice`: rewriting a config file is the operator's
+    #: word — flip it on deliberately and the save door stops refusing.
+    save_theme_choice: bool = False
+
     #: Hard token ceiling for the chat context bundle (C4.3). ``None`` (the
     #: default) resolves from the context engine's existing planner ceiling
     #: (:attr:`ContextSettings.token_ceiling`) at use time, so the chat
@@ -1663,6 +1679,10 @@ def reset_dotenv_cache() -> None:
 
 #: The ``.env`` key ``/model save`` persists the chat model under.
 CHAT_MODEL_ENV_KEY = "PAA_CHAT__MODEL"
+
+#: The ``.env`` key ``/theme save`` persists the chat palette under (issue
+#: #61) — the same writer, the same opt-in shape as the model key.
+CHAT_THEME_ENV_KEY = "PAA_CHAT__THEME"
 
 #: Where the effective chat model came from. ``"cli-flag"`` is ``paa chat
 #: --model``; ``"chat-env"`` is an explicitly configured ``PAA_CHAT__MODEL``

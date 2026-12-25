@@ -173,6 +173,13 @@ class ChatHeader(Static):
         (#62) is the session's display name; ``None`` (unnamed) is omitted
         rather than rendered as an empty segment, so an unnamed session's bar
         is exactly the bar it always was.
+
+        The line is also the model/session indicator the surface owes the
+        operator (issue #61): the id in the session colour, the model in the
+        memory accent, the policy in trust, the separators muted. The
+        accents are cosmetic only — every value reads identically without
+        colour (the design language's own rule), so a colourless terminal
+        loses the decoration and nothing else.
         """
         short = str(session_id)[:8]
         fence = "isolated" if isolated else f"cross-session · scope {scope}"
@@ -188,10 +195,13 @@ class ChatHeader(Static):
         # and one stray bracket pair in any interpolated value would crash
         # the render or silently swallow text. Text cannot carry markup.
         self.update(
-            Text(
-                f"paa chat ─ session {short}{name_bit} · {fence} · {model_bit} · "
-                f"policy:{policy_mode}"
-            )
+            Text()
+            .append("paa chat ─ ", style=_var_style(self, "muted"))
+            .append(f"session {short}", style=_var_style(self, "session"))
+            .append(name_bit, style=_var_style(self, "session"))
+            .append(f" · {fence}", style=_var_style(self, "muted"))
+            .append(f" · {model_bit}", style=_var_style(self, "memory"))
+            .append(f" · policy:{policy_mode}", style=_var_style(self, "trust"))
         )
 
 
