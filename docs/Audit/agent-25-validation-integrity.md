@@ -102,7 +102,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
    signed header 524-537) → key door (566-591) → optional workspace door (593-595, 653-712) →
    summary with observed/asserted test counts and warnings (597-639). Builder side:
    observed rows must cite evidence bytes carried by the bundle
-   (`bundle.py` observed-row validation, `verify.py:748-756` cites-undeclared-evidence check).
+   (`bundle.py` observed-row validation, `verify.py:991-998` cites-undeclared-evidence check).
    CLI prints warnings + observed/asserted split (cli/attest.py:478-491).
 9. **Git integrity gate** (ADR-0047): `_preflight` (git_tools.py:320-363: rev-parse root
    equality) → `repo_config_gate` (git_integrity.py:244-311: `git config --local --list -z
@@ -663,7 +663,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
   the honest builder, rows are `asserted`, `exit_code: null` (bundle.py asserted-row
   construction), verify returns ok=True plus the warning "every test row is asserted…" and
   `observed_tests=0`; a fabricated *observed* row is caught only when its evidence digest
-  is absent from the index (verify.py:748-756). A re-signed bundle with a fresh self-asserted
+  is absent from the index (verify.py:991-998). A re-signed bundle with a fresh self-asserted
   key verifies intact with the "self-asserted key" wording (verify.py:1041-1049), and
   `hmac-dev-fallback` bundles fail signature outright (format.py:147-158 — correct fail-closed
   behavior, with the forgeability warning at verify.py:602-606).
