@@ -79,9 +79,10 @@ _CHAT_TOKENS: tuple[str, ...] = (
 )
 
 #: The builtin names whose palettes read best with Textual's ``dark``
-#: flag off (today's rule: the high-contrast variant and the light theme;
-#: every other theme keeps the dark flag, the dark-terminal assumption).
-_NOT_DARK_NAMES: frozenset[str] = frozenset({"high-contrast", "light"})
+#: flag off (today's rule: the light-reading themes — high-contrast, the
+#: ``light`` builtin and its warm sibling ``paper``; every other theme
+#: keeps the dark flag, the dark-terminal assumption).
+_NOT_DARK_NAMES: frozenset[str] = frozenset({"high-contrast", "light", "paper"})
 
 
 def _variable(theme: DataTheme, token: str) -> str:

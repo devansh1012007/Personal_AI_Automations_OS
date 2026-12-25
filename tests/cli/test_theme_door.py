@@ -31,6 +31,12 @@ from paa.cli.main import app
 
 runner = CliRunner()
 
+#: The builtin half of the selectable list, in the loader's own order —
+#: the three the roadmap shipped, then the #61 additions alphabetically.
+#: Kept as one constant so the three refusal pins below cannot drift
+#: apart when a future builtin changes the order.
+_SELECTABLE = "default, high-contrast, light, dracula, paper, solarized-dark"
+
 #: Rendered CLI output as content: no escape sequences, no line breaks — the
 #: runner's Rich-styled help can wrap a token mid-token, and these assertions
 #: are about content (the ``tests/coder/test_agent.py`` precedent).
@@ -125,7 +131,7 @@ class TestTheNamedRefusal:
         out = _plain(result.stdout)
         assert "no theme named 'nope'" in out
         # Every selectable name, both sources, in the loader's own order.
-        assert "default, high-contrast, light" in out
+        assert _SELECTABLE in out
         assert "themes/<name>.toml" in out
 
     def test_tui_unknown_theme_refuses_naming_the_selectable_set(self) -> None:
@@ -133,7 +139,7 @@ class TestTheNamedRefusal:
         assert result.exit_code == 1
         out = _plain(result.stdout)
         assert "no theme named 'nope'" in out
-        assert "default, high-contrast, light" in out
+        assert _SELECTABLE in out
 
     def test_a_refusal_names_the_theme_without_starting_anything(
         self, captured: dict[str, Any], fake_tui_runner: None
@@ -260,7 +266,7 @@ class TestTheThemeFlows:
         # And the unknown-name refusal now lists it as selectable.
         refusal = runner.invoke(app, ["tui", "--theme", "other"])
         assert refusal.exit_code == 1
-        assert "default, high-contrast, light, dusk" in _plain(refusal.stdout)
+        assert f"{_SELECTABLE}, dusk" in _plain(refusal.stdout)
 
 
 class TestThePlainCombination:
