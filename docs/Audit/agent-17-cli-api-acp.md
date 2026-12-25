@@ -98,7 +98,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: ux / consistency
 - Component: cli/main.py (doctor et al.) vs serve/init
-- Location: src/paa/cli/main.py:764-773 (`doctor` reaches settings through `_settings_or_refuse` at :772), src/paa/cli/main.py:1415-1434 (`_settings_or_refuse`, the only guard) and init_wizard.py:599-612; also unguarded at chat.py:154 (`_resolved_settings`), chat.py:218 (`resolve_theme_option`, the theme door), acp.py:120 (`Runtime.build`), src/paa/cli/mcp.py:141, eval.py:197, thread.py:131, skills.py:76 (`Runtime.build`).
+- Location: src/paa/cli/main.py:764-773 (`doctor` reaches settings through `_settings_or_refuse` at :772), src/paa/cli/main.py:1415-1434 (`_settings_or_refuse`, the only guard) and init_wizard.py:599-612; also unguarded at chat.py:154 (`_resolved_settings`), chat.py:218 (`resolve_theme_option`, the theme door), acp.py:120 (`Runtime.build`), src/paa/cli/mcp.py:141, eval.py:197, thread.py:131, skills.py:79 (`Runtime.build`).
 - Root cause: `Settings` raises `ValidationError` for bad `PAA_*` env/.env values (config.py:1478-1572 validators); only two of ~25 commands convert that into the named refusal + exit 1 the validators wrote.
 - Trigger: e.g. `PAA_API_HOST=0.0.0.0 paa doctor` or `PAA_POLICY__MODE=bogus paa chat`.
 - Expected: the doctor's own charter — test_doctor.py:126-140 states "the doctor's whole point is to survive a misconfigured deployment and describe it" — i.e. `invalid configuration: <field message>`, exit 1.

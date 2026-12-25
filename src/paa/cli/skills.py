@@ -54,6 +54,10 @@ def _surface(runtime: Runtime, *, allow_unverified: bool) -> ChatExtensionSurfac
     from this command's flags: the unsigned-install opt-in and the AST
     scanner. The sandbox, the permission mode and ``PAA_HOME`` come from
     the runtime, the same as every other surface that executes code.
+    The built-in read-only catalogue rides the runtime's own
+    ``ChatSettings.tools_enabled`` (issue #64, default off), so every
+    surface built over a runtime — this command, the ACP door, the chat
+    TUI — offers it or not *together*, never one without the others.
     """
     from paa.chat.extensions import ChatExtensionSurface
     from paa.validation.ast_scanner import AstSecurityScanner
@@ -67,6 +71,8 @@ def _surface(runtime: Runtime, *, allow_unverified: bool) -> ChatExtensionSurfac
         permission_mode=runtime.settings.policy.mode,
         allow_unverified=allow_unverified,
         always_gate_risk_profile=runtime.settings.policy.always_gate_risk_profile,
+        runtime=runtime,
+        tools_enabled=runtime.settings.chat.tools_enabled,
     )
 
 

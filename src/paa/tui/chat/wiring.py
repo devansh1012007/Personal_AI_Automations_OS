@@ -369,6 +369,12 @@ def _extension_surface(runtime: Runtime) -> ChatExtensionSurface | None:
             permission_mode=runtime.settings.policy.mode,
             allow_unverified=False,
             always_gate_risk_profile=runtime.settings.policy.always_gate_risk_profile,
+            # The built-in read-only catalogue (issue #64, M2): the runtime's
+            # own ChatSettings flag is the operator's word, threaded here so
+            # the TUI's chat turns see the same built-ins every other
+            # surface over the same runtime offers.
+            runtime=runtime,
+            tools_enabled=runtime.settings.chat.tools_enabled,
         )
     except Exception as exc:
         log.warning("chat_tui.extension_surface_unavailable", error=str(exc))

@@ -79,6 +79,7 @@ from paa.pipelines.registry import (
     select,
 )
 from paa.skills.adapters.base import SkillAdapter
+from paa.skills.adapters.native import NativeAdapter, NativeCallable
 from paa.skills.adapters.registry import adapter_for
 from paa.skills.contracts import SEMVER_PATTERN, SkillContract, SkillResult
 from paa.skills.registry import SkillRegistry
@@ -86,6 +87,7 @@ from paa.skills.usa import UnifiedSkillAdapter
 from paa.storage.relational.base import RelationalBackend
 
 if TYPE_CHECKING:
+    from paa.runtime import Runtime
     from paa.sandbox.base import Sandbox
     from paa.validation.ast_scanner import AstSecurityScanner
 
@@ -437,6 +439,8 @@ class ChatExtensionSurface:
         mandate_permissions: frozenset[Permission] | None = None,
         harness_attached: bool = False,
         always_gate_risk_profile: float = 0.90,
+        runtime: Runtime | None = None,
+        tools_enabled: bool = False,
     ) -> None:
         from paa.marketplace.installer import PackageInstaller
 
@@ -452,6 +456,16 @@ class ChatExtensionSurface:
         # PolicySettings.always_gate_risk_profile; hosts that own settings
         # pass the configured value through.
         self._always_gate_risk_profile = always_gate_risk_profile
+        # The built-in read-only catalogue (issue #64, M2): the native
+        # provider's adapter holds the callables, and the registration is
+        # lazy (the first catalogue read or dispatch that could use them)
+        # because the registry write is async and the wiring that builds
+        # this surface is not. ``tools_enabled`` is the operator's opt-in
+        # (ChatSettings, default off); without the runtime there is nothing
+        # to build the catalogue from, so the flag alone is inert.
+        self._native = NativeAdapter()
+        self._builtin_runtime = runtime if tools_enabled else None
+        self._builtin_tools_done = False
         # The signature gate's own rule, passed through unchanged: a
         # local skill directory is unsigned, and installing one is an
         # explicit opt-in the operator makes — never a default this
@@ -850,6 +864,58 @@ class ChatExtensionSurface:
             for contract in contracts
         ]
 
+    # -- native (first-party) callables as chat capabilities ---------------
+
+    async def register_native_skill(self, contract: SkillContract, fn: NativeCallable) -> None:
+        """Register one first-party callable as a dispatchable chat capability.
+
+        The two halves of a native capability: the adapter table binding
+        (:meth:`NativeAdapter.register` — the callable the ``native``
+        provider dispatches to, in-process) and the skills-registry row
+        (the catalogue line the prompt renders and the contract the USA
+        resolves at dispatch time). No ``EXTENSION_ACTIVATED`` row: unlike
+        every other provider, a native callable is *first-party code
+        shipped with the runtime*, not a package the five gates cleared —
+        the registry row is the live state, and every dispatch journals
+        its own ``TOOL_CALL_*`` rows through the same door as any skill.
+
+        A name an operator-installed capability already holds is
+        **refused** (:class:`~paa.core.errors.SkillContractError`): the
+        registry is keyed by name alone, so a blind register would
+        silently replace the installed skill's row with a first-party
+        one. The operator's install wins over a shipped catalogue by
+        precedence, loudly.
+        """
+        existing = await self._registry.get(contract.skill_name, include_inactive=True)
+        if existing is not None and existing.provider != "native":
+            raise SkillContractError(
+                "a capability installed through the gates already holds this name",
+                skill_name=contract.skill_name,
+            )
+        self._native.register(contract, fn)
+        await self._registry.register(contract)
+
+    async def _ensure_builtin_tools(self) -> None:
+        """Register the built-in read-only catalogue once, if it was enabled.
+
+        Degrade-never-raise (the chat surface's own posture): a failed
+        registration is logged once and the flag still flips — the
+        catalogue then simply lacks the built-ins, which is exactly the
+        no-tools posture rather than a broken turn.
+        """
+        if self._builtin_tools_done or self._builtin_runtime is None:
+            return
+        self._builtin_tools_done = True
+        from paa.chat.native_tools import register_builtin_tools
+
+        try:
+            await register_builtin_tools(self, self._builtin_runtime)
+        except Exception as exc:  # degrade, never raise (the chat surface's own posture)
+            log.warning(
+                "chat.builtin_tools_registration_failed",
+                error=str(exc)[:200],
+            )
+
     # -- the catalogue and the dispatch door ------------------------------------
 
     async def capability_catalogue(self) -> list[SkillContract]:
@@ -858,12 +924,30 @@ class ChatExtensionSurface:
         Only what a turn could actually dispatch is surfaced — the same
         rule the MCP adapter states for discovery — so a capability the
         active mode would refuse never reaches a prompt. Ordered by
-        name; the prompt render is a pure function of this list.
+        name; the prompt render is a pure function of this list. With
+        ``tools_enabled`` set, the built-in read-only catalogue registers
+        here, lazily, before the list is read (issue #64, M2).
+
+        A ``native`` row is offered only when this surface's own adapter
+        actually holds its callable. The registry is persistent state:
+        rows a previous ``tools_enabled`` session wrote survive the
+        flag being lowered, and without this leg they would keep the
+        ``[capabilities]`` section advertising first-party tools a
+        flag-off session can only dispatch into ``no native callable
+        registered`` failures. The adapter table is the truth a native
+        row is dispatchable *here*; a stale row reads as "not offered",
+        and a dispatch typed against it still fails honestly on the
+        adapter's own refusal.
         """
+        await self._ensure_builtin_tools()
         granted = self._grants()
         active = await self._registry.list_active()
+        bound = {contract.skill_name for contract in await self._native.discover()}
         return [
-            contract for contract in active if not contract.missing_permissions(granted)
+            contract
+            for contract in active
+            if not contract.missing_permissions(granted)
+            and (contract.provider != "native" or contract.skill_name in bound)
         ]
 
     async def dispatch_skill(
@@ -898,6 +982,11 @@ class ChatExtensionSurface:
         from paa.sandbox.base import IsolationLevel
 
         contract = await self._registry.get(skill_name)
+        if contract is None:
+            # The built-ins register lazily; a directive typed directly by
+            # the user (no catalogue round first) still needs them resolved.
+            await self._ensure_builtin_tools()
+            contract = await self._registry.get(skill_name)
         if contract is None:
             raise SkillContractError(
                 "skill is unknown or inactive", skill_name=skill_name
@@ -992,10 +1081,11 @@ class ChatExtensionSurface:
         while the arguments each modality needs stay here, because the
         constructors genuinely differ: an MCP server's command rides the
         contract, the claw_hub adapter is the shared root-bound instance
-        built at construction, and the marketplace adapter is the same
-        shape bound to the staged-bytes root (PLAN:marketplace-adapter:C04).
-        Providers this surface installs none of (``native``) get an empty
-        adapter list, and the USA refuses the dispatch by name.
+        built at construction, the marketplace adapter is the same
+        shape bound to the staged-bytes root (PLAN:marketplace-adapter:C04),
+        and ``native`` is the surface's own adapter instance — one table
+        of the first-party callables registered on it, so the dispatch
+        stays in-process exactly the adapter documents.
         """
         adapter: SkillAdapter | None = None
         if contract.provider == "mcp_server":
@@ -1010,6 +1100,11 @@ class ChatExtensionSurface:
             adapter = self._claw
         elif contract.provider == "marketplace":
             adapter = self._marketplace
+        elif contract.provider == "native":
+            # The surface's own adapter: one instance holds every
+            # first-party callable registered on it, so unlike the
+            # mcp_server arm there is nothing per-contract to construct.
+            adapter = self._native
         return UnifiedSkillAdapter(
             self._registry,
             [adapter] if adapter else [],
