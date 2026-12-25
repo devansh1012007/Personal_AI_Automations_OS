@@ -101,7 +101,7 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
   `tests/agents/test_policy.py`, commit 5701c7b0, task T-304) — and the one guarantee that
   wave 0 called MISSING: the grant-posture bound on resume landed at the run-context mint
   (`src/paa/agents/orchestrator.py:709`, `_context_for`, with the pure grant-row ceiling
-  `src/paa/agents/orchestrator.py:2457`), and its strict-xfail pin was promoted to the plain
+  `src/paa/agents/orchestrator.py:2559`), and its strict-xfail pin was promoted to the plain
   BLOCKED assertion `test_a_loosened_policy_does_not_widen_the_grants_posture`
   (`tests/ledger/test_mandate.py:1051`; commit 6044d951, task T-309).
 - **Decision (documented, T-304's Decision section, now fully in code):** stale policy at

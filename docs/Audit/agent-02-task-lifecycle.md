@@ -94,9 +94,9 @@ Dependencies traced (read in part, cited where load-bearing):
 - Trigger: a critic (flaky model, or a deterministic engine failure that clears) rejects attempt 0 and passes attempt 1 of the same step; the step completes and the task commits.
 - Expected: the ledger/projection shows the verdict that actually admitted the step (PASS on attempt 1).
 - Actual: the only `CRITIQUE_CONCLUDED` row says FAIL; the committed projection carries `validation_verdict="FAIL_REJECT_RETRY"` with `phase=COMMITTED`. That verdict is operator-visible (src/paa/coder/runtime_tools.py:283 `task_status`, src/paa/tui/dashboard.py:364).
-- Impact: the audit trail — the repo's stated source of truth — contradicts the commit decision for every retried-then-passed step. Known trap: `tests/agents/test_orchestrator.py:281` (`test_a_retried_step_records_one_critique_not_three`) pins the suppression and names the loss, but the committed-with-FAIL-verdict consequence is pinned nowhere and never fixed.
+- Impact: the audit trail — the repo's stated source of truth — contradicts the commit decision for every retried-then-passed step. Known trap: `tests/agents/test_orchestrator.py:292` (`test_a_retried_step_records_one_critique_not_three`) pins the suppression and names the loss, but the committed-with-FAIL-verdict consequence is pinned nowhere and never fixed.
 - Recommended fix: pass `attempt=attempt` (and/or a critique ordinal discriminator) in `_critique`'s emit so each attempt's verdict is its own row; keep the store's dedupe for true redeliveries.
-- Missing test: a critic-fails-then-passes test asserting the committed projection's `validation_verdict == "PASS"` (today it asserts only `COMMITTED` + presence of `VALIDATION_FAILED`, tests/agents/test_orchestrator.py:998-999 [re-anchored 2026-12-13 — the assertion starts on 998; 997 is the preceding blank line]).
+- Missing test: a critic-fails-then-passes test asserting the committed projection's `validation_verdict == "PASS"` (today it asserts only `COMMITTED` + presence of `VALIDATION_FAILED`, tests/agents/test_orchestrator.py:1009-1011 [re-anchored 2026-12-24 — `test_worker_retries_then_succeeds`; the phase assertion is on 1009 and the VALIDATION_FAILED assertion on 1011]).
 
 ### [F-02-03] A resumed run restarts the per-step attempt counter at 0, so post-crash retries collide with the original run's ledger keys
 - Severity: Medium
@@ -242,7 +242,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: testing
 - Component: tests/agents, tests/effects, tests/thread
-- Location: tests/agents/test_orchestrator.py:1024-1049 (`TestResume` runs the task once and asserts no redundant re-run — it never drives `run()` twice on a partially-executed lineage); tests/effects/ (no test exercises a *blobbed* effect or compensation row — the registry's refusal path src/paa/pipelines/registry.py:113-157, the exact double-compensation guard ADR-0054 §2 exists for, is untested in the effects suite; `FakeBlobStore` is used only as the prior-bytes store); tests/thread/ (no concurrency test, no kill-between-ledger-and-file test — see F-02-06/07)
+- Location: tests/agents/test_orchestrator.py:1312-1326 (`TestResume` runs the task once and asserts no redundant re-run — it never drives `run()` twice on a partially-executed lineage); tests/effects/ (no test exercises a *blobbed* effect or compensation row — the registry's refusal path src/paa/pipelines/registry.py:113-157, the exact double-compensation guard ADR-0054 §2 exists for, is untested in the effects suite; `FakeBlobStore` is used only as the prior-bytes store); tests/thread/ (no concurrency test, no kill-between-ledger-and-file test — see F-02-06/07)
 - Root cause: the suite pins happy paths, refusal paths and the chaos drill thoroughly, but the three ways state can silently diverge — resume after mid-step crash, blob-resolve refusal, concurrent thread writers — are unpinned.
 - Trigger: the production conditions each gap models.
 - Expected: one pinning test per divergence path (named per finding above).

@@ -30,25 +30,42 @@ The `TaskProjection.phase` becomes `AWAITING_HUMAN`; `is_resumable` is
 
 | Event | Payload | File |
 |---|---|---|
-| `AWAITING_HUMAN_ATTESTATION` | `{reason, vacant_slots?}` | `src/paa/pipelines/builtin.py:870` / :810 |
-| `HUMAN_GATE_CLEARED` | `{resume_phase, note}` | `src/paa/agents/orchestrator.py:1096` |
-| `HUMAN_GATE_REJECTED` | `{resume_phase, note}` | `src/paa/agents/orchestrator.py:1096` |
+| `AWAITING_HUMAN_ATTESTATION` | `{reason, vacant_slots?}` | `src/paa/agents/orchestrator.py:1072` (the `open_gate` emit) |
+| `HUMAN_GATE_CLEARED` | `{resume_phase, note, gate, gate_role}` | `src/paa/agents/orchestrator.py:1263` |
+| `HUMAN_GATE_REJECTED` | `{resume_phase, note, gate, gate_role}` | `src/paa/agents/orchestrator.py:1263` |
 
 ## Clearing the gate (external only)
 
-`ChiefOrchestrator.clear_human_gate(cid, approved, resume_phase=EXECUTING,
-note=None)` (`src/paa/agents/orchestrator.py:1038`):
-1. `project()`; raises `PaaError` if phase is not `AWAITING_HUMAN` (`src/paa/agents/orchestrator.py:1073`).
+`ChiefOrchestrator.clear_human_gate(cid, approved, resume_phase=None,
+note=None)` (`src/paa/agents/orchestrator.py:1182`):
+1. `project()`; raises `PaaError` if phase is not `AWAITING_HUMAN` (`src/paa/agents/orchestrator.py:1241`).
 2. Emit `HUMAN_GATE_CLEARED` (approved) or `HUMAN_GATE_REJECTED` (rejected)
-   with `{resume_phase, note}` (`src/paa/agents/orchestrator.py:1096`).
-3. Return re-projected `TaskProjection`.
+   with `{resume_phase, note, gate, gate_role}` (`src/paa/agents/orchestrator.py:1263`).
+3. Re-project the lineage: an approved clear resumes at `resume_phase`
+   (`PLANNING` for the context gate, `EXECUTING` for the policy gate); a
+   rejection lands in `BLOCKED`, which is terminal.
+4. **Auto-resume** (#206): a release that leaves the task open re-queues the
+   lineage onto the `orchestrator:core` stream through `requeue_if_absent`
+   (`src/paa/agents/orchestrator.py:1286` — `_readmit_lineage`, which mirrors
+   recovery's `_requeue` payload plus the answered `gate` discriminator). A
+   running daemon claims the message and continues the task with no `paa run`
+   and no restart. The re-queue is idempotent — suppressed when a live message
+   already drives the lineage — and non-fatal on enqueue failure: the ledger
+   already holds the ruling, and the next boot sweep re-derives the message.
 
-**Nothing in the automated path can clear its own gate** (`src/paa/agents/orchestrator.py:1038`)
+**Nothing in the automated path can clear its own gate** (`src/paa/agents/orchestrator.py:1182`)
 — a crash is never interpreted as consent (`ledger/replay.py:62`).
 
-Callers:
-- CLI `paa gate <id> --approve/--reject` (`cli/main.py:280`)
-- API `POST /tasks/{id}/gate` (`api/app.py:153`)
+Caveat: **a queue-less topology gets no auto-resume**. With no queue backend
+wired the release is an event and nothing more, and the explicit run doors
+(`paa run`, API `run: true`) remain the only resume path. A rejection never
+re-queues — `BLOCKED` has no work left to drive.
+
+Callers (all three gain the auto-resume at once, because the re-queue lives in
+the orchestrator, not in the caller):
+- CLI `paa gate <id> --approve/--reject` (`cli/main.py:712`)
+- API `POST /tasks/{id}/gate` (`api/app.py:258`)
+- TUI dashboard `gate` command (`tui/runner.py:760`)
 
 ## Replay semantics
 
@@ -77,6 +94,7 @@ sequenceDiagram
     participant ORC as ChiefOrchestrator
     participant LED as LedgerStore
     participant POL as PolicyRiskAgent
+    participant Q as queue (orchestrator:core)
 
     User->>CLI: submit "goal requiring gate"
     CLI->>RT: submit_and_run(goal)
@@ -96,23 +114,25 @@ sequenceDiagram
     RT->>ORC: clear_human_gate()
     ORC->>LED: project() (confirm phase == AWAITING_HUMAN)
     LED-->>ORC: TaskProjection
-    ORC->>LED: append(HUMAN_GATE_CLEARED {resume_phase: EXECUTING})
+    ORC->>LED: append(HUMAN_GATE_CLEARED {resume_phase: EXECUTING, gate})
     LED-->>ORC: sealed event
-    ORC->>LED: project() → phase EXECUTING
+    ORC->>Q: requeue_if_absent(orchestrator:core, {correlation_id, resume_phase, gate})
+    Q-->>ORC: message (suppressed if a live one exists)
     ORC-->>RT: TaskProjection (phase EXECUTING)
     RT-->>CLI: phase: EXECUTING
-    CLI-->>User: resumed; continues execution
+    CLI-->>User: released; the lineage is re-admitted
 
-    Note right of ORC: Remaining plan steps execute normally → MUTATION_COMMITTED
+    Note right of Q: A running daemon claims the message and drives the lineage → MUTATION_COMMITTED (remaining plan steps execute normally). No daemon — or no queue wired — and `paa run` remains the explicit resume door.
 ```
 
 ## Failure paths
 
 | Condition | Behavior | Source |
 |---|---|---|
-| Gate cleared on non-parked task | `PaaError` "task is not awaiting human attestation" → API 409 | `src/paa/agents/orchestrator.py:1073`, `api/app.py:153` |
+| Gate cleared on non-parked task | `PaaError` "task is not awaiting human attestation" → API 409 | `src/paa/agents/orchestrator.py:1241`, `api/app.py:271` |
 | Recovery encounters AWAITING_HUMAN | `PARKED_HUMAN`; left across restart | `recovery.py:1156` |
-| Automated path tries to clear | Not possible — no internal caller | `src/paa/agents/orchestrator.py:1038` |
+| Automated path tries to clear | Not possible — no internal caller | `src/paa/agents/orchestrator.py:1182` |
+| Re-queue after a clear fails | Logged (`orchestrator.gate_requeue_failed`), non-fatal; the release is durable and the next boot sweep re-derives the message | `src/paa/agents/orchestrator.py:1361` |
 
 ## Persistence
 

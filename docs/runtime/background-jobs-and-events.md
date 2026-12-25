@@ -42,7 +42,7 @@ interval and drains nothing (`daemon.py:182`).
 ## 2. Recovery boot sweep
 
 `RecoveryEngine.boot_sweep()` (`recovery.py:1296`), invoked by
-`ChiefOrchestrator.boot()` (`src/paa/agents/orchestrator.py:1271`) and by `Runtime.build()`
+`ChiefOrchestrator.boot()` (`src/paa/agents/orchestrator.py:1373`) and by `Runtime.build()`
 (`runtime.py:1238`) and `Daemon.start()` (`daemon.py:108`):
 
 1. `verify_all_chains()` — hash-chain integrity across all lineages; problems
