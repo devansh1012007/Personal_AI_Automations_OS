@@ -118,7 +118,7 @@ Confidence stored is `initial_confidence` (C₀); the effective confidence
   cannot, and the two substrates can answer differently for the same
   non-ASCII name.
 - Context gatherer reads hot facts with decayed confidence at read time
-  (`context_agents.py:224`).
+  (`context_agents.py:257`).
 
 ### Mutation / invalidation
 - `DecaySweeper.sweep()` (`memory/decay.py`): per-domain `decay_lambda`; facts
@@ -140,7 +140,7 @@ no user-facing fact deletion.
 ## 3. Context packet lifecycle
 
 ### Creation
-`PlannerContextBuilder.handle()` (`context_agents.py:377`):
+`PlannerContextBuilder.handle()` (`context_agents.py:462`):
 1. Expand goal → search terms + required slots (`QueryExpander`, deterministic
    `_KeywordExpander` fallback).
 2. `_hot_facts()` — relational candidates from `hot_serving_active_facts`,
@@ -166,11 +166,14 @@ Orchestrator `_hydrate()` reads `routing_directive`; on HARD_STOP it parks the
 task on `AWAITING_HUMAN_ATTESTATION` (`src/paa/agents/orchestrator.py:633`).
 
 ### Worker packet
-`WorkerContextBuilder.handle()` (`context_agents.py:436`) drops all narrative
+`WorkerContextBuilder.handle()` (`context_agents.py:529`) drops all narrative
 domains (`narrative_domains()` = `{narrative, reflection, strategic, identity}`)
 and fails with `hydration_required` if any required slot is vacant
-(`context_agents.py:446`). This is a security boundary: strategy/identity never
-enters the sandbox.
+(`context_agents.py:551`) — when the builder runs. It is available but unwired:
+the runtime constructs and registers the builder (`context_builder_worker`),
+but the built-in pipeline's execute stage never requests a worker packet, so
+a worker receives only its step — no retrieved context, strategy/identity or
+otherwise, is delivered to a sandbox at all.
 
 ## 4. Workspace / patch lifecycle
 
@@ -193,7 +196,7 @@ rename) with in-memory rollback journal (`src/paa/validation/patch.py:707`).
 
 ### Commit
 On `CRITIQUE_CONCLUDED` verdict `PASS`, orchestrator emits `EXECUTION_COMPLETED`;
-after all steps, `MUTATION_COMMITTED` (`src/paa/pipelines/builtin.py:494`). The worker never
+after all steps, `MUTATION_COMMITTED` (`src/paa/pipelines/builtin.py:712`). The worker never
 applies its own patch — the host validates and commits (`reasoning.py` docstring,
 RFC §14.3).
 

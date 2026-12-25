@@ -200,6 +200,7 @@ __all__ = [
     "MIGRATIONS",
     "SCHEMA_PLACEHOLDER",
     "SCHEMA_VERSION",
+    "SESSION_WINDOW_INDEX",
     "VERSION_LOG_TABLE",
     "ArrivalSequence",
     "Engine",
@@ -1864,6 +1865,241 @@ def _fact_norm_backfill_step(table: str) -> MigrationStep:
     )
 
 
+#: The channel whose rows carry a session identity, both in the payload and
+#: in the ``external_id`` prefix (version 10, #107). The value is the one
+#: ``paa.chat.session.CHAT_CHANNEL`` documents; it is spelled out here rather
+#: than imported because the migration layer sits below the chat package — a
+#: storage module that imported a chat module would hand the chat package a
+#: say in the database's version machinery. This comment is the drift
+#: contract: if the channel is ever renamed, this constant follows it.
+_SESSION_BACKFILL_CHANNEL: Final = "chat.turn"
+
+#: The index that serves the session-scoped episodic window (version 10, #107).
+#: Named here for the same reason the arrival triggers are: the schema files
+#: and the migration both create it, and a database created one way and a
+#: database migrated the other way have to end up with the same index under
+#: the same name.
+SESSION_WINDOW_INDEX: Final = "idx_cold_signals_session"
+
+
+def _session_from_row(raw_payload: Any, external_id: Any) -> str | None:
+    """The session a pre-v10 chat row names, from its payload or its id prefix.
+
+    Payload first: the channel's documented contract is that each signal's
+    payload carries the session id, so any writer's row is covered, not just
+    the two this runtime writes. The ``external_id`` prefix (split at the
+    first ``:``) is the fallback for rows whose payload cannot be read — an
+    offloaded payload's stub names the CAS, not the session — and it is the
+    only identity those rows carry. A row that names no session either way
+    returns ``None``: unattributable is a state, not an error, and the row
+    stays invisible to session-scoped reads exactly as it was before the
+    column existed.
+    """
+    try:
+        payload: Any = json.loads(raw_payload) if isinstance(raw_payload, str) else None
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        payload = None
+    if isinstance(payload, Mapping):
+        session = payload.get("session_id")
+        if isinstance(session, str) and session:
+            return session
+    if isinstance(external_id, str) and external_id:
+        head, sep, _rest = external_id.partition(":")
+        if sep and head:
+            return head
+    return None
+
+
+async def _backfill_signal_session(conn: TransactionConnection) -> None:
+    """Fill the session column for chat rows written before version 10 (#107).
+
+    Only rows that name a session somewhere are touched: the channel's
+    contract puts the session in the payload, the runtime's two writers also
+    put it in the ``external_id`` prefix, and a chat row that names no
+    session either way is honestly unattributable — writing a placeholder
+    session would be a lie the session-filtered reads would then honour, so
+    the row is left NULL and the count is logged rather than swallowed.
+
+    Re-runnable by construction: only rows whose ``session_id`` is still
+    ``NULL`` are read, and a re-run writes the same values again. A crash
+    mid-backfill rolls back with the migration transaction, and a partial
+    state (some rows filled, some NULL) is repaired on re-run by filling
+    the rest.
+    """
+    async with conn.execute(
+        "SELECT id, external_id, raw_payload FROM cold_lake_signals "
+        "WHERE channel = ? AND session_id IS NULL",
+        (_SESSION_BACKFILL_CHANNEL,),
+    ) as cur:
+        rows = list(await cur.fetchall())
+    unattributable = 0
+    for row in rows:
+        session = _session_from_row(row["raw_payload"], row["external_id"])
+        if session is None:
+            unattributable += 1
+            continue
+        await conn.execute(
+            "UPDATE cold_lake_signals SET session_id = ? "
+            "WHERE id = ? AND session_id IS NULL",
+            (session, str(row["id"])),
+        )
+    if unattributable:
+        log.warning(
+            "migration.signal_session_unattributable",
+            unattributable_rows=unattributable,
+            total_rows=len(rows),
+        )
+
+
+def _signal_session_column_step(table: str, column: str) -> MigrationStep:
+    """The step that adds the session column to the signal row (version 10).
+
+    Nullable ``TEXT`` with no default and no CHECK — the same shape the
+    stored-normalisation columns use (v6/v8): NULL is the "unattributed"
+    mark the backfill guard asks about, no session value can violate a
+    constraint, and ``NOT NULL`` would block the ``ADD COLUMN`` on a
+    non-empty table without a default.
+    """
+    return MigrationStep(
+        description=f"{table} gains the session column {column}",
+        table=table,
+        column=column,
+        sqlite=EngineStep(
+            guarded=(
+                GuardedStatement(
+                    guard=(
+                        "SELECT 1 WHERE NOT EXISTS ("
+                        "  SELECT 1 FROM pragma_table_info(?) WHERE name = ?"
+                        ")"
+                    ),
+                    guard_params=(table, column),
+                    statements=(
+                        f"ALTER TABLE {table} ADD COLUMN {column} TEXT",
+                    ),
+                ),
+            )
+        ),
+        postgres=EngineStep(
+            guarded=(
+                GuardedStatement(
+                    guard=(
+                        "SELECT 1 WHERE NOT EXISTS ("  # noqa: S608
+                        "  SELECT 1 FROM information_schema.columns "
+                        "  WHERE table_name = ? AND column_name = ? "
+                        f"    AND table_schema = {SCHEMA_PLACEHOLDER}"
+                        ")"
+                    ),
+                    guard_params=(table, column),
+                    schema_scoped=True,
+                    statements=(
+                        f"ALTER TABLE {SCHEMA_PLACEHOLDER}.{table} "
+                        f"ADD COLUMN {column} TEXT",
+                    ),
+                ),
+            )
+        ),
+    )
+
+
+def _signal_session_index_step(table: str, column: str) -> MigrationStep:
+    """The step that creates the session-scoped window index (version 10).
+
+    The guard asks the catalog for the index by name — on SQLite through
+    ``sqlite_master``, on PostgreSQL through ``pg_class`` joined to
+    ``pg_namespace`` (information_schema has no view for indexes), and is
+    separate from the add-column guard because a crash between the two
+    statements leaves the column there and the index not. The key carries
+    all four terms of the total order — the ``id DESC`` tiebreak included:
+    with the tiebreak only in the query the engine sorts the session's
+    rows for the last term, and the read reverts to O(session rows) on ties.
+    """
+    index = SESSION_WINDOW_INDEX
+    return MigrationStep(
+        description=f"{table} gains the session-scoped window index {index}",
+        table=table,
+        column=column,
+        sqlite=EngineStep(
+            guarded=(
+                GuardedStatement(
+                    guard=(
+                        "SELECT 1 WHERE NOT EXISTS ("
+                        "  SELECT 1 FROM sqlite_master "
+                        "  WHERE type = 'index' AND name = ?"
+                        ")"
+                    ),
+                    guard_params=(index,),
+                    statements=(
+                        f"CREATE INDEX IF NOT EXISTS {index} "
+                        f"ON {table}(channel, {column}, received_at DESC, id DESC)",
+                    ),
+                ),
+            )
+        ),
+        postgres=EngineStep(
+            guarded=(
+                GuardedStatement(
+                    guard=(
+                        "SELECT 1 WHERE NOT EXISTS ("  # noqa: S608
+                        "  SELECT 1 FROM pg_class c "
+                        "  JOIN pg_namespace n ON c.relnamespace = n.oid "
+                        "  WHERE c.relname = ? AND c.relkind = 'i' "
+                        f"  AND n.nspname = {SCHEMA_PLACEHOLDER}"
+                        ")"
+                    ),
+                    guard_params=(index,),
+                    schema_scoped=True,
+                    statements=(
+                        f"CREATE INDEX IF NOT EXISTS {index} "
+                        f"ON {SCHEMA_PLACEHOLDER}.{table}"
+                        f"(channel, {column}, received_at DESC, id DESC)",
+                    ),
+                ),
+            )
+        ),
+    )
+
+
+def _signal_session_backfill_step(table: str, column: str) -> MigrationStep:
+    """The Python-executed backfill for the session column (version 10).
+
+    The guard asks about the finished effect ("no chat row is
+    unattributed") — the same shape the stored-normalisation backfills
+    use — and the action is the Python loop above, so the payload-first
+    rule and the external-id fallback live in one place for both engines.
+    A chat row that names no session at all is not a state the backfill can
+    repair, so it stays NULL; the guard will see it again on a re-run, read
+    it again, and write nothing — an idempotent no-op, not a wedge.
+    """
+    guard = (
+        f"SELECT 1 FROM {table} WHERE channel = ? AND {column} IS NULL LIMIT 1"  # noqa: S608
+    )
+    return MigrationStep(
+        description=f"{table} backfills the session column {column}",
+        table=table,
+        column=column,
+        sqlite=EngineStep(
+            guarded=(
+                GuardedStatement(
+                    guard=guard,
+                    guard_params=(_SESSION_BACKFILL_CHANNEL,),
+                    statements=(),
+                    python=_backfill_signal_session,
+                ),
+            )
+        ),
+        postgres=EngineStep(
+            guarded=(
+                GuardedStatement(
+                    guard=guard,
+                    guard_params=(_SESSION_BACKFILL_CHANNEL,),
+                    statements=(),
+                    python=_backfill_signal_session,
+                ),
+            )
+        ),
+    )
+
+
 def _entity_fts_rebuild_step(table: str, column: str) -> MigrationStep:
     """The step that rebuilds the contentless FTS index from the row's text.
 
@@ -2452,6 +2688,18 @@ MIGRATIONS: tuple[Migration, ...] = (
         ),
         steps=(
             _entity_pk_rebuild_step("hot_serving_entity_index", "entity_seq"),
+        ),
+    ),
+    Migration(
+        version=10,
+        description=(
+            "the session column on the chat signal row, for bounded episodic "
+            "recall (#107)"
+        ),
+        steps=(
+            _signal_session_column_step("cold_lake_signals", "session_id"),
+            _signal_session_index_step("cold_lake_signals", "session_id"),
+            _signal_session_backfill_step("cold_lake_signals", "session_id"),
         ),
     ),
 )

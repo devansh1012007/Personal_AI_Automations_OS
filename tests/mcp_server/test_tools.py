@@ -24,6 +24,8 @@ import json
 import uuid
 from datetime import UTC, datetime
 
+import pytest
+
 from paa.config import ContextSettings, MCPSettings
 from paa.core.types import EventType, PermissionMode
 from paa.mcp.protocol import (
@@ -357,6 +359,61 @@ class TestChatSend:
         )
         assert error_code(response) == INVALID_PARAMS
         assert "no chat session lineage" in response["error"]["message"]
+
+    async def test_session_validation_does_not_fold_the_lineage(
+        self, mcp, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Issue #107: a tool call on a long session validates in O(1).
+
+        ``_resolve_tool_session`` used to prove the session exists through
+        ``resume_session`` — the full lineage fold, its result discarded.
+        With a 200-turn lineage standing, one session-scoped tool call must
+        read at most a couple of rows through the fold's own read.
+        """
+        from paa.chat.session import ChatSessionJournal
+
+        h = mcp()
+        await h.initialize()
+        sid = await h.service.create_session(scope="mcp")
+        journal = ChatSessionJournal(h.ledger, sid)
+        for index in range(200):
+            turn = f"t-{index:04d}"
+            await journal.turn_proposed(turn, f"message {index}")
+            await journal.turn_completed(
+                turn,
+                reply=f"reply {index}",
+                tokens_consumed=1,
+                recalled_fact_ids=[],
+                signal_ids=[],
+                facts_written=[],
+            )
+
+        rows_read = 0
+        original = h.ledger.read_correlation
+
+        async def counting(correlation_id: object, *, from_version: int = 0) -> list:
+            nonlocal rows_read
+            events = await original(correlation_id, from_version=from_version)
+            rows_read += len(events)
+            return events
+
+        monkeypatch.setattr(h.ledger, "read_correlation", counting)
+
+        response = await h.call(
+            "tools/call",
+            {
+                "name": "memory_query",
+                "arguments": {"fact_id": "no-such-fact", "session_id": str(sid)},
+            },
+        )
+
+        # The session was accepted (an unknown fact answers empty, not an
+        # error) — and the validation that accepted it read no lineage.
+        assert "error" not in response
+        assert rows_read <= 2, (
+            f"session validation read {rows_read} lineage rows for one "
+            "tool call on a 200-turn session"
+        )
 
     async def test_empty_message_is_invalid_params(self, mcp) -> None:
         h = mcp()

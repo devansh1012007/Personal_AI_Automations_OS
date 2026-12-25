@@ -794,11 +794,27 @@ class ChatTurnFacade:
     async def _read_episodic(
         self, target_session_id: uuid.UUID, k: int
     ) -> list[dict[str, Any]]:
-        """The cold-lake read behind :meth:`episodic_turns`. Newest first, reversed."""
+        """The cold-lake read behind :meth:`episodic_turns`. Newest first, reversed.
+
+        One session-filtered query bounded by ``k`` (#107): the channel walk
+        this replaced read — and JSON-parsed — every row of every session
+        newer than this session's k-th-newest match, because session
+        identity lived only inside the payload, so a session with three
+        relevant turns could scan the whole multi-session channel. The
+        defensive payload parse stays: a row inside the window whose
+        payload is malformed, or not a mapping, or whose payload names a
+        different session than its column does, is skipped, not fatal — the
+        row also consumes a window slot, which is the accepted price of
+        the bounded read (a malformed row displaces an older good one
+        rather than the read walking past it without limit).
+        """
         if self._signals is None or k <= 0:
             return []
+        signals = await self._signals.recent_by_session(
+            CHAT_CHANNEL, str(target_session_id), limit=k
+        )
         found: list[dict[str, Any]] = []
-        async for signal in self._signals.iter_by_channel(CHAT_CHANNEL, newest_first=True):
+        for signal in reversed(signals):
             try:
                 payload: Any = json.loads(signal.raw_payload)
             except ValueError:
@@ -818,9 +834,6 @@ class ChatTurnFacade:
                     "received_at": signal.received_at,
                 }
             )
-            if len(found) >= k:
-                break
-        found.reverse()
         return found
 
     async def _consult_semantic(self, query: str, k: int) -> list[dict[str, Any]]:

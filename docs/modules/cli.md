@@ -7,7 +7,7 @@
 - **Main responsibility:** The `paa` Typer command line — the primary human entry point; every command except `serve` is one-shot (build Runtime, do one thing, print, close).
 - **Architectural layer:** Edge
 - **Entrypoints:** `cli/main.py:app` (Typer), `cli/coder.py:register_agent` (`paa agent`), `cli/chat.py:app` (`paa chat`), `cli/mcp.py:app` (`paa mcp`)
-- **Public interfaces:** `app` (`cli/main.py:60`), `register_agent` (`cli/coder.py:107`), `observe` (`cli/observe.py:136`), `record_app` (`cli/record.py:39`)
+- **Public interfaces:** `app` (`cli/main.py:61`), `register_agent` (`cli/coder.py:107`), `observe` (`cli/observe.py:136`), `record_app` (`cli/record.py:39`)
 - **Other modules that depend on it:** `runtime.py` (all commands build `Runtime`), `coder/agent.py` (`paa agent`)
 
 ## Purpose and responsibilities
@@ -40,7 +40,7 @@ the command is inherently long-running):
 
 | Command | Home | Behavior |
 |---|---|---|
-| `paa memory <sub>` | `memory_app` (`cli/main.py:1392`) | `facts`/`search`/`signals`/`drain`/`world-model` plus `conflicts list|resolve` for human contradiction review |
+| `paa memory <sub>` | `memory_app` (`cli/main.py:1622`) | `facts`/`search`/`signals`/`drain`/`world-model` plus `conflicts list|resolve` for human contradiction review |
 | `paa observe -- <cmd>` | `cli/observe.py:136` | The T1 observer: run one CLI in a workspace, leave a `paa-observe-bundle/1` with the manifest diff, git changes and transcript (SPEC 2 W7) |
 | `paa record run -- <cmd>` | `cli/record.py:128` | The flight recorder (SPEC 2 W7 C7.3): the harness under a real SandboxSession, tool calls through the MCP policy proxy, the attested bundle at close |
 | `paa record verify <run-dir>` | `cli/record.py:372` | The flight record's own verifier: schema, sequence, every chain link, summary, torn tail, finalised |
@@ -80,7 +80,7 @@ the asking half of the boundary (`typer.prompt`/`typer.confirm`); the default
 run is non-interactive and idempotent — a re-run reports what is already set
 and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 1 a step refused (named), 2 usage. The door is registered at the end of
-`cli/main.py:2380` with a lazy import, so no cited line above it moves.
+`cli/main.py:2497` with a lazy import, so no cited line above it moves.
 
 ## Runtime behavior
 

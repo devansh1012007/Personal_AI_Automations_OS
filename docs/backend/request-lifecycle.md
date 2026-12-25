@@ -8,96 +8,103 @@ outcome through the backend. It reflects the actual execution order in
 
 | Trigger | File | Function |
 |---|---|---|
-| `paa submit "goal"` | `cli/main.py:160` | `submit` → `Runtime.submit()` |
-| `paa run <id>` | `cli/main.py:274` | `run` → `Runtime.run()` |
-| API `POST /tasks` (`?run=true`) | `api/app.py:107` | `submit_task` → `Runtime.submit()` then `Runtime.run()` |
-| API `POST /tasks` (`?run=false`) | `api/app.py:107` | Submit + queue only; daemon drains later |
-| Daemon dispatch loop | `daemon.py:137` | `_claim_and_run()` → `Runtime.run(cid)` |
-| Recovery requeue | `recovery.py:1333` | `_requeue()` → queue → daemon dispatch |
+| `paa submit "goal"` | `cli/main.py:244` | `submit` → `Runtime.submit()` |
+| `paa run <id>` | `cli/main.py:358` | `run` → `Runtime.run()` |
+| API `POST /tasks` (`?run=true`) | `api/app.py:202` | `submit_task` → `Runtime.submit()` then `Runtime.run()` |
+| API `POST /tasks` (`?run=false`) | `api/app.py:202` | Submit + queue only; daemon drains later |
+| Daemon dispatch loop | `daemon.py:180` | `_claim_and_run()` → `Runtime.run(cid)` |
+| Recovery requeue | `recovery.py:1965` | `_requeue()` → queue → daemon dispatch |
 
-All converge on `ChiefOrchestrator.run()` (`src/paa/agents/orchestrator.py:427`).
+All converge on `ChiefOrchestrator.run()` (`src/paa/agents/orchestrator.py:582`).
 
 ## Phase 1 — Project existing state
 
 `run(correlation_id)` calls `project(self._ledger, correlation_id)`
-(`src/paa/agents/orchestrator.py:427`). If the projection is terminal, it returns immediately
-(`src/paa/agents/orchestrator.py:427`). Otherwise it builds an `AgentContext` from the
-modality profile (`_context_for`, `src/paa/agents/orchestrator.py:485`).
+(`src/paa/agents/orchestrator.py:582`). If the projection is terminal, it returns immediately
+(`src/paa/agents/orchestrator.py:582`). Otherwise it builds an `AgentContext` from the
+modality profile (`_context_for`, `src/paa/agents/orchestrator.py:709`).
 
 ## Phase 2 — Hydrate context
 
-`_hydrate()` (`src/paa/pipelines/builtin.py:656`):
+`_hydrate()` (`src/paa/pipelines/builtin.py:883`):
 - If a context packet already exists, skip.
-- Emits `CONTEXT_HYDRATION_REQUESTED` (`src/paa/pipelines/builtin.py:777`).
+- Emits `CONTEXT_HYDRATION_REQUESTED` (`src/paa/pipelines/builtin.py:912`).
 - Sends `CONTEXT_REQUEST` to the planner context builder
-  (`context_agents.py:377`).
+  (`context_agents.py:457`).
 - If the result is `HARD_STOP_ESCALATE_TO_USER` (insufficient density), emits
-  `AWAITING_HUMAN_ATTESTATION` and returns (`src/paa/pipelines/builtin.py:713`).
-- Otherwise emits `CONTEXT_HYDRATED` with the packet (`src/paa/pipelines/builtin.py:881`).
+  `AWAITING_HUMAN_ATTESTATION` and returns (`src/paa/pipelines/builtin.py:940`).
+- Otherwise emits `CONTEXT_HYDRATED` with the packet (`src/paa/pipelines/builtin.py:951`).
 
 Every emit re-projects (`project()`) so the next phase reads current state.
 
 ## Phase 3 — Plan
 
-`_plan()` (`src/paa/pipelines/builtin.py:824`):
+`_plan()` (`src/paa/pipelines/builtin.py:959`):
 - If steps already exist or no planner, skip.
 - SIMPLE modality bypasses the model: emits `PLAN_COMPILED` with a single
   step (`execution_steps: [{action: goal, agent: worker}]`) and
-  `bypassed_planner: true` (`src/paa/pipelines/builtin.py:405`).
+  `bypassed_planner: true` (`src/paa/pipelines/builtin.py:511`).
 - Otherwise sends `PLAN_PROPOSAL` to the strategic planner
-  (`reasoning.py:78`). The planner returns `execution_steps` (and
+  (`reasoning.py:89`). The planner returns `execution_steps` (and
   `step_requirements`); each step may carry passthrough keys (`command`,
   `required_permissions`, `path`, `risk_profile`, `always_human_gate`) which
-  are preserved by `_normalise` (`reasoning.py:156`).
+  are preserved by `_normalise` (`reasoning.py:215`).
 - Validates `len(steps) <= profile.max_plan_nodes()`; raises
-  `RecursionGuardError` if exceeded (`src/paa/pipelines/builtin.py:434`).
-- Emits `PLAN_COMPILED` (`src/paa/pipelines/builtin.py:450`).
+  `RecursionGuardError` if exceeded (`src/paa/pipelines/builtin.py:504`).
+- Emits `PLAN_COMPILED` (`src/paa/pipelines/builtin.py:520`).
 
 ## Phase 4 — Policy check
 
-`_check_policy()` (`src/paa/pipelines/builtin.py:371`):
+`check_policy()` (`src/paa/pipelines/builtin.py:527` — the facade method the
+pipeline's `ctx.check_policy` reaches):
 - If a policy decision already exists or no policy agent, skip.
-- Sends `POLICY_CHECK` to `PolicyRiskAgent` (`policy.py:161`).
+- Sends `POLICY_CHECK` to `PolicyRiskAgent` (`policy.py:228`).
 - On blocked verdict (`STATUS_BLOCKED`) or `result.ok == False`:
   - anti-goal match → `SECURITY_VIOLATION`; else `POLICY_BLOCKED`
-    (`src/paa/pipelines/builtin.py:418`).
+    (`src/paa/pipelines/builtin.py:626`).
   - Returns; phase becomes `BLOCKED` (terminal).
 - On `requires_human_gate`: emits `AWAITING_HUMAN_ATTESTATION`; phase parks
-  (`src/paa/agents/orchestrator.py:633`). Never auto-clears across restart
-  (`ledger/replay.py:62`).
-- Otherwise emits `POLICY_CLEARED` with `risk_score` (`src/paa/pipelines/builtin.py:483`);
+  (`src/paa/agents/orchestrator.py:1072`). Never auto-clears across restart
+  (`ledger/replay.py:65`).
+- Otherwise emits `POLICY_CLEARED` with `risk_score` (`src/paa/pipelines/builtin.py:694`);
   phase becomes `EXECUTING`.
 
 ## Phase 5 — Execute steps
 
-`_execute_steps()` (`src/paa/pipelines/builtin.py:806`). For each step not already in
+`_execute_steps()` (`src/paa/pipelines/builtin.py:993`). For each step not already in
 `completed_steps` (resume support):
 
 ```
 for attempt in 0..max_step_retries:
     emit EXECUTION_STARTED {step_index, step, attempt, discriminator="step-N"}
-    → WorkerCell.handle (reasoning.py:431)
+    → WorkerCell.handle (reasoning.py:545)
         → SandboxSpec from modality profile (memory_mb, cpu_cores, timeout)
         → sandbox.run(spec) → SandboxResult
         → if exit_code != 0 or timed_out: AgentResult.failure
         → else: AgentResult.success({patch, stdout, exit_code})
-    → critic.review (if critic configured):
-        → deterministic validation first (validation/engine.py:208)
+    → critic.review (if critic configured; the REVIEW_RESULT payload carries
+      the step beside the output):
+        → deterministic validation first (validation/engine.py:215)
         → model review second (can only downgrade)
-        → emit CRITIQUE_CONCLUDED {step_index, verdict}
+        → emit CRITIQUE_CONCLUDED {step_index, verdict, source, findings}
+          (findings bounded and JSON-safe — the ledger journal is the
+          transcript for stage calls; there is no other session record)
     → if passed: emit EXECUTION_COMPLETED {step_index, tokens}; break
-    → else: emit VALIDATION_FAILED {step_index, attempt}; retry
+    → else: emit VALIDATION_FAILED {step_index, attempt} plus the recorded
+      reason — the worker's own error when the worker failed, else the
+      critic's {verdict, source, findings}; the deterministic
+      empty-artifact refusal names its skip reasons ("no checks ran: …")
 else (budget exhausted):
     raise PaaError("step exhausted its retry budget") → EXECUTION_FAILED
 ```
 
 `EXECUTION_COMPLETED` fires **per step**, not per task, and is not terminal
 (`ADR-0010`). After each step, the orchestrator re-projects
-(`src/paa/pipelines/builtin.py:831`).
+(`src/paa/pipelines/builtin.py:1080`).
 
 ## Phase 6 — Commit
 
-`_commit()` (`src/paa/pipelines/builtin.py:494`) emits `MUTATION_COMMITTED`
+`commit()` (`src/paa/pipelines/builtin.py:702`) emits `MUTATION_COMMITTED`
 {steps_completed, tokens_consumed}; phase becomes `COMMITTED` (terminal).
 
 ## Alternative and failure paths
@@ -114,7 +121,7 @@ else (budget exhausted):
 | Human gate rejected | `HUMAN_GATE_REJECTED` | BLOCKED | Terminal |
 
 `EXECUTION_FAILED` is emitted by the `except PaaError` branch in `run()`
-(`src/paa/agents/orchestrator.py:467`), which re-projects and returns the error payload.
+(`src/paa/agents/orchestrator.py:662`), which re-projects and returns the error payload.
 
 ## Sequence diagram
 
@@ -157,7 +164,7 @@ sequenceDiagram
             W->>S: run(SandboxSpec)
             S-->>W: SandboxResult
             W-->>O: AgentResult {patch, stdout}
-            O->>Cr: REVIEW_RESULT {output}
+            O->>Cr: REVIEW_RESULT {output, step}
             Cr-->>O: verdict
             O->>L: append(CRITIQUE_CONCLUDED)
             alt pass

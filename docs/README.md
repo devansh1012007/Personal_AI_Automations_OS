@@ -43,13 +43,13 @@ Major subsystems:
 
 Primary entry points:
 
-* `paa submit "goal"` — submit and run one task to completion (`cli/main.py:153`)
-* `paa serve` — FastAPI API + background daemon (`cli/main.py:1048`)
-* `paa doctor` — report live backends/sandbox plus the chat model, MCP token env and TUI extra (`cli/main.py:602`)
-* `paa recover` — post-crash boot sweep (`cli/main.py:584`)
-* `paa ledger <id>` — walk a task's event chain (`cli/main.py:277`)
-* `paa runs list` / `paa runs show <trace-id>` — inspect execution telemetry and detailed run records (`src/paa/cli/main.py:1416-1504`)
-* `paa memory <subcommand>` — facts/search/signals/drain/world-model (`cli/main.py:1195`)
+* `paa submit "goal"` — submit and run one task to completion (`cli/main.py:244`)
+* `paa serve` — FastAPI API + background daemon (`cli/main.py:1258`)
+* `paa doctor` — report live backends/sandbox plus the chat model, MCP token env and TUI extra (`cli/main.py:873`)
+* `paa recover` — post-crash boot sweep (`cli/main.py:855`)
+* `paa ledger <id>` — walk a task's event chain (`cli/main.py:454`)
+* `paa runs list` / `paa runs show <trace-id>` — inspect execution telemetry and detailed run records (`src/paa/cli/main.py:1524-1617`)
+* `paa memory <subcommand>` — facts/search/signals/drain/world-model (`cli/main.py:1622`)
 * `paa observe -- <cmd>` — run any CLI under observation, leave the T1 evidence bundle (`src/paa/cli/observe.py:136`)
 * `paa record run -- <cmd>` — the flight recorder: the harness under the evidence boundary, tool calls through the MCP policy proxy, the attested bundle at close (`src/paa/cli/record.py:83`)
 * `paa record verify <run-dir>` — the flight record's own chain: schema, sequence, every link (`src/paa/cli/record.py:335`)

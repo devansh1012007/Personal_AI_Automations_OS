@@ -17,8 +17,11 @@ exposes it (MEDIUM w3_a24).
 from __future__ import annotations
 
 from rich.cells import cell_len
+from textual.app import App, ComposeResult
 
-from paa.tui.chat.widgets import MessageStream, _truncate_cells
+from paa.tui.chat.render import RAIL_STATEMENT_WIDTH, truncate_cells
+from paa.tui.chat.theme import CHAT_THEME_NAME, chat_theme
+from paa.tui.chat.widgets import MemoryRail, MessageStream, RailFact
 
 
 def _detached_stream() -> MessageStream:
@@ -67,11 +70,60 @@ def test_later_blocks_map_through_the_prefix_table_after_a_streaming_update() ->
 
 
 def test_memory_rail_truncation_uses_terminal_cells_for_wide_characters() -> None:
+    """The rail's statement truncation, through the shared render helper.
+
+    Issue #122 pinned the helper's home: the TUI rail and the plain rail
+    truncate through the one ``render.truncate_cells`` (and the one bound,
+    ``RAIL_STATEMENT_WIDTH``), so the two surfaces cannot drift apart again
+    — the bug was the TUI's fix never reaching the plain side's copy.
+    """
     for source in ("界" * 30, "🙂" * 30):
-        truncated = _truncate_cells(source, 34)
+        truncated = truncate_cells(source, RAIL_STATEMENT_WIDTH)
         assert truncated.endswith("…")
-        assert cell_len(truncated) <= 34
+        assert cell_len(truncated) <= RAIL_STATEMENT_WIDTH
 
 
 def test_memory_rail_truncation_preserves_short_text() -> None:
-    assert _truncate_cells("short fact", 34) == "short fact"
+    assert truncate_cells("short fact", RAIL_STATEMENT_WIDTH) == "short fact"
+
+
+class _RailHost(App[None]):
+    """A one-widget app: MemoryRail's Statics need a running app to update.
+
+    The chat theme is registered and selected in ``__init__`` the way
+    ``ChatApp`` does it (app.py:326-332): the rail's own CSS resolves
+    ``$memory``/``$surface`` variables, and an unregistered theme would
+    drop the widget's stylesheet at mount.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.register_theme(chat_theme())
+        self.theme = CHAT_THEME_NAME
+
+    def compose(self) -> ComposeResult:
+        yield MemoryRail()
+
+
+async def test_memory_rail_rows_stay_within_the_rail_width_for_wide_glyphs() -> None:
+    """The rail's whole rendered row is bounded by display cells (32).
+
+    The statement truncation bounds the statement; this row-level bound is
+    the second half of the TUI's overflow defence (a wide-glyph suffix —
+    confidence, citations — cannot overflow the rail column either). The
+    plain surface has no row bound by design: it is a full-width terminal
+    (INV-122 §10), so its bound is the statement's alone.
+    """
+    async with _RailHost().run_test() as pilot:
+        rail = pilot.app.query_one(MemoryRail)
+        rail.set_consulted(
+            [RailFact(fact_id="f1", statement="界" * 40, confidence=0.5, cited=3)]
+        )
+        await pilot.pause()
+
+        text = str(rail._consulted.content)
+        rows = [line for line in text.splitlines() if "▸" in line]
+        assert rows, text
+        for row in rows:
+            assert cell_len(row) <= 32
+            assert row.endswith("…")

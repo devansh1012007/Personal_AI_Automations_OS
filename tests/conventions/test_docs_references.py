@@ -130,8 +130,8 @@ from paa.docsgraph import (
 #: list of pins for citations nobody writes any more.
 PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
     # The architecture doc's Chain A: task submission and execution.
-    ("docs/architecture/component-interactions.md", "runtime.py:679", "async def submit("),
-    ("docs/architecture/component-interactions.md", "runtime.py:789", "async def run("),
+    ("docs/architecture/component-interactions.md", "runtime.py:703", "async def submit("),
+    ("docs/architecture/component-interactions.md", "runtime.py:813", "async def run("),
     (
         "docs/architecture/component-interactions.md",
         "src/paa/agents/orchestrator.py:429",
@@ -152,25 +152,39 @@ PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
     ("docs/architecture/component-interactions.md", "reasoning.py:89", "class StrategicPlanner"),
     ("docs/architecture/component-interactions.md", "policy.py:256", "async def handle("),
     # The doors the module docs name.
-    ("docs/modules/daemon.md", "runtime.py:1330", "async def boot_recovery"),
-    ("docs/modules/ledger.md", "runtime.py:1371", "async def build("),
-    ("docs/operations/deployment-and-runtime.md", "src/paa/runtime.py:1371", "async def build("),
-    ("docs/modules/observability.md", "runtime.py:1108", "async def _persist_run_telemetry("),
+    ("docs/modules/daemon.md", "runtime.py:1354", "async def boot_recovery"),
+    ("docs/modules/ledger.md", "runtime.py:1395", "async def build("),
+    ("docs/operations/deployment-and-runtime.md", "src/paa/runtime.py:1395", "async def build("),
+    ("docs/modules/observability.md", "runtime.py:1132", "async def _persist_run_telemetry("),
     # The extensibility re-audit's own evidence.
     (
         "docs/plans and audits/flexability-audit.md",
-        "src/paa/runtime.py:679",
+        "src/paa/runtime.py:703",
         "async def submit(",
     ),
     (
         "docs/plans and audits/flexability-audit.md",
-        "src/paa/runtime.py:789",
+        "src/paa/runtime.py:813",
         "async def run(",
     ),
     (
         "docs/plans and audits/flexability-audit.md",
         "src/paa/marketplace/installer.py:272",
         "_gate_smoke_test",
+    ),
+    # The worker-context chain the #82 honesty rework re-anchored. The two
+    # sync merges on that branch shifted ``context_agents.py`` by +14 lines
+    # and only the blank-line check caught three of the moved citations —
+    # the rest rotted silently, the exact blind spot this table exists to
+    # close (REV-82 B1/M1). Pinned here: the worker ``handle()``, the
+    # ``compile_worker_packet`` call, and the hydration guard, so the next
+    # merge that moves them fails a pin instead of shipping a lie.
+    ("docs/data/data-lifecycle.md", "context_agents.py:529", "async def handle("),
+    ("docs/modules/context.md", "context_agents.py:544", "compile_worker_packet"),
+    (
+        "docs/data/data-lifecycle.md",
+        "context_agents.py:551",
+        "if packet.vacant_slots:",
     ),
 )
 

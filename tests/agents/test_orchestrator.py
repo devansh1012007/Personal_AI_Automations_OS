@@ -25,10 +25,19 @@ import pytest
 from paa.agents.base import Agent, AgentContext, AgentMessage, AgentResult
 from paa.agents.orchestrator import ChiefOrchestrator, TaskRequest
 from paa.agents.policy import PolicyRiskAgent
-from paa.core.types import AgentRole, ComplexityModality, EventType, PermissionMode
+from paa.config import QueueSettings
+from paa.core.types import (
+    AgentRole,
+    ComplexityModality,
+    CorrelationId,
+    EventType,
+    PermissionMode,
+)
 from paa.ledger.events import LedgerEvent, compute_idempotency_key
 from paa.ledger.replay import TaskPhase, project
 from paa.ledger.store import LedgerStore
+from paa.storage.queue import SqliteMessageQueue, StreamName
+from paa.storage.relational.database import Database
 
 
 class _FakeAgent(Agent):
@@ -52,6 +61,7 @@ def _orchestrator(
     ledger: LedgerStore,
     policy_profile: Any = None,
     permission_mode: PermissionMode = PermissionMode.AUTO,
+    queue: Any = None,
     **agent_overrides: Any,
 ) -> ChiefOrchestrator:
     agents: dict[str, Agent] = {
@@ -82,6 +92,7 @@ def _orchestrator(
         worker=agents.get("worker"),
         critic=agents.get("critic"),
         router=agents.get("router"),
+        queue=queue,
         permission_mode=permission_mode,
         policy_profile=policy_profile,
     )
@@ -1036,6 +1047,266 @@ class TestHumanGate:
         cid = await orch.submit(TaskRequest(goal="x"))
         with pytest.raises(PaaError, match="not awaiting"):
             await orch.clear_human_gate(cid, approved=True)
+
+
+class _RecordingQueue:
+    """An enqueue-only queue double that records what landed on it.
+
+    ``ChiefOrchestrator``'s queue slot is injected untyped and the guarded
+    re-queue is resolved structurally (the ``Requeuer`` protocol only
+    promises ``enqueue``), so a double without ``requeue_if_absent`` exercises
+    the plain-enqueue fallback the real backends never take. ``claim``
+    returns nothing — the double's runs are driven by hand, as the unit
+    suites always have.
+    """
+
+    def __init__(self) -> None:
+        self.enqueued: list[tuple[str, dict[str, Any], str]] = []
+
+    async def enqueue(
+        self, stream: str, payload: dict[str, Any], *, correlation_id: str | None = None
+    ) -> None:
+        self.enqueued.append((stream, payload, correlation_id or ""))
+
+    async def depth(self, stream: str) -> int:
+        return len(self.enqueued)
+
+
+class _FailingGuardedQueue(_RecordingQueue):
+    """A double whose guarded re-queue raises — the non-fatality pin."""
+
+    async def requeue_if_absent(
+        self, stream: str, payload: dict[str, Any], *, correlation_id: str | None = None
+    ) -> None:
+        raise RuntimeError("queue backend on fire")
+
+
+class TestGateClearReadmission:
+    """An approved release re-admits the parked lineage to the daemon's queue.
+
+    The daemon is queue-driven — ``claim → run → ack`` — and a run that parks
+    on ``AWAITING_HUMAN`` *returns normally* (a park is not a failure), so
+    the message that carried the task in is acked and gone. Before this
+    behaviour existed, ``HUMAN_GATE_CLEARED`` was the ledger's truth with no
+    consumer that turned a release back into work: the task sat at its
+    resume phase until a human ran ``paa run`` or the daemon restarted (the
+    boot sweep re-queues it). The release now re-queues the lineage through
+    the same guarded primitive the boot sweep uses, so every door that
+    clears a gate — API, CLI, TUI — resumes the task. These tests use the
+    real sqlite queue over the ledger's own database, exactly as the runtime
+    wires them.
+    """
+
+    def _escalating_builder(self) -> _FakeAgent:
+        return _FakeAgent(
+            AgentRole.CONTEXT_BUILDER_PLANNER,
+            {"routing_directive": "HARD_STOP_ESCALATE_TO_USER", "vacant_slots": ["slot_a"]},
+        )
+
+    async def _park_and_drain(
+        self, orch: ChiefOrchestrator, queue: SqliteMessageQueue
+    ) -> CorrelationId:
+        """Drive a task to the park, consuming the message that carried it in.
+
+        The claim → run → ack sequence is exactly what the daemon's dispatch
+        loop does to the submit message when the run parks: ``run`` returns
+        normally on the park, so the ack always fires — that consumption is
+        what strands a task whose release re-queues nothing (#206's
+        mechanism, replayed here without a daemon).
+        """
+        cid = await orch.submit(TaskRequest(goal="needs a human"))
+        (carried,) = await queue.claim(StreamName.ORCHESTRATOR_CORE, "daemon", limit=1)
+        first = await orch.run(cid)
+        assert first.phase is TaskPhase.AWAITING_HUMAN
+        await queue.ack(carried.id)
+        assert await queue.depth(StreamName.ORCHESTRATOR_CORE) == 0
+        return cid
+
+    async def test_an_approved_clear_requeues_the_lineage(
+        self, ledger: LedgerStore, db: Database
+    ) -> None:
+        queue = SqliteMessageQueue(db, QueueSettings())
+        orch = _orchestrator(
+            ledger, context_builder=self._escalating_builder(), queue=queue
+        )
+        cid = await self._park_and_drain(orch, queue)
+
+        await orch.clear_human_gate(cid, approved=True)
+
+        # The release re-admitted the lineage: exactly one live message.
+        assert await queue.depth(StreamName.ORCHESTRATOR_CORE) == 1
+        (message,) = await queue.claim(StreamName.ORCHESTRATOR_CORE, "daemon", limit=1)
+        assert message.payload["correlation_id"] == str(cid)
+        assert message.payload["resume_phase"] == TaskPhase.PLANNING.value
+        assert message.payload["resume_step_index"] == 0
+        assert str(message.payload["gate"]).startswith("gate:context_builder_planner:")
+
+    async def test_a_rejected_clear_leaves_no_message(
+        self, ledger: LedgerStore, db: Database
+    ) -> None:
+        """A refusal ends the lineage — ``BLOCKED`` has no work left to drive."""
+        queue = SqliteMessageQueue(db, QueueSettings())
+        orch = _orchestrator(
+            ledger, context_builder=self._escalating_builder(), queue=queue
+        )
+        cid = await self._park_and_drain(orch, queue)
+
+        state = await orch.clear_human_gate(cid, approved=False)
+
+        assert state.phase is TaskPhase.BLOCKED
+        assert await queue.depth(StreamName.ORCHESTRATOR_CORE) == 0
+
+    async def test_a_live_message_suppresses_the_readmission(
+        self, ledger: LedgerStore, db: Database
+    ) -> None:
+        """The re-queue is guarded: a lineage a live message already drives
+        is not given a second one — the double-drive hazard the primitive
+        exists to prevent (D2 / fault class 6, the same semantics the boot
+        sweep relies on)."""
+        queue = SqliteMessageQueue(db, QueueSettings())
+        orch = _orchestrator(
+            ledger, context_builder=self._escalating_builder(), queue=queue
+        )
+        cid = await self._park_and_drain(orch, queue)
+        seeded = await queue.enqueue(
+            StreamName.ORCHESTRATOR_CORE,
+            {"correlation_id": str(cid), "note": "stale drive in flight"},
+            correlation_id=str(cid),
+        )
+
+        await orch.clear_human_gate(cid, approved=True)
+
+        # Suppressed, not replaced: the one live message is still the seed.
+        assert await queue.depth(StreamName.ORCHESTRATOR_CORE) == 1
+        (message,) = await queue.claim(StreamName.ORCHESTRATOR_CORE, "daemon", limit=1)
+        assert message.id == seeded.id
+        await queue.ack(seeded.id)
+
+    async def test_a_second_clear_is_refused_before_it_can_requeue(
+        self, ledger: LedgerStore, db: Database
+    ) -> None:
+        """The phase guard already refuses a second ruling on a released gate
+        — the readmission can never double from repeated clears."""
+        from paa.core.errors import PaaError
+
+        queue = SqliteMessageQueue(db, QueueSettings())
+        orch = _orchestrator(
+            ledger, context_builder=self._escalating_builder(), queue=queue
+        )
+        cid = await self._park_and_drain(orch, queue)
+        await orch.clear_human_gate(cid, approved=True)
+
+        with pytest.raises(PaaError, match="not awaiting"):
+            await orch.clear_human_gate(cid, approved=True)
+        assert await queue.depth(StreamName.ORCHESTRATOR_CORE) == 1
+
+    async def test_two_lineages_readmit_independently(
+        self, ledger: LedgerStore, db: Database
+    ) -> None:
+        """Correlation-scoped suppression: clearing two parked tasks leaves
+        two live messages, one per lineage — never one swallowed by the
+        other's live row."""
+        queue = SqliteMessageQueue(db, QueueSettings())
+        orch = _orchestrator(
+            ledger, context_builder=self._escalating_builder(), queue=queue
+        )
+        cid_a = await orch.submit(TaskRequest(goal="needs a human"))
+        cid_b = await orch.submit(TaskRequest(goal="needs another human"))
+        carried = await queue.claim(StreamName.ORCHESTRATOR_CORE, "daemon", limit=2)
+        assert len(carried) == 2
+        assert (await orch.run(cid_a)).phase is TaskPhase.AWAITING_HUMAN
+        assert (await orch.run(cid_b)).phase is TaskPhase.AWAITING_HUMAN
+        for msg in carried:
+            await queue.ack(msg.id)
+
+        await orch.clear_human_gate(cid_a, approved=True)
+        await orch.clear_human_gate(cid_b, approved=True)
+
+        assert await queue.depth(StreamName.ORCHESTRATOR_CORE) == 2
+        requeued = await queue.claim(StreamName.ORCHESTRATOR_CORE, "daemon", limit=2)
+        assert sorted(m.payload["correlation_id"] for m in requeued) == sorted(
+            str(c) for c in (cid_a, cid_b)
+        )
+        for msg in requeued:
+            await queue.ack(msg.id)
+        assert await queue.depth(StreamName.ORCHESTRATOR_CORE) == 0
+
+    async def test_readmission_failure_is_non_fatal(self, ledger: LedgerStore) -> None:
+        """A queue whose guarded re-queue raises must not fail the release:
+        the ruling is already durable in the ledger, and the boot sweep is
+        the safety net — the same logged-not-raised rule the boot sweep's
+        own re-queue follows."""
+        queue = _FailingGuardedQueue()
+        orch = _orchestrator(
+            ledger, context_builder=self._escalating_builder(), queue=queue
+        )
+        cid = await orch.submit(TaskRequest(goal="needs a human"))
+        assert (await orch.run(cid)).phase is TaskPhase.AWAITING_HUMAN
+
+        state = await orch.clear_human_gate(cid, approved=True)
+
+        assert state.phase is TaskPhase.PLANNING
+        assert len(queue.enqueued) == 1  # only the submit message
+
+    async def test_an_enqueue_only_double_takes_the_fallback(
+        self, ledger: LedgerStore
+    ) -> None:
+        """A queue without the guarded method (the ``Requeuer`` protocol's
+        own promise) still gets the release delivered — via plain enqueue,
+        the same fallback the boot sweep keeps for its test doubles."""
+        queue = _RecordingQueue()
+        orch = _orchestrator(
+            ledger, context_builder=self._escalating_builder(), queue=queue
+        )
+        cid = await orch.submit(TaskRequest(goal="needs a human"))
+        assert (await orch.run(cid)).phase is TaskPhase.AWAITING_HUMAN
+
+        await orch.clear_human_gate(cid, approved=True)
+
+        assert len(queue.enqueued) == 2  # the submit message, then the release
+        stream, payload, correlation_id = queue.enqueued[-1]
+        assert stream == "orchestrator:core"
+        assert payload["correlation_id"] == str(cid)
+        assert payload["resume_phase"] == TaskPhase.PLANNING.value
+        assert correlation_id == str(cid)
+
+    async def test_two_gate_cycles_each_readmit_once_and_terminate(
+        self, ledger: LedgerStore, db: Database
+    ) -> None:
+        """The full loop the daemon runs, twice, with the queue drained at
+        each park — and it terminates: park on the context question, clear,
+        re-park on the policy question, clear again, and the re-admitted run
+        commits. The readmission happens exactly once per release, so the
+        loop is driven by the human's rulings, not by the queue growing."""
+        queue = SqliteMessageQueue(db, QueueSettings())
+        orch = _orchestrator(
+            ledger,
+            context_builder=self._escalating_builder(),
+            policy=_PolicyThatChangesItsMind(),
+            queue=queue,
+        )
+        cid = await orch.submit(TaskRequest(goal="needs two humans"))
+
+        # Park one: the context builder's question.
+        (carried,) = await queue.claim(StreamName.ORCHESTRATOR_CORE, "daemon", limit=1)
+        assert (await orch.run(cid)).phase is TaskPhase.AWAITING_HUMAN
+        await queue.ack(carried.id)
+        await orch.clear_human_gate(cid, approved=True)
+        (first,) = await queue.claim(StreamName.ORCHESTRATOR_CORE, "daemon", limit=1)
+        assert first.payload["correlation_id"] == str(cid)
+        await queue.ack(first.id)
+
+        # Park two: the policy agent's own question, driven by the re-queue.
+        assert (await orch.run(cid)).phase is TaskPhase.AWAITING_HUMAN
+        await orch.clear_human_gate(cid, approved=True)
+        (second,) = await queue.claim(StreamName.ORCHESTRATOR_CORE, "daemon", limit=1)
+        assert second.payload["correlation_id"] == str(cid)
+        assert second.payload["resume_phase"] == TaskPhase.EXECUTING.value
+        await queue.ack(second.id)
+
+        # The second release re-admits a run that now completes.
+        assert (await orch.run(cid)).phase is TaskPhase.COMMITTED
+        assert await queue.depth(StreamName.ORCHESTRATOR_CORE) == 0
 
 
 class TestResume:

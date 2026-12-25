@@ -137,9 +137,9 @@ Effort: 1-1.5 days.
 
 | Location | Defect | Status |
 |---|---|---|
-| `src/paa/storage/relational/schema_sqlite.sql:271` | contentless FTS sync contract is broken on the migrate-forward path: raw-text trigrams become permanent ghost entries | - |
+| `src/paa/storage/relational/schema_sqlite.sql:274` | contentless FTS sync contract is broken on the migrate-forward path: raw-text trigrams become permanent ghost entries | - |
 
-`schema_sqlite.sql:271` - add a migration step rebuilding the contentless FTS index from
+`schema_sqlite.sql:274` - add a migration step rebuilding the contentless FTS index from
 raw text (full re-population with `(rowid, text)` inserts) so raw-text trigrams are not
 permanently missing on the migrate-forward path. Migration test compares pre/post query
 results with a fresh build. Effort: 1 day.
@@ -168,8 +168,8 @@ resync. Test: 128 KiB frame; proxy survives with an error response. Effort: 0.5 
 
 | Location | Defect | Status |
 |---|---|---|
-| `src/paa/tui/runner.py:81-98` | `_gather_rows` normalizes each `CorrelationHead` with `_correlation_id_of` before projecting its lineage. | Resolved by PR #66 |
-| `src/paa/tui/runner.py:522-551,953-976` | `_read_line` distinguishes EOF from idle input; the runner holds one shielded daemon read and does not redraw while stdin is active. | Resolved by PR #66 |
+| `src/paa/tui/runner.py:95-125` | `_gather_rows` normalizes each `CorrelationHead` with `_correlation_id_of` before projecting its lineage. | Resolved by PR #66 |
+| `src/paa/tui/runner.py:530-559,1045-1066` | `_read_line` distinguishes EOF from idle input; the runner holds one shielded daemon read and does not redraw while stdin is active. | Resolved by PR #66 |
 
 1. Resolved by PR #66: `_gather_rows` passes `_correlation_id_of(head)` to `project_lineage`; the real-ledger contract is exercised by the TUI data tests.
 2. Resolved by PR #66: `_read_line` has no timeout-as-EOF path; the single shielded read remains active until input or EOF, with a stable dashboard while stdin is owned.

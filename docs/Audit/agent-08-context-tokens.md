@@ -100,7 +100,7 @@ Tests inspected: see "Tests inspected" below.
 - Confidence: confirmed
 - Category: correctness / consistency (roadmap gap shape)
 - Component: src/paa/context/gatherer.py + src/paa/pipelines/builtin.py
-- Location: src/paa/context/gatherer.py:607-618 (`_route` returns the directive); src/paa/pipelines/builtin.py:703-730 (`_hydrate` branches only on `HARD_STOP_ESCALATE_TO_USER`; every other directive falls through to `_plan`); grep of `TRIGGER_BACKGROUND_HYDRATION` in src shows only the definition and the emit.
+- Location: src/paa/context/gatherer.py:607-618 (`_route` returns the directive); src/paa/pipelines/builtin.py:773-800 (`_hydrate` branches only on `HARD_STOP_ESCALATE_TO_USER`; every other directive falls through to `_plan`); grep of `TRIGGER_BACKGROUND_HYDRATION` in src shows only the definition and the emit.
 - Root cause: Only two of the three RFC §5.2 directives are honored. No background-hydration machinery exists (cold-lake re-hydrate + recompile loop is not implemented), and no code consumes the middle band.
 - Trigger: Any task with density in [density_hydrate=0.40, density_proceed=0.85) — a packet that fills some but not most declared slots.
 - Expected: Per the module's own contract (src/paa/context/budget.py:4-7: "whether the task may plan, must hydrate more context first, or has to stop and ask a human"), the task should hydrate more context before planning.

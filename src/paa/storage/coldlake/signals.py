@@ -68,7 +68,7 @@ _VALID_STATUSES: Final[frozenset[str]] = frozenset(
 
 _COLUMNS: Final = """
     id, received_at, channel, external_id, raw_payload, content_hash,
-    blob_uri, sync_status, processed_at, error_detail
+    blob_uri, sync_status, processed_at, error_detail, session_id
 """
 
 
@@ -93,6 +93,18 @@ class Signal(BaseModel):
     sync_status: str
     processed_at: datetime | None
     error_detail: str | None
+    session_id: str | None
+    """The lineage this row belongs to, when the channel has one (#107).
+
+    Derived from the payload (the chat channel's documented contract) or
+    the ``external_id`` prefix, and carried as a column so a session-scoped
+    read can be filtered and ordered by an index instead of parsing every
+    row of the channel. ``None`` is the honest value for a row that names no
+    session — the cold lake serves channels with no session identity at
+    all — and such a row is invisible to session-scoped reads, exactly as
+    it was before the column existed. Derived state, never truth: the
+    payload and the external_id both stay on the row (ADR-0063).
+    """
 
     @property
     def is_offloaded(self) -> bool:
@@ -134,6 +146,8 @@ class SignalRepository:
         channel: str,
         raw_payload: str | bytes | Mapping[str, Any] | Sequence[Any],
         external_id: str | None = None,
+        *,
+        session_id: str | None = None,
     ) -> Signal:
         """File a signal, or return the one already filed for this external id.
 
@@ -142,6 +156,19 @@ class SignalRepository:
         the race where two adapters deliver the same event concurrently and both
         pass the pre-check. Both paths return the incumbent, so callers never
         have to distinguish "I wrote it" from "someone beat me to it".
+
+        ``session_id`` (#107, ADR-0063) defaults *from the payload*: when the
+        payload is a mapping carrying a non-empty string ``session_id``, the
+        column is stamped from it, so every writer through this door gets the
+        session-filtered reads for free — chat, MCP and any foreign API
+        ingestion alike — without each call site having to remember the
+        kwarg. An explicit kwarg wins over the payload (the caller knows
+        better than the blob), and a payload that is not a mapping, or
+        carries no session, leaves the column NULL: unattributed is a state,
+        not an error. The kwarg is deliberately ignored on the idempotent
+        replay path — the incumbent row's attribution already stands, and
+        "same external id" is a claim about the event, not about who filed
+        it.
         """
         if external_id is not None:
             existing = await self.get_by_external_id(channel, external_id)
@@ -152,6 +179,8 @@ class SignalRepository:
                 return existing
 
         text = _as_json_text(raw_payload)
+        if session_id is None:
+            session_id = _payload_session(raw_payload)
         payload_bytes = text.encode("utf-8")
         content_hash = hashlib.sha256(payload_bytes).hexdigest()
 
@@ -179,7 +208,7 @@ class SignalRepository:
         try:
             await self._db.execute(
                 f"INSERT INTO cold_lake_signals ({_COLUMNS}) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     signal_id,
                     to_iso(received_at),
@@ -191,6 +220,7 @@ class SignalRepository:
                     "unprocessed",
                     None,
                     None,
+                    session_id,
                 ),
             )
         except UniqueViolation as exc:
@@ -216,6 +246,7 @@ class SignalRepository:
             sync_status="unprocessed",
             processed_at=None,
             error_detail=None,
+            session_id=session_id,
         )
 
     async def claim_unprocessed(self, limit: int = 10) -> list[Signal]:
@@ -363,6 +394,12 @@ class SignalRepository:
         An async iterator rather than a list because backfill and replay walk
         whole channels, and the caller should not have to hold the entire
         channel in memory to look at it one signal at a time.
+
+        A session-scoped reader should not walk the channel at all: it
+        reads every row of every session in the channel to find one
+        session's k newest (#107). :meth:`recent_by_session` is the bounded
+        shape for that question — session predicate in storage, a
+        session-bearing index, and a LIMIT cut under a total order.
         """
         clauses = ["channel = ?"]
         params: list[Any] = [channel]
@@ -386,6 +423,45 @@ class SignalRepository:
 
         for row in await self._db.fetch_all(sql, params):
             yield _signal_from_row(row)
+
+    async def recent_by_session(
+        self,
+        channel: str,
+        session_id: str,
+        *,
+        limit: int,
+    ) -> list[Signal]:
+        """One session's newest rows on a channel — bounded, newest first.
+
+        The session-scoped episodic window (#107, ADR-0063): the predicate
+        and the cut both live in storage, under the composite index
+        ``(channel, session_id, received_at DESC, id DESC)`` — all four
+        terms of the total order, so the engine serves the ``LIMIT`` cut
+        from the index alone and the read touches ``limit`` rows no matter
+        how much unrelated traffic the channel carries *or how many rows
+        this session has accumulated* — where the channel walk parsed
+        every row of every session to find this one's, and a tiebreak that
+        lives only in the query would leave the engine sorting the
+        session's whole slice whenever instants tie. The order is total —
+        ``received_at DESC`` with the unique ``id`` as tiebreak — so the
+        ``LIMIT`` cut is reproducible (AGENTS.md's LIMIT-cut rule) and
+        same-instant rows are served in a stable order.
+
+        Rows whose ``session_id`` column is NULL never match: they were
+        written before the column existed without a derivable session
+        (or by a writer that bypassed :meth:`record`), and inventing an
+        attribution for them here would make the column the truth rather
+        than the derived view it is.
+        """
+        if limit < 0:
+            raise ValueError(f"limit must not be negative, got {limit}")
+        rows = await self._db.fetch_all(
+            f"SELECT {_COLUMNS} FROM cold_lake_signals "
+            "WHERE channel = ? AND session_id = ? "
+            "ORDER BY received_at DESC, id DESC LIMIT ?",
+            (channel, session_id, limit),
+        )
+        return [_signal_from_row(row) for row in rows]
 
     async def list(
         self,
@@ -508,6 +584,24 @@ def _as_json_text(payload: str | bytes | Mapping[str, Any] | Sequence[Any]) -> s
     )
 
 
+def _payload_session(raw_payload: str | bytes | Mapping[str, Any] | Sequence[Any]) -> str | None:
+    """The session a mapping payload names, or ``None`` (ADR-0063).
+
+    Only a *mapping* payload can name one: a string or bytes payload is
+    verbatim foreign JSON whose meaning is not this repository's to guess,
+    and a sequence is not a document at all. The derivation happens before
+    the offload decision, so an oversized chat payload is attributed from
+    the mapping the caller handed over, not from the CAS stub that ends up
+    in the row.
+    """
+    if not isinstance(raw_payload, Mapping):
+        return None
+    session = raw_payload.get("session_id")
+    if isinstance(session, str) and session:
+        return session
+    return None
+
+
 def _signal_from_row(row: Any) -> Signal:
     return Signal(
         id=as_text(row["id"]),
@@ -520,4 +614,5 @@ def _signal_from_row(row: Any) -> Signal:
         sync_status=row["sync_status"],
         processed_at=from_iso(row["processed_at"]) if row["processed_at"] else None,
         error_detail=row["error_detail"],
+        session_id=row["session_id"],
     )

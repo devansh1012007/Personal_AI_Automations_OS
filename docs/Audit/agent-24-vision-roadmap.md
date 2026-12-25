@@ -105,8 +105,8 @@ beyond existence.
    table). Deepest traces: H1.2 (coder→ledger: `coder/journal.py` PROPOSED→execute→
    COMPLETED ordering, discriminator `session:call_id:kind`, chaos suite, 20/20
    drill evidence at `s1-report.md:119-138`); H1.4 (mandate: `ledger/mandate.py`
-   v1 payload + `runtime.py:312-346` submit-time stale-policy/strict-mode refusals +
-   `cli/main.py:616-632` doctor basis counts); H3.1 (attest: `attest/bundle.py`
+   v1 payload + `runtime.py:733-782` submit-time stale-policy/strict-mode refusals +
+   `cli/main.py:959-975` doctor basis counts); H3.1 (attest: `attest/bundle.py`
    format, `tests/attest/test_verify.py:171-245` one-byte-flip matrix);
    H3.6 (evals: `evals/runner.py` run_pair/run_matrix → `scoring.py` four checks →
    `tests/evals/test_matrix.py` 2×5 acceptance).
@@ -355,7 +355,7 @@ beyond existence.
 - Category: roadmap
 - Component: VISION validation & kill criteria ↔ measurement surface
 - Location: Belief table `docs/VISION.md:119-127`; validation test `docs/VISION.md:317-337`; decision gates `docs/ROADMAP.md:214-218`; metric list `docs/ROADMAP.md:220-231` (mandate coverage / recovery success / boundary coverage / attention per change / verification time)
-- Root cause: Sequencing is defensible (validation is Horizon 3's exit), but of the five metrics the roadmap says to track "from Horizon 1 onward", only mandate basis counts are implemented (`src/paa/cli/main.py:616-632`) and recovery success has a chaos suite; boundary coverage, attention per change, and verification time have no producer at all (see F-24-07/F-24-10/F-24-11).
+- Root cause: Sequencing is defensible (validation is Horizon 3's exit), but of the five metrics the roadmap says to track "from Horizon 1 onward", only mandate basis counts are implemented (`src/paa/cli/main.py:959-975`) and recovery success has a chaos suite; boundary coverage, attention per change, and verification time have no producer at all (see F-24-07/F-24-10/F-24-11).
 - Trigger: Asking what would falsify B2/B6 or trigger a kill decision.
 - Expected: Measurable instruments behind each falsifiable belief.
 - Actual: Nothing measures B1 (multi-agent neutrality), B3 (boundary coverage), B6 (attention), or B7 (staged autonomy); B2's closest instrument (the eval harness scoring "tests, not self-report") exists but has only ever scored scripted fakes (F-24-05). The validation trial (H3.9) has no start condition and its prerequisite gates G1/G2 are pending (F-24-06, F-24-10).
@@ -418,12 +418,12 @@ beyond existence.
 | H1.1 work tools | implemented+insufficiently verified | `src/paa/coder/fs_*/shell/git tools`; 188+ tests; ADR-0045 | Backend matrix (WSL2/Docker) evidence; sandbox wording fix (F-24-15) | Low |
 | H1.2 coder→ledger + kill-resume | implemented+verified | `coder/journal.py:1-33`; chaos 32 tests; drill 20/20 (`s1-report.md:119-138`) | — | — |
 | H1.3 real-model end to end | partial | Live free-model run to green tests (`s1-report.md:140-179`) | MUTATION_COMMITTED rung; cost capture; G1 decision (F-24-06) | High |
-| H1.4 mandates | implemented+insufficiently verified | `ledger/mandate.py`; `runtime.py:312-346`; doctor counts `cli/main.py:616-632` | Mid-run policy-change delivery (only submit-time refusal exists); TRIGGER/ELIGIBILITY deliberately deferred (D-1) | Low |
+| H1.4 mandates | implemented+insufficiently verified | `ledger/mandate.py`; `runtime.py:733-782`; doctor counts `cli/main.py:959-975` | Mid-run policy-change delivery (only submit-time refusal exists); TRIGGER/ELIGIBILITY deliberately deferred (D-1) | Low |
 | H1.5 async tool calls + cancellation | partial | Cancel done (`tests/coder/test_cancellation.py`; `coder/loop.py:266-308`); async delivery re-filed (SPEC 2 W5 close) | Async delivery as events; mid-run new input | Medium |
 | H1.6 lifecycle fault tests | implemented+verified | `tests/coder/test_recovery_chaos.py`; SPEC 2 W5 close disposition | — | — |
 | H1.7 doc truth | partial | `scripts/status.py` + generated block `README.md:320-323`; conventions 37 tests | ROADMAP/VISION/README status sections still stale (F-24-01/02/03); CI-gate unverified | Medium |
 | H2.1 ACP hardening → ACP v1 | implemented+insufficiently verified | `src/paa/acp/` (1,596 LOC), 85 tests, ADR-0053 | A real editor client (Zed) has never driven it; protocol written without live spec access (ADR-0053 context) | Medium |
-| H2.2 event envelope v1 | partial | v-field discipline + goldens (`tests/ledger/test_coder_events.py`; ADR-0046) | Upcasters; ledger JSONL export (`paa ledger` has none, `cli/main.py:237-279`); replay across deliberate schema bump | Low |
+| H2.2 event envelope v1 | partial | v-field discipline + goldens (`tests/ledger/test_coder_events.py`; ADR-0046) | Upcasters; ledger JSONL export (landed since as `paa ledger export`, `cli/main.py:523`); replay across deliberate schema bump | Low |
 | H2.3 out-of-process hooks | not started | `coder/hooks.py` in-process only; honestly marked "out-of-process planned" (VISION.md:192) | — | Low |
 | H2.4 per-task workspace isolation | not started | No worktree/prepare events; snapshotter unwired (F-24-09) | — | Medium |
 | H2.5 credential broker | not started | No broker module; prevention tests only (`tests/coder/test_secret_hygiene.py`) | — | Medium |
