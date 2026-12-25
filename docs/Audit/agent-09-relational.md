@@ -185,7 +185,7 @@ Docs read: `docs/adr/0025-postgres-dialect-seam.md`, `docs/adr/0023-like-pattern
 - Actual: wait bounded by `busy_timeout`; on expiry the start-up fails with a retryable-but-unhandled contention error (`connect()` has no retry, database.py:168-220).
 - Impact: operational only, self-healing on the next start; nothing is corrupted (guards are on effects).
 - Recommended fix: raise the busy timeout for the migration transaction (per-connection `PRAGMA busy_timeout` for the migration connection's lifetime), or hold the process-wide write lock around `MigrationRunner.run()`.
-- Missing test: `tests/storage/test_postgres_migrations.py:744-797` proves the PG case; the SQLite twin (two `Database`s connecting concurrently mid-migration) does not exist.
+- Missing test: `tests/storage/test_postgres_migrations.py:753-806` proves the PG case; the SQLite twin (two `Database`s connecting concurrently mid-migration) does not exist.
 
 ### [F-09-08] `_reader()` finally block can raise `AttributeError` when `close()` races an in-flight read
 - Severity: Nit

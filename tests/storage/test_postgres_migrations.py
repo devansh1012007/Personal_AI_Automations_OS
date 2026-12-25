@@ -240,10 +240,11 @@ async def _fetch(dsn: str, sql: str, params: tuple[Any, ...] = ()) -> list[tuple
 async def _downgrade_to_v1(dsn: str) -> None:
     """Turn a current database back into the version-1 shape.
 
-    The inverse of versions 2, 3 and 4: drop the two ``arrival_seq``
+    The inverse of versions 2, 3, 4 and 10: drop the two ``arrival_seq``
     columns, turn the twenty ``JSONB`` columns back into ``JSONB`` with
-    the defaults they had, and turn the span parent id back into a
-    ``UUID``. The version log is rewound to version 1.
+    the defaults they had, turn the span parent id back into a ``UUID``,
+    and drop the signal session column and its window index (#107). The
+    version log is rewound to version 1.
 
     The reversal starts from the *current* schema rather than from a
     frozen copy of the version-1 one, so there is no second copy of the
@@ -254,6 +255,12 @@ async def _downgrade_to_v1(dsn: str) -> None:
     ``text`` column down to the column itself: with the index in place,
     retyping the column to ``jsonb`` would leave the index pointing at an
     expression ``gin_trgm_ops`` cannot accept.
+
+    Version 10's reversal is not optional: ``ALTER TABLE ... ADD
+    COLUMN`` appends, so a session column left standing while the arrival
+    columns are dropped and re-added ends up *before* them on a migrated
+    database and *after* them on a fresh one — and the shape comparison
+    below is exactly the test that says the two orders must agree.
     """
     await _execute(dsn, "DROP INDEX IF EXISTS idx_hot_entity_trgm_aliases")
     for table in ARRIVAL_SEQUENCES:
@@ -279,6 +286,8 @@ async def _downgrade_to_v1(dsn: str) -> None:
         "ALTER COLUMN span_parent_id TYPE UUID USING span_parent_id::uuid",
     )
     await _execute(dsn, TRGM_ALIASES_INDEX)
+    await _execute(dsn, f"DROP INDEX IF EXISTS {SESSION_WINDOW_INDEX}")
+    await _execute(dsn, "ALTER TABLE cold_lake_signals DROP COLUMN IF EXISTS session_id")
     await _execute(dsn, "DELETE FROM schema_migrations WHERE version > 1")
 
 
