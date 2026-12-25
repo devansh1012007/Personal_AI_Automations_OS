@@ -2051,6 +2051,9 @@ async def test_system_line_names_the_turns_tool_calls(
         ]
         assert any(
             row.get("event") == "chat.turn_completed" and row.get("tools") == 2
+            for row in app.journal.ring
+        )
+
 
 # Issue #61: the typed input must be visible. The composer and the Footer
 # both docked bottom, and Textual 8.2.8 places same-edge docks at the *same*
@@ -2253,6 +2256,14 @@ async def test_failed_turns_system_line_names_the_attempted_tool(
             if app._turn_task is not None and app._turn_task.done():
                 break
 
+        chat = app.chat_screen
+        assert chat is not None
+        notes = _system_messages(chat)
+        assert any(
+            "turn failed" in note and "tools 1 attempted (greeter)" in note
+            for note in notes
+        ), notes
+
 
 async def test_the_bare_theme_command_names_the_current_palette(
     paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
@@ -2347,9 +2358,10 @@ async def test_bare_theme_command_advertises_the_save_door(
         assert chat is not None
         notes = _system_messages(chat)
         assert any(
-            "turn failed" in note and "tools 1 attempted (greeter)" in note
+            "theme: default (from builtin)" in note and "/theme save" in note
             for note in notes
-        ), notes
+        )
+        await _wait_for_setup(app)
 
 
 async def test_the_tool_confirm_modal_answers_an_ask(
@@ -2404,11 +2416,6 @@ async def test_the_tool_confirm_modal_answers_an_ask(
         assert isinstance(app.screen, ToolConfirmModal)
         await pilot.press("n")
         assert await asyncio.wait_for(_wait, 10) is False
-
-            "theme: default (from builtin)" in note and "/theme save" in note
-            for note in notes
-        )
-        await _wait_for_setup(app)
 
 
 async def test_theme_save_with_opt_in_persists_the_choice(

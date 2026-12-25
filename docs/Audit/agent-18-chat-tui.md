@@ -50,7 +50,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 ## Execution paths traced
 
 1. **Turn drive (TUI)**: ChatScreen.on_composer_submitted (screens.py:208-229) -> ChatApp.handle_input/send_turn (src/paa/tui/chat/app.py:866-910: streaming guard, breaker guard, user+assistant blocks, `asyncio.create_task(_drive_turn)`) -> ChatService.send (service.py:266-328: resume fold, per-turn facade mint, extensions snapshot) -> ChatLoop.run (src/paa/chat/loop.py:1068-1260: PROPOSED -> recall -> episodic -> bundle -> think -> skill rounds -> remember x2 -> COMPLETED; CancelledError -> shielded CANCELLED; Exception -> turn_failed + FAILED result) -> UI finalize/system lines (src/paa/tui/chat/app.py:938-963).
-2. **Streaming sink**: src/paa/chat/loop.py:1079-1086 (collected deltas only when `facade.streaming and user_delta`) -> src/paa/tui/chat/app.py:965-1010 throttled sink (~30 ms; the per-turn sanitizer and suffix-only flush are #125's) -> MessageStream.append_streaming (widgets.py:331-354, the sanitized-suffix append; update_streaming at widgets.py:313-329 keeps the full-replace compat path) -> finalize_streaming/mark_cancelled (widgets.py:356-383, no-op when no live block).
+2. **Streaming sink**: src/paa/chat/loop.py:1104-1111 (collected deltas only when `facade.streaming and user_delta`) -> src/paa/tui/chat/app.py:965-1010 throttled sink (~30 ms; the per-turn sanitizer and suffix-only flush are #125's) -> MessageStream.append_streaming (widgets.py:331-354, the sanitized-suffix append; update_streaming at widgets.py:313-329 keeps the full-replace compat path) -> finalize_streaming/mark_cancelled (widgets.py:356-383, no-op when no live block).
 3. **Cancellation**: Esc (src/paa/tui/chat/app.py:1695-1701) -> task.cancel() -> src/paa/chat/loop.py:1243-1255 shielded `turn_cancelled` -> re-raise -> src/paa/tui/chat/app.py:921-930 mark_cancelled + "stopped" microcopy. Plain-mode equivalent: plain.py:276-358 (Ctrl+C cancels the concurrent future, awaits the shielded write to completion).
 4. **Persistence/continuity**: session.py fold/list (211-289, 534-573); resume transcript from cold lake (src/paa/tui/chat/app.py:697-742, channel-wide scan bounded by session matches, not rows); plain mode deliberately does not replay (plain.py:257-261).
 5. **Memory integration call sites**: facade.recall (src/paa/chat/loop.py:625-635, MEMORY_RECALL_CONSULTED), episodic_turns fence (718-747), remember (637-716, user extracted / assistant episodic-only), _consult_semantic probes (796-825), quarantine exclusion (807-814; context_bundle.py:423-424).
@@ -111,7 +111,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Status: **Resolved by PR #66.**
 - Category: security
 - Component: paa.tui.chat.plain
-- Location: src/paa/tui/chat/plain.py:459-477 (one incremental sanitizer is retained for the whole streamed turn); src/paa/tui/chat/render.py:46-148 (stateful parser for ESC, CSI, OSC/DCS and C1 controls); tests/tui/test_render.py (split-boundary regression coverage).
+- Location: src/paa/tui/chat/plain.py:459-477 (one incremental sanitizer is retained for the whole streamed turn); src/paa/tui/chat/render.py:48-150 (stateful parser for ESC, CSI, OSC/DCS and C1 controls); tests/tui/test_render.py (split-boundary regression coverage).
 - Original failure mode: The prior plain sink sanitized each delta independently. A terminal sequence split across two deltas could therefore evade a per-string sanitizer and reach the terminal.
 - Resolution: The plain stream now creates one `AnsiSanitizer` per turn and feeds every delta through it, preserving parser state across chunk boundaries. `finish()` discards an unterminated escape at stream end. The regression test checks every split position for CSI, OSC, DCS and C1 examples.
 - Remaining scope: This resolves the plain-terminal injection finding; the general block-count and rendering-cost observations remain tracked separately in the performance audit.
@@ -281,7 +281,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: ux
 - Component: paa.tui.chat.app
-- Location: src/paa/tui/chat/app.py:697-742 (the resume scan `_scan_session_turns`: `iter_by_channel(CHAT_CHANNEL, newest_first=True)` walked channel-wide with `limit=_RESUME_WINDOW * 2` when filed — it now breaks at `max_matches` session matches, which is the fix this finding asked for), same pattern at src/paa/tui/chat/app.py:1325-1335 for `/context` turns (`_recent_turns`)
+- Location: src/paa/tui/chat/app.py:697-742 (the resume scan `_scan_session_turns`: `iter_by_channel(CHAT_CHANNEL, newest_first=True)` walked channel-wide with `limit=_RESUME_WINDOW * 2` when filed — it now breaks at `max_matches` session matches, which is the fix this finding asked for), same pattern at src/paa/tui/chat/app.py:1437-1447 for `/context` turns (`_recent_turns`)
 - Root cause: The bounded-window design (src/paa/tui/chat/app.py:127-130) is honest about the cap but the scan is channel-global, so a busy install with many sessions can show far fewer than 500 of this session's turns — without any "older history not shown" note.
 - Trigger: Resume a 500-turn session after other sessions wrote >1000 newer signals.
 - Expected: A per-session note when the window was truncated short of the available history (or a session-filtered query).
@@ -303,7 +303,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Impact: No current defect is established by this finding.
 - Recommended fix: No code change indicated; retain a focused multi-directive regression test for this invariant.
 - Missing test: The audit recommends a focused two-directive test that proves the second prompt contains both results.
-- Location: src/paa/chat/loop.py:1079-1101 (`skill_results=(result_text,)` each iteration — the tuple is rebuilt with only the latest result, while `skill_calls` accumulates names)
+- Location: src/paa/chat/loop.py:1104-1126 (`skill_results=(result_text,)` each iteration — the tuple is rebuilt with only the latest result, while `skill_calls` accumulates names)
 - Root cause: The render call passes a single-element sequence instead of the accumulated list.
 - Trigger: A model emitting `@use-skill` twice in one turn (bound: `_MAX_SKILL_CALLS_PER_TURN = 3`).
 - Expected: Round 3's prompt carries results 1 and 2 (the docstring at 1031-1039 describes a think->act->observe cycle that implies accumulation).
