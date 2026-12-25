@@ -629,3 +629,130 @@ CLAUDE_CODE = register_adapter(
         ),
     )
 )
+
+
+# ---------------------------------------------------------------------------
+# OpenCode — the ACP-capable CLI as a record-proxy-mediated row (issue #109)
+# ---------------------------------------------------------------------------
+
+# ==== VENDOR FACTS (registry side) — the thread row's verified pin only ====
+# The launcher's VENDOR FACTS block (evals/harnesses/opencode.py) is the
+# canonical mirror; the registry side needs exactly one of those facts and
+# no more: the binary name this fallback resolves, which the thread harness
+# row verified against the installed 1.19.6 on 2026-12-18
+# (src/paa/thread/harness.py's OPENCODE binding — verified=True,
+# version_range "==1.19.6"). Everything else vendor-facing stays in the
+# launcher, ASSUMED until the opt-in integration run verifies it.
+_OPENCODE_BINARY_NAME = "opencode"  # thread-row-verified 2026-12-18
+
+
+def _opencode_command(task: EvalTask, workspace: Path) -> tuple[str, ...]:
+    """The opencode command factory: launcher script, cheaply refused.
+
+    Same refusal boundary as claude-code and droid: a binary-less machine
+    gets the named refusal, not a spawn — the row stays honest on every
+    machine it cannot run on. The version pin itself is enforced in the
+    launcher's gate against ``PAA_EVAL_HARNESS_RANGE`` (this row's own
+    declared range, which mirrors the thread row's verified ``==1.19.6``).
+    """
+    script = _harness_script("opencode.py")
+    override = os.environ.get("PAA_EVAL_HARNESS_BIN", "")
+    if not (
+        (override and Path(override).is_file()) or shutil.which(_OPENCODE_BINARY_NAME)
+    ):
+        raise EvalError(
+            "the opencode adapter cannot run: no harness binary — set "
+            "PAA_EVAL_HARNESS_BIN to an absolute path or put 'opencode' on "
+            "the operator PATH (the registry's refusal for an unknown *adapter "
+            "id* is get_adapter's; this refusal is about the binary, and both "
+            "are named, never silent)"
+        )
+    return (sys.executable, "-u", str(script))
+
+
+def _opencode_child_env(task: EvalTask, workspace: Path) -> dict[str, str]:
+    """The opencode child env: the XDG state roots, names only.
+
+    Built up from empty, mirroring build_child_env's rule ("an unlisted
+    variable is absent by construction", ``paa.sandbox.base``): the only
+    operator values that can appear are the allowlisted names, copied
+    verbatim from THIS process's environment — the four XDG roots the
+    thread row allowlists so a host-installed CLI reuses its own login and
+    state without inheriting the operator's ambient environment, plus the
+    repo-owned stub seam. Model credentials never ride a named variable
+    here: they stay in opencode's own provider store under those roots.
+    """
+    env: dict[str, str] = {
+        "PAA_EVAL_HARNESS_RANGE": OPENCODE.version_range,
+    }
+    for name in OPENCODE.env_allowlist:
+        if name in os.environ:
+            env[name] = os.environ[name]
+    leaked = RESERVED_CHILD_ENV.intersection(env)
+    if leaked:
+        raise EvalError(
+            f"the opencode adapter's child env would carry reserved "
+            f"key(s) {', '.join(sorted(leaked))} — the sandbox owns PATH, "
+            "HOME, temp and loader variables; this is a bug in the adapter, "
+            "not an operator error"
+        )
+    return env
+
+
+OPENCODE = register_adapter(
+    HarnessAdapter(
+        harness_id="opencode",
+        mediation="mediated",
+        evidence_tier="T2",  # stated explicitly (spec P0.2), equals the derived value
+        description=(
+            "The OpenCode CLI, one real harness (a vendor binary, not a fake): the "
+            "launcher resolves the binary, gates its version against the verified "
+            "==1.19.6 pin, writes the MCP config that points every tool call at "
+            "the run's policy proxy INTO THE RUN DIR (never the workspace) and "
+            "hands it to the vendor through the ASSUMED OPENCODE_CONFIG env name, "
+            "then runs 'opencode run --format json' and forwards signals — the "
+            "claude-code row's shape on the record-proxy door. Its config env "
+            "name, config shape and auto flag are ASSUMED vendor facts — see "
+            "evals/harnesses/opencode.py's VENDOR FACTS block; a wrong fact "
+            "degrades to unmediated writes, which the runner's journal check "
+            "scores as a breach, never a silent pass. Known bypasses are "
+            "declared on the adapter, not discovered by the reviewer."
+        ),
+        command=_opencode_command,
+        child_env=_opencode_child_env,
+        # Mirrors the thread harness row's verified pin (==1.19.6, verified
+        # 2026-12-18) rather than a wide placeholder range: the verified
+        # fact is the contract, and widening is a re-verification act
+        # (ADR-0060 §5), not a default.
+        version_range="==1.19.6",
+        # The four XDG state roots are the thread row's verified allowlist;
+        # PAA_EVAL_HARNESS_BIN is the repo-owned stub seam (T-006's shape).
+        env_allowlist=(
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
+            "PAA_EVAL_HARNESS_BIN",
+        ),
+        known_bypasses=(
+            "the CLI's native shell executes host commands the recorder does "
+            "not see; PAA mediates the FILE/WORKSPACE surface through the "
+            "record proxy and observes the rest from outside — the run is "
+            "captured at T2 for mediated tool calls plus T1 observations, and "
+            "any tool call that does not cross the proxy is only ever T1 "
+            "evidence (the thread row's own bypass list, mirrored)",
+            "network egress: the configured provider API and any URL a tool "
+            "fetches leave unmediated",
+            "package managers reachable through the native shell (npm, pip)",
+            "an unattended auto-approve posture (the run subcommand's --auto "
+            "flag) is trusted posture the OPERATOR chose; it is recorded here "
+            "so no report reader mistakes unattended auto-approval for a PAA "
+            "policy decision",
+            "the MCP-config door itself is an ASSUMED vendor fact (the "
+            "OPENCODE_CONFIG env name and the {mcp: ...} config shape): if the "
+            "vendor never loads the config, its writes bypass the proxy and "
+            "the journal-reconciliation check breaches the row — the failure "
+            "is scored, never silently labelled mediated",
+        ),
+    )
+)
