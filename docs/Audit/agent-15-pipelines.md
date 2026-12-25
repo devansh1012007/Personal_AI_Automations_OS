@@ -86,7 +86,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Category: consistency / audit-integrity
 - Component: pipelines.builtin
 - Location: src/paa/pipelines/builtin.py:855-861 (emission has `discriminator=f"step-{index}"` but **no** `attempt=` → defaults 0); src/paa/ledger/events.py:78-102 (key = `correlation|type|attempt|discriminator`, payload excluded); src/paa/ledger/store.py:119-142 (duplicate key returns the *existing* row)
-- Root cause: the critique row's idempotency key is identical for every retry of the same step (`attempt=0` implicit, discriminator step-scoped). The idempotency design (events.py:78-90) states retries are distinguished *by the caller bumping attempt*; `_critique` is the one stage emission that does not (EXECUTION_STARTED/COMPLETED/VALIDATION_FAILED all pass `attempt=attempt` at builtin.py:785/:805/:821).
+- Root cause: the critique row's idempotency key is identical for every retry of the same step (`attempt=0` implicit, discriminator step-scoped). The idempotency design (events.py:78-90) states retries are distinguished *by the caller bumping attempt*; `_critique` is the one stage emission that does not (EXECUTION_STARTED/COMPLETED/VALIDATION_FAILED all pass `attempt=attempt` at builtin.py:797/:824/:840).
 - Trigger: any step whose first critique returns non-PASS and a later retry's critique returns PASS — the common retry path.
 - Expected: each critique round is a distinct row; the lineage shows FAIL then PASS before EXECUTION_COMPLETED.
 - Actual: attempt 1's `CRITIQUE_CONCLUDED(verdict="PASS")` dedupes to attempt 0's row; the projection carries a single FAIL verdict for a step that was accepted, retried, and committed.
