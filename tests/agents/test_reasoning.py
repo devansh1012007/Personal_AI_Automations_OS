@@ -8,6 +8,7 @@ verdict must be un-overridable by the model.
 
 from __future__ import annotations
 
+import json
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,6 +53,18 @@ class ScriptedModel:
 
     async def complete_structured(self, prompt: str, schema: dict, **kw: Any) -> dict:
         self.calls += 1
+        return self.response
+
+
+class _PromptRecordingModel:
+    """A ``ModelLike`` that records the prompts it was shown."""
+
+    def __init__(self, response: dict[str, Any]) -> None:
+        self.response = response
+        self.prompts: list[str] = []
+
+    async def complete_structured(self, prompt: str, schema: dict, **kw: Any) -> dict:
+        self.prompts.append(prompt)
         return self.response
 
 
@@ -418,6 +431,101 @@ class TestCriticDowngrade:
 
         assert model.calls == 1
         assert result.value["verdict"] == "PASS"
+
+
+class TestCriticPromptShowsTheStep:
+    """The critic's model used to review output against a step it never saw.
+
+    The prompt rendered ``STEP: {step_index}`` — a number — while the
+    instruction asked it to check the output "against the step it was meant
+    to satisfy". Even a strong model cannot compare output to intent it
+    cannot read; the prompt now carries the step's action and command.
+    """
+
+    async def test_the_prompt_names_the_steps_action_and_command(self) -> None:
+        model = _PromptRecordingModel({"verdict": "PASS", "findings": []})
+        critic = CriticReviewer(
+            model=model, validation_engine=TestCriticDowngrade._PassingValidator()
+        )
+        step = {
+            "index": 0,
+            "action": "create api-marker.txt",
+            "command": ["bash", "-c", "printf 'api works' > api-marker.txt"],
+        }
+        result = await critic.run(
+            _msg(
+                MessageType.REVIEW_RESULT,
+                {"step_index": 0, "output": {"stdout": ""}, "step": step},
+            ),
+            _ctx(),
+        )
+
+        assert result.value["verdict"] == "PASS"
+        assert len(model.prompts) == 1
+        prompt = model.prompts[0]
+        assert "create api-marker.txt" in prompt
+        assert "printf 'api works' > api-marker.txt" in prompt
+
+
+class TestCriticValidatorAdapterRefusalReason:
+    """The adapter used to drop the engine's skip-reason accounting.
+
+    The honest empty-artifact rule fails an artifact that enables no check —
+    ``failed_checks`` is empty because the refusal *is* the absence — and the
+    adapter forwarded only failed checks' payloads, so the one refusal whose
+    reason lives in the skip reasons reached the critic with ``findings=[]``:
+    a rejection with no recorded cause, one boundary before the ledger.
+    """
+
+    async def test_the_empty_artifact_refusal_carries_its_skip_reasons(
+        self, tmp_path: Path
+    ) -> None:
+        from paa.runtime import CriticValidatorAdapter
+        from paa.validation.engine import DeterministicValidationEngine
+
+        adapter = CriticValidatorAdapter(
+            DeterministicValidationEngine(), workspace_root=tmp_path
+        )
+        verdict = await adapter.validate(
+            {
+                "step_index": 0,
+                "patch": "",
+                "stdout": "",
+                "exit_code": 0,
+                "workspace_path": str(tmp_path),
+            }
+        )
+
+        assert verdict.passed is False
+        assert verdict.findings, "the refusal recorded no reason"
+        blob = json.dumps(verdict.findings)
+        assert "no checks ran" in blob
+        # the skip reasons are the operator's diagnostic; they must survive
+        assert "artifact contains no patch" in blob
+
+    async def test_the_reason_reaches_the_critics_own_answer(
+        self, tmp_path: Path
+    ) -> None:
+        """The adapter's findings are what the critic records — the
+        short-circuit answer must carry the refusal reason, not ``[]``."""
+        from paa.runtime import CriticValidatorAdapter
+        from paa.validation.engine import DeterministicValidationEngine
+
+        adapter = CriticValidatorAdapter(
+            DeterministicValidationEngine(), workspace_root=tmp_path
+        )
+        critic = CriticReviewer(model=None, validation_engine=adapter)
+        result = await critic.run(
+            _msg(
+                MessageType.REVIEW_RESULT,
+                {"step_index": 0, "output": {"patch": "", "stdout": ""}},
+            ),
+            _ctx(),
+        )
+
+        assert result.value["verdict"] == "FAIL_REJECT_RETRY"
+        assert result.value["source"] == "deterministic"
+        assert result.value["findings"], "the critic's answer dropped the refusal reason"
 
 
 class TestRouterOptionality:
