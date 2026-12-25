@@ -178,3 +178,46 @@ class TestObserveCommand:
         assert result.exit_code == 0, result.output
         assert "clean_exit" in result.output
         assert "bundle:" in result.output
+
+
+class TestRunRollupVisibility:
+    """#87: a dry-run observe run must not read as real execution.
+
+    With ``PAA_SANDBOX__BACKEND=dryrun`` the observed command executes
+    nothing and the backend returns the canned ``exit_code=0`` — before the
+    rollup, that run read as ``clean_exit`` on every surface. The state
+    line and §6.2 item 1 now carry the run-level label beside it.
+    """
+
+    def test_a_dry_run_backend_observe_says_dry_run_on_both_surfaces(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("PAA_SANDBOX__BACKEND", "dryrun")
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        result = runner.invoke(
+            app, ["observe", "--workspace", str(ws), "--", sys.executable, "-c", "pass"]
+        )
+        assert result.exit_code == 0, result.output
+        # The state line carries the label beside the state word.
+        assert "clean_exit" in result.output
+        assert "· dry-run" in result.output
+        # §6.2 item 1 (Outcome and run ID) carries the same label, so the
+        # quick line and the eleven-item block cannot disagree.
+        assert "1. Outcome and run ID: clean_exit · run " in result.output
+        assert result.output.count("dry-run") >= 2
+
+    def test_a_real_observe_run_labels_completed(self, tmp_path: Path) -> None:
+        """The subprocess backend executes for real: the label says so."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        result = runner.invoke(
+            app, ["observe", "--workspace", str(ws), "--", sys.executable, "-c", "pass"]
+        )
+        assert result.exit_code == 0, result.output
+        assert "· completed" in result.output
+        assert "dry-run" not in result.output
+        assert "completed-with-skips" not in result.output

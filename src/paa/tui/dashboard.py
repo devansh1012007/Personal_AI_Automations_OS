@@ -366,7 +366,22 @@ def _short_id(cid: Any) -> str:
     return s[:8] + "…" if len(s) > 11 else s
 
 
-def render_status(projection: dict[str, Any], theme: Theme = DEFAULT_THEME) -> Panel:
+def render_status(
+    projection: dict[str, Any],
+    theme: Theme = DEFAULT_THEME,
+    *,
+    rollup: str = "",
+) -> Panel:
+    """The status panel for one lineage, with the #87 rollup beside the phase.
+
+    ``rollup`` is the pre-derived run-level suffix (``" (dry-run)"`` / ``""
+    " (completed-with-skips)""`` — see :func:`paa.tui.runner
+    ._lineage_rollup_suffix`): the phase line is the summary's status word,
+    so the caveat rides beside it exactly as the drive echo and the CLI
+    task doors print theirs. The default appends nothing, so a caller that
+    cannot derive the label (a plain projection dict, a read that failed)
+    prints the phase word alone rather than guessing.
+    """
     phase = projection.get("phase", TaskPhase.CREATED).value
     modality = projection.get("modality", ComplexityModality.STANDARD).value
     steps = f"{len(projection.get('completed_steps', []))}/{len(projection.get('plan_steps', []))}"
@@ -386,7 +401,7 @@ def render_status(projection: dict[str, Any], theme: Theme = DEFAULT_THEME) -> P
     content = (
         f"correlation: {escape(str(projection.get('correlation_id', '-')))}\n"
         f"session: {escape(str(projection.get('session_id') or '-'))}\n"
-        f"phase: {phase}\n"
+        f"phase: {phase}{rollup}\n"
         f"modality: {modality}\n"
         f"steps: {steps} done\n"
         f"attempts: {projection.get('attempts', 0)}\n"

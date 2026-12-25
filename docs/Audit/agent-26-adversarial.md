@@ -237,7 +237,7 @@ Builder/verifier split is careful: observed vs asserted rows, blob-backed citati
 - Confidence: confirmed
 - Category: consistency / correctness
 - Component: ledger/recovery + storage/queue + daemon
-- Location: src/paa/ledger/recovery.py:1043-1082 (sweep, no lock), :1401–1434 (`_requeue` — unconditional enqueue), src/paa/storage/queue/sqlite_backend.py:413-503 (`SqliteDistributedLock` — zero production callers), src/paa/agents/orchestrator.py:462-483 (`run` guards only on `is_terminal`), src/paa/cli/main.py:131 (one-shot commands run the sweep beside a live daemon)
+- Location: src/paa/ledger/recovery.py:1043-1082 (sweep, no lock), :1401–1434 (`_requeue` — unconditional enqueue), src/paa/storage/queue/sqlite_backend.py:413-503 (`SqliteDistributedLock` — zero production callers), src/paa/agents/orchestrator.py:462-483 (`run` guards only on `is_terminal`), src/paa/cli/main.py:137 (one-shot commands run the sweep beside a live daemon)
 - Root cause: Task ownership is message-level only; the sweep and the queue can both hand the same correlation to two drivers; the purpose-built lock abstraction is unused.
 - Trigger: Two processes starting simultaneously (or `paa chat`/`paa skills list` while the daemon is up) with an open lineage on disk.
 - Expected: One owner per lineage; one requeue per sweep per lineage.

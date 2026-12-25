@@ -64,6 +64,11 @@ from paa.improvement.reflection import reflection_health
 from paa.ledger.replay import TaskPhase
 from paa.ledger.replay import project as project_lineage
 from paa.models.base import redact
+from paa.pipelines.base import (
+    RUN_ROLLUP_COMPLETED,
+    rollup_suffix,
+    step_rollup_label,
+)
 from paa.sandbox.base import collect_sandbox_facts
 from paa.tui.dashboard import (
     render_dashboard,
@@ -664,7 +669,7 @@ class _DriveSlot:
         return self.task is not None and not self.task.done()
 
 
-def _reap_drive(slot: _DriveSlot) -> CommandOutput | None:
+def _reap_drive(slot: _DriveSlot, suffix: str = "") -> CommandOutput | None:
     """Harvest a *finished* drive task and clear the slot.
 
     Returns the :class:`CommandOutput` to echo, or ``None`` when there is
@@ -673,7 +678,10 @@ def _reap_drive(slot: _DriveSlot) -> CommandOutput | None:
     prompt (the pinned no-redraw-while-stdin-is-active contract). A cancelled
     drive is the operator's cancel, not a failure; a refused one (``PaaError``
     out of ``rt.run``) is reported like the pre-fix inline refusal was — plain
-    text with the error severity, never literal markup.
+    text with the error severity, never literal markup. ``suffix`` is the
+    #87 run-level rollup the caller derived from the lineage's own rows —
+    the same caveat vocabulary the CLI's task doors print beside the phase
+    word, passed in because the reaper is sync and the derivation is not.
     """
     task = slot.task
     if task is None or not task.done():
@@ -687,7 +695,7 @@ def _reap_drive(slot: _DriveSlot) -> CommandOutput | None:
     if exc is not None:
         return CommandOutput(redact(str(exc)), "dashboard.error")
     outcome = task.result()
-    summary = f"ran {cid} -> {outcome.phase.value}"
+    summary = f"ran {cid} -> {outcome.phase.value}{suffix}"
     err = getattr(outcome, "error", None)
     if err:
         return CommandOutput(f"{summary}\nerror: {redact(str(err))}", "dashboard.error")
@@ -761,7 +769,9 @@ async def _execute(rt: Any, result: CommandResult, drive: _DriveSlot) -> Command
             # outcome/exception when the drive completed instead — a
             # completed drive must never be misreported as cancelled and
             # have its outcome discarded.
-            reaped = _reap_drive(drive)
+            reaped = _reap_drive(
+                drive, suffix=await _drive_rollup_suffix(rt, drive)
+            )
             # The None arm is unreachable — the await above finished the
             # task — but the reaper returns Optional, so it is narrowed.
             return reaped
@@ -823,7 +833,13 @@ async def _display_panels(rt: Any, result: CommandResult, theme: Theme) -> list[
         if cid:
             proj = await _latest_projection(rt, cid)
             if proj is not None:
-                panels.append(render_status(proj, theme))
+                # #87: the status panel's phase line carries the same
+                # run-level rollup the drive echo does, derived from the
+                # lineage's own step rows — the panel is the TUI's summary
+                # of the run's state, so a dry-run or skipped-part run
+                # must not read as fully-executed there either.
+                rollup = await _lineage_rollup_suffix(rt, cid, proj.get("phase"))
+                panels.append(render_status(proj, theme, rollup=rollup))
             else:
                 panels.append(
                     Text(
@@ -870,6 +886,48 @@ async def _latest_events(rt: Any, cid: str) -> list[Any]:
     except Exception as exc:  # pragma: cover - defensive
         log.warning("tui.ledger_failed", correlation_id=cid, error=str(exc))
         return []
+
+
+async def _lineage_rollup_suffix(rt: Any, cid: str | None, phase: Any) -> str:
+    """The #87 run-level rollup suffix for a TUI summary's status word.
+
+    The same derivation the CLI's task doors print (:func:`step_rollup_label`
+    over the lineage's own ``EXECUTION_COMPLETED`` rows, with the plain
+    ``completed`` word suppressed — the phase word already says it): only a
+    ``COMMITTED`` lineage earns a caveat (``dry-run``,
+    ``completed-with-skips``), every other phase is its own honest answer, a
+    runtime without a ledger (a test double, a stripped build) appends
+    nothing rather than guessing, and a read that fails appends nothing
+    rather than minting a wrong run-level status on a summary the operator
+    is about to trust.
+    """
+    if str(getattr(phase, "value", phase)) != TaskPhase.COMMITTED.value:
+        return ""
+    ledger = getattr(rt, "ledger", None)
+    if ledger is None or not cid:
+        return ""
+    try:
+        events = await ledger.read_correlation(_parse_correlation_id(cid))
+    except Exception:
+        return ""
+    label = step_rollup_label(events)
+    if label == RUN_ROLLUP_COMPLETED:
+        return ""
+    return rollup_suffix(TaskPhase.COMMITTED.value, label)
+
+
+async def _drive_rollup_suffix(rt: Any, slot: _DriveSlot) -> str:
+    """The #87 rollup suffix for a *finished* drive's outcome echo.
+
+    Runs before :func:`_reap_drive` clears the slot, reading the outcome
+    the finished task still holds: a cancelled or failed drive has no
+    rollup to add (its echo already says what happened), and an in-flight
+    one has no outcome yet.
+    """
+    task = slot.task
+    if task is None or not task.done() or task.cancelled() or task.exception() is not None:
+        return ""
+    return await _lineage_rollup_suffix(rt, slot.cid, getattr(task.result(), "phase", None))
 
 
 def _parse_correlation_id(value: str) -> CorrelationId:
@@ -1078,7 +1136,11 @@ async def run_tui(
             if drive.task is not None and drive.task.done():
                 # Echo the drive outcome now that the read has completed —
                 # whether it finished mid-read or together with the line.
-                reaped = _reap_drive(drive)
+                # The #87 rollup rides beside the phase word, derived from
+                # the lineage's own rows before the reaper clears the slot.
+                reaped = _reap_drive(
+                    drive, suffix=await _drive_rollup_suffix(rt, drive)
+                )
                 if reaped is not None:
                     emit_output(Text(reaped.text, style=active.colour(reaped.style)))
             if raw is None:
@@ -1135,7 +1197,7 @@ async def run_tui(
         # the run) and the exception is retrieved, never left for the GC to
         # warn "Task exception was never retrieved".
         if drive.task is not None and drive.task.done():
-            reaped = _reap_drive(drive)
+            reaped = _reap_drive(drive, suffix=await _drive_rollup_suffix(rt, drive))
             if reaped is not None:
                 console.print(Text(reaped.text, style=active.colour(reaped.style)))
         drive_task = drive.task
