@@ -130,6 +130,41 @@ def test_status_empty_errors() -> None:
     assert "none" in out.lower()
 
 
+class TestStatusRollup:
+    """#87: the status panel's phase line carries the run-level rollup.
+
+    ``rollup`` is derived by the caller from the lineage's own step rows
+    (``_lineage_rollup_suffix``); the panel appends exactly what it is
+    given, and nothing when it is given nothing — a plain projection
+    prints the phase word alone.
+    """
+
+    def test_a_dry_run_lineage_says_so_beside_the_phase(self) -> None:
+        proj: dict[str, Any] = {
+            "phase": TaskPhase.COMMITTED,
+            "completed_steps": [0],
+            "plan_steps": [0],
+            "errors": [],
+        }
+        console = _console()
+        console.print(render_status(proj, rollup=" (dry-run)"))
+        out = console.file.getvalue()
+        assert "phase: COMMITTED (dry-run)" in out
+
+    def test_a_plain_projection_prints_the_phase_word_alone(self) -> None:
+        proj: dict[str, Any] = {
+            "phase": TaskPhase.COMMITTED,
+            "completed_steps": [0],
+            "plan_steps": [0],
+            "errors": [],
+        }
+        console = _console()
+        console.print(render_status(proj))
+        out = console.file.getvalue()
+        assert "phase: COMMITTED" in out
+        assert "phase: COMMITTED (" not in out
+
+
 def test_ledger_empty() -> None:
     cid = "12345678-1234-1234-1234-123456789012"
     console = _console()

@@ -48,7 +48,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from inspect import isawaitable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, cast
 
 import structlog
 from textual.app import App
@@ -61,7 +61,13 @@ from paa import __version__
 from paa.chat.context_bundle import build_context_bundle
 from paa.chat.loop import build_chat_model
 from paa.chat.service import ChatService, TurnResult
-from paa.chat.session import CHAT_CHANNEL, SessionNotFoundError
+from paa.chat.session import (
+    CHAT_CHANNEL,
+    NAME_SOURCE_MODEL,
+    NAME_SOURCE_USER,
+    SessionNotFoundError,
+    bound_session_name,
+)
 from paa.config import ChatSettings
 from paa.core.errors import PaaError
 from paa.core.types import EventType
@@ -209,11 +215,20 @@ def _palette_theme(chat: ChatApp) -> Callable[[], Any]:
 _COMMANDS: Final[tuple[_CommandSpec, ...]] = (
     _CommandSpec(
         name="/new",
-        help_text="start a fresh session",
+        help_text="start a fresh session (optionally: /new <name>)",
         display="new session",
-        slash=lambda chat, argument: chat.new_session(),
+        slash=lambda chat, argument: chat.new_session(argument or None),
         palette=lambda chat: lambda: chat.run_worker(
             chat.new_session(), exclusive=True
+        ),
+    ),
+    _CommandSpec(
+        name="/rename",
+        help_text="show, set, or change this session's name",
+        display="rename — set the session's name",
+        slash=lambda chat, argument: chat.rename_command(argument),
+        palette=lambda chat: lambda: chat.run_worker(
+            chat.rename_command(""), exclusive=True
         ),
     ),
     _CommandSpec(
@@ -289,6 +304,15 @@ _COMMANDS: Final[tuple[_CommandSpec, ...]] = (
         display="model — show, or set via /model <name>",
         slash=lambda chat, argument: chat.model_command(argument),
         palette=_palette_model,
+    ),
+    _CommandSpec(
+        name="/naming",
+        help_text="show or set session naming: manual or auto (#62)",
+        display="naming — manual or auto session names",
+        slash=lambda chat, argument: chat.naming_command(argument),
+        palette=lambda chat: lambda: chat.run_worker(
+            chat.naming_command(""), exclusive=True
+        ),
     ),
     _CommandSpec(
         name="/theme",
@@ -493,6 +517,7 @@ class ChatApp(App[None]):
         journal: Journal | None = None,
         start_on_console: bool = False,
         theme: Theme | None = None,
+        name: str | None = None,
     ) -> None:
         super().__init__()
         # Themes as data (W9B-4): the selected data theme builds the
@@ -534,6 +559,20 @@ class ChatApp(App[None]):
         # screen, so an app that never mounts cannot be blocked by it.
         self._setup_pending: bool = True
         self._last_result: TurnResult | None = None
+        # The operator's word for the session (#62): ``paa chat --name``. Set
+        # once here, spent in setup_session on whichever lineage the boot
+        # lands on (fresh or resumed), and then None — a later /new starts
+        # an unnamed session, because a --name given for one boot is not a
+        # standing preference for every session after it.
+        self._initial_name: str | None = name
+        # Display cache of the session's name (#62): the ledger's fold is the
+        # truth and every mutation point updates this — creation, rename,
+        # switch, and auto naming's TurnResult — so the header never re-folds
+        # the lineage to render a row it already knows. The source beside it
+        # is the fold's ``name_source`` cached the same way, for /rename's
+        # "set by you / set by the model" note.
+        self._session_name: str | None = None
+        self._session_name_source: str | None = None
         self._stream_buf: list[str] = []
         self._stream_chars: int = 0
         self._next_stream_render_chars: int = 64
@@ -730,17 +769,25 @@ class ChatApp(App[None]):
                 return
             if self._session_id is None:
                 try:
-                    sid = await self._wiring.service.create_session()
+                    sid = await self._wiring.service.create_session(
+                        name=self._initial_name
+                    )
                 except Exception as exc:
                     self.report_operation_error(
                         exc, operation="session.create", surface="chat startup"
                     )
                     return
                 self._session_id = sid
+                self._session_name = self._initial_name
+                self._session_name_source = (
+                    NAME_SOURCE_USER if self._initial_name else None
+                )
                 self.journal.log("chat.session_created", session_id=str(sid))
             else:
                 try:
-                    await self._wiring.service.resume_session(self._session_id)
+                    record = await self._wiring.service.resume_session(self._session_id)
+                    self._session_name = record.name
+                    self._session_name_source = record.name_source
                     self.journal.log(
                         "chat.session_resumed", session_id=str(self._session_id)
                     )
@@ -748,7 +795,9 @@ class ChatApp(App[None]):
                     # A bad --resume id must not brick the app: say what happened,
                     # start fresh. The microcopy names the next action.
                     try:
-                        self._session_id = await self._wiring.service.create_session()
+                        sid = await self._wiring.service.create_session(
+                            name=self._initial_name
+                        )
                     except Exception as create_exc:
                         self.report_operation_error(
                             create_exc,
@@ -756,6 +805,11 @@ class ChatApp(App[None]):
                             surface="chat startup",
                         )
                         return
+                    self._session_id = sid
+                    self._session_name = self._initial_name
+                    self._session_name_source = (
+                        NAME_SOURCE_USER if self._initial_name else None
+                    )
                     self.system_line(
                         f"could not resume — {exc.message}. Started a new session "
                         "instead; check the id with /sessions."
@@ -765,6 +819,27 @@ class ChatApp(App[None]):
                         exc, operation="session.resume", surface="chat startup"
                     )
                     return
+                else:
+                    # ``paa chat --name`` on a resumed lineage is a rename
+                    # (#62): the boot was handed the operator's word for a
+                    # session that may already have one, and the word is
+                    # spent the same way — as the lineage's newest
+                    # CHAT_SESSION_NAMED row. On a fresh boot the create above
+                    # already carried it, so this arm stays resume-only.
+                    if self._initial_name is not None:
+                        try:
+                            record = await self._wiring.service.rename_session(
+                                self._session_id, self._initial_name
+                            )
+                            self._session_name = record.name
+                            self._session_name_source = record.name_source
+                        except Exception as exc:
+                            self.report_operation_error(
+                                exc,
+                                operation="session.rename",
+                                surface="chat startup",
+                            )
+            self._initial_name = None
 
             transcript = await self._load_transcript()
             if transcript:
@@ -863,8 +938,13 @@ class ChatApp(App[None]):
             if not task.cancelled():
                 raise
 
-    async def new_session(self) -> None:
-        """/new — one lineage, one header refresh, a clean stream.
+    async def new_session(self, name: str | None = None) -> None:
+        """``/new`` — one lineage, one header refresh, a clean stream.
+
+        ``name`` (#62) is the operator's word for the fresh lineage —
+        ``/new planning`` — written as the session's first
+        ``CHAT_SESSION_NAMED`` row, so auto naming will never overwrite it
+        (an operator's word is not a suggestion the model gets to overrule).
 
         The in-flight turn is stopped first (see :meth:`_stop_turn`), and
         ``create_session`` is wrapped: it is substrate I/O, and a failure
@@ -883,11 +963,13 @@ class ChatApp(App[None]):
             return
         await self._stop_turn()
         try:
-            sid = await self._wiring.service.create_session()
+            sid = await self._wiring.service.create_session(name=name)
         except Exception as exc:
             self._report_error(exc)
             return
         self._session_id = sid
+        self._session_name = name
+        self._session_name_source = NAME_SOURCE_USER if name else None
         self._last_result = None
         chat = self.chat_screen
         if chat is not None:
@@ -896,9 +978,10 @@ class ChatApp(App[None]):
             chat.rail.set_captured([])
             chat.rail.set_budget(0, 0)
         self._refresh_header()
+        named_bit = f" named '{name}'" if name else ""
         self.system_line(
-            f"session {str(sid)[:8]} started — isolated; semantic facts are global "
-            "with provenance, this session's turns stay inside it"
+            f"session {str(sid)[:8]} started{named_bit} — isolated; semantic facts "
+            "are global with provenance, this session's turns stay inside it"
         )
         self.journal.log("chat.session_created", session_id=str(sid))
 
@@ -906,13 +989,15 @@ class ChatApp(App[None]):
         """Switch the live session (resume is the substrate's native re-read)."""
         await self._stop_turn()
         try:
-            await self._wiring.service.resume_session(session_id)
+            record = await self._wiring.service.resume_session(session_id)
         except Exception as exc:
             self.report_operation_error(
                 exc, operation="session.switch", surface="sessions"
             )
             return
         self._session_id = session_id
+        self._session_name = record.name
+        self._session_name_source = record.name_source
         self._last_result = None
         chat = self.chat_screen
         if chat is not None:
@@ -921,8 +1006,10 @@ class ChatApp(App[None]):
             chat.stream.load_history(transcript)
             chat.stream.scroll_to_end()
         self._refresh_header()
+        named_bit = f" — {record.name}" if record.name else ""
         self.system_line(
-            f"resumed session {str(session_id)[:8]} — lineage re-read from the ledger"
+            f"resumed session {str(session_id)[:8]}{named_bit} — lineage re-read "
+            "from the ledger"
         )
         self.journal.log("chat.session_resumed", session_id=str(session_id))
 
@@ -955,6 +1042,7 @@ class ChatApp(App[None]):
             model=self._wiring.settings.model,
             policy_mode=self.policy_mode,
             model_source=getattr(self._wiring, "model_source", None),
+            name=self._session_name,
         )
 
     # -- turns -------------------------------------------------------------------
@@ -1035,6 +1123,18 @@ class ChatApp(App[None]):
         if result.status == PipelineStatus.COMPLETED.value:
             chat.stream.finalize_streaming(result.reply)
             await self._update_rail(result)
+            # Auto naming's one-way note (#62): the service set the name on
+            # this turn's completion (TurnResult.session_name carries the
+            # bounded name); the cache and header adopt it here, once, with a
+            # single system line — the ledger row is the truth this mirrors.
+            if result.session_name is not None:
+                self._session_name = result.session_name
+                self._session_name_source = NAME_SOURCE_MODEL
+                self._refresh_header()
+                self.system_line(
+                    f"session named '{result.session_name}' (auto) — a CHAT_"
+                    "SESSION_NAMED row; /rename to change it"
+                )
             self.system_line(
                 f"recalled {len(result.recalled_fact_ids)} fact(s) · signals "
                 f"{len(result.signal_ids)} · budget {result.bundle_tokens}/"
@@ -1580,6 +1680,94 @@ class ChatApp(App[None]):
             path=str(path),
         )
 
+    async def rename_command(self, argument: str) -> None:
+        """/rename — show this session's name, or set it (#62).
+
+        Bare shows the current name and how it was set; with an argument it
+        renames *this* session through the service — one
+        ``CHAT_SESSION_NAMED`` row on the lineage, source ``user``, which
+        auto naming will not overwrite. A whitespace-only argument reads
+        as the bare form (there is nothing to name a session with), and a
+        substrate failure is one line of microcopy, never a crash out of
+        the dispatch.
+        """
+        if self._session_id is None:
+            self.system_line("no session yet — nothing to rename. Next: /new <name>.")
+            return
+        name = bound_session_name(argument)
+        if not argument or not name:
+            current = self._session_name or "(unnamed)"
+            origin = f" set by {self._session_name_note()}" if self._session_name else ""
+            self.system_line(
+                f"session name: {current}{origin} — set with /rename <name> "
+                f"(naming mode: {self._wiring.settings.session_naming}, see /naming)"
+            )
+            return
+        try:
+            record = await self._wiring.service.rename_session(
+                self._session_id, name, source=NAME_SOURCE_USER
+            )
+        except Exception as exc:
+            self._report_error(exc)
+            return
+        self._session_name = record.name
+        self._session_name_source = record.name_source
+        self._refresh_header()
+        self.system_line(
+            f"session renamed to '{record.name}' — one CHAT_SESSION_NAMED row on the "
+            "lineage; the ledger keeps every name it ever had"
+        )
+        self.journal.log("ui.session_renamed", name=record.name)
+
+    def _session_name_note(self) -> str:
+        """Which side of the naming split chose the cached name (#62)."""
+        if self._session_name_source == NAME_SOURCE_MODEL:
+            return "the model (auto naming)"
+        return "you"
+
+    async def naming_command(self, argument: str) -> None:
+        """/naming — show the naming mode, or switch it (#62).
+
+        ``manual``: names come from the operator only (/rename, /new <name>,
+        ``--name``). ``auto``: the model names an unnamed session after its
+        first completed turn, the deterministic first-message fallback when
+        there is no model to ask — and an operator-set name still wins,
+        because auto naming never touches a session that has one. The
+        switch is this session's wiring only: nothing is written to .env
+        (``PAA_CHAT__SESSION_NAMING`` is the operator's own door).
+        """
+        if not argument:
+            current = self._wiring.settings.session_naming
+            detail = (
+                "the model names an unnamed session after its first turn; "
+                "your rename still wins"
+                if current == "auto"
+                else "names come from you (/rename, /new <name>, --name)"
+            )
+            self.system_line(
+                f"session naming: {current} — {detail}. Switch with /naming manual "
+                "or /naming auto."
+            )
+            return
+        requested = argument.strip().lower()
+        if requested not in ("manual", "auto"):
+            self.system_line(
+                f"unknown naming mode '{argument}' — manual or auto. The setting "
+                "lives in PAA_CHAT__SESSION_NAMING."
+            )
+            return
+        mode = cast(Literal["manual", "auto"], requested)
+        try:
+            self._wiring = self._wiring.with_naming(mode)
+        except Exception as exc:
+            self._report_error(exc)
+            return
+        self.system_line(
+            f"session naming set to {mode} — applies from the next completed turn "
+            "of an unnamed session; the ledger and this session's turns are "
+            "unchanged."
+        )
+        self.journal.log("ui.naming_set", mode=mode)
     def theme_command(self, argument: str) -> None:
         """/theme — show the palette in use, switch to a named one, or save.
 
@@ -1696,6 +1884,12 @@ class ChatApp(App[None]):
                 str(self._wiring.home) if self._wiring.home else "unset — logs ring-only",
             ),
             ("policy mode", "✓", self.policy_mode),
+            (
+                "session naming",
+                "✓",
+                f"{self._wiring.settings.session_naming} — auto titles unnamed sessions "
+                "after their first turn; a name you set always wins (#62)",
+            ),
         ]
         try:
             build_chat_model(self._wiring.settings)

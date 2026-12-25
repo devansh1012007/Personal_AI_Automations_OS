@@ -18,6 +18,9 @@ and this module is the seam that picks the front-end:
   works on a bare ``pip install paa``.
 * ``--session``/``--resume`` name a session lineage by id; resume is the
   substrate's native re-read, so both spellings are aliases of one option.
+  ``--name <text>`` (#62) gives the session a display name — the fresh
+  lineage's first one, or a rename of the resumed one — as one bounded
+  ``CHAT_SESSION_NAMED`` row on the session's own lineage.
 * ``--model`` names a registry row for the turn model; ``echo`` (the default)
   is offline and deterministic, so a chat demo needs no network and no key.
 * ``--theme`` names a palette the chat app renders through (W9B-4, polish
@@ -276,6 +279,7 @@ async def _run_tui(
     model_source: str | None = None,
     workspace: Path | None = None,
     work_mode: str | None = None,
+    name: str | None = None,
 ) -> None:
     """Build the runtime, wire the chat surface, run the Textual app.
 
@@ -304,6 +308,7 @@ async def _run_tui(
             session_id=session_id,
             start_on_console=start_on_console,
             theme=theme,
+            name=name,
         )
         await chat_app.run_async()
     finally:
@@ -361,6 +366,13 @@ def chat(
         "--resume",
         help="Resume a session lineage by id — the ledger is re-read; the TUI "
         "replays the transcript from the cold lake.",
+    ),
+    name: str | None = typer.Option(
+        None,
+        "--name",
+        help="Name the session (#62): the fresh lineage's display name, or a "
+        "rename of the resumed one. In-session, /rename and /naming do the "
+        "same without a reboot.",
     ),
     model: str | None = typer.Option(
         None,
@@ -466,6 +478,7 @@ def chat(
                 model_source=model_source,
                 workspace=resolved_workspace,
                 work_mode=work_mode,
+                name=name,
             )
         except KeyboardInterrupt:
             console.print("[dim]left paa chat[/dim]")
@@ -522,6 +535,7 @@ def chat(
                 model_source=model_source,
                 workspace=resolved_workspace,
                 work_mode=work_mode,
+                name=name,
             )
         )
     except KeyboardInterrupt:  # pragma: no cover — the TUI handles Ctrl+C itself

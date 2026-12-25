@@ -47,6 +47,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from paa.pipelines.base import rollup_label, rollup_suffix
 from paa.pipelines.overlay import Overlay, OverlayError, load_overlay, tightened_limits
 from paa.pipelines.registry import (
     PipelineRegistry,
@@ -506,7 +507,7 @@ async def route_through_pipeline(
 
 async def _run_task_pipeline(name: str, goal: str, allow: list[str] | None) -> None:
     """The builtin task pipeline: the runtime's own submit → run path."""
-    from paa.cli.main import _build_runtime
+    from paa.cli.main import _build_runtime, _task_rollup_label
     from paa.core.errors import PaaError
     from paa.ledger.mandate import explicit_mandate
 
@@ -526,7 +527,14 @@ async def _run_task_pipeline(name: str, goal: str, allow: list[str] | None) -> N
         console.print(f"[bold]correlation:[/bold] {cid}")
         outcome = await rt.run(cid)
         colour = "green" if outcome.ok else "yellow"
-        console.print(f"[{colour}]phase: {outcome.phase.value}[/{colour}]")
+        # #87: the task door's rollup — same derivation and same suffix as
+        # ``paa run``/``paa submit --run``, stated once per door so the two
+        # doors that print the same phase word cannot drift on the caveat.
+        label = await _task_rollup_label(rt, cid, outcome)
+        console.print(
+            f"[{colour}]phase: {outcome.phase.value}"
+            f"{rollup_suffix(outcome.phase.value, label)}[/{colour}]"
+        )
         if outcome.error:
             console.print(f"[red]error:[/red] {outcome.error}")
     finally:
@@ -739,9 +747,14 @@ async def _run_coder_pipeline(
         colour = "green" if result.status.value == "completed" else "yellow"
         # The summary IS the model's final text for the tool loop: escaped,
         # because a reply carrying a bracket token must never be read as
-        # Rich markup (the run is already journalled when this prints).
+        # Rich markup (the run is already journalled when this prints). The
+        # #87 rollup rides the status word: the coder loop owns no sandbox
+        # facts, so the label restates the word and the suffix stays empty.
+        suffix = rollup_suffix(
+            result.status.value, rollup_label(result.status, result.metrics)
+        )
         console.print(
-            f"[{colour}]{result.status.value}[/{colour}] "
+            f"[{colour}]{result.status.value}{suffix}[/{colour}] "
             f"{rich.markup.escape(result.summary)}"
         )
         console.print(f"[dim]correlation: {run_id}[/dim]")
@@ -840,8 +853,15 @@ async def _run_manager_pipeline(
         # The aggregate summary and each child's summary carry worker output
         # (for a coder child, the model's final text): escaped, so hostile
         # or merely bracket-bearing text is never read as console markup.
+        # The #87 rollup rides the aggregate word — for a stub composition
+        # the word is already ``not_implemented`` (#106) and the suffix
+        # stays empty; a completed aggregate with skip-marked members gets
+        # the caveat beside the word.
+        suffix = rollup_suffix(
+            result.status.value, rollup_label(result.status, result.metrics)
+        )
         console.print(
-            f"[{colour}]{result.status.value}[/{colour}] "
+            f"[{colour}]{result.status.value}{suffix}[/{colour}] "
             f"{rich.markup.escape(result.summary)}"
         )
         for child in result.metrics.get("children", []):
@@ -888,8 +908,17 @@ async def _run_observe_pipeline(goal: str, params: dict[str, Any]) -> None:
         message = getattr(exc, "message", "") or str(exc)
         console.print(f"[red]observe refused:[/red] {rich.markup.escape(message)}")
         raise typer.Exit(2) from exc
+    # #87: the observe rollup says when the observed child ran on the
+    # dry-run backend — the same derivation the `paa observe` door prints,
+    # from the run's own bundle (the child facts the run just wrote).
+    from paa.cli.observe import observe_rollup_label
+
+    label = observe_rollup_label(result)
     colour = "green" if result.status.value == "completed" else "yellow"
-    console.print(f"[{colour}]{result.metrics['state']}[/{colour}] {result.summary}")
+    console.print(
+        f"[{colour}]{result.metrics['state']}[/{colour}] {result.summary}"
+        f" · {label}"
+    )
     console.print(f"[dim]bundle: {result.metrics['bundle_path']}[/dim]")
     console.print(f"[dim]correlation: {run_id}[/dim]")
     if result.status.value != "completed":
@@ -952,8 +981,14 @@ async def _run_acp_client_pipeline(goal: str, params: dict[str, Any]) -> None:
             raise typer.Exit(1) from exc
         await journal.run_completed(result.status.value, metrics=dict(result.metrics))
         colour = "green" if result.status.value == "completed" else "yellow"
+        # #87: the rollup rides the status word (empty suffix when the label
+        # restates it — the acp exchange owns no dry-run facts beyond the
+        # sandbox the run already journalled).
+        suffix = rollup_suffix(
+            result.status.value, rollup_label(result.status, result.metrics)
+        )
         console.print(
-            f"[{colour}]{result.status.value}[/{colour}] "
+            f"[{colour}]{result.status.value}{suffix}[/{colour}] "
             f"{rich.markup.escape(result.summary)}"
         )
         transcript = next(
@@ -995,7 +1030,15 @@ async def _run_improve_pipeline(
         raise typer.Exit(2) from exc
 
     colour = "green" if result.status.value == "completed" else "yellow"
-    console.print(f"[{colour}]{result.status.value}[/{colour}] {result.summary}")
+    # #87: the rollup rides the status word; the improve loop's metrics name
+    # their own stopped-reason on the line below, so the suffix only fires
+    # when a skip/dry-run fact actually exists.
+    suffix = rollup_suffix(
+        result.status.value, rollup_label(result.status, result.metrics)
+    )
+    console.print(
+        f"[{colour}]{result.status.value}{suffix}[/{colour}] {result.summary}"
+    )
     console.print(f"[dim]stopped: {result.metrics.get('stopped_reason')}[/dim]")
     if result.metrics.get("bundle_dir"):
         console.print(f"[dim]bundle: {result.metrics['bundle_dir']}[/dim]")
@@ -1039,7 +1082,14 @@ async def _run_mcp_host_pipeline(goal: str) -> None:
         finally:
             stdin_transport.close()
         colour = "green" if result.status.value == "completed" else "yellow"
-        console.print(f"[{colour}]{result.status.value}[/{colour}] {result.summary}")
+        # #87: the rollup rides the status word; the session's own summary
+        # follows, escaped below it as on every door above.
+        suffix = rollup_suffix(
+            result.status.value, rollup_label(result.status, result.metrics)
+        )
+        console.print(
+            f"[{colour}]{result.status.value}{suffix}[/{colour}] {result.summary}"
+        )
         console.print(f"[dim]correlation: {run_id}[/dim]")
     finally:
         await rt.close()

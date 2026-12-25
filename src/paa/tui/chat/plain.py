@@ -40,13 +40,18 @@ import uuid
 from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import Future
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from rich.console import Console
 
 from paa import __version__
 from paa.chat.loop import build_chat_model
-from paa.chat.session import SessionNotFoundError
+from paa.chat.session import (
+    NAME_SOURCE_MODEL,
+    NAME_SOURCE_USER,
+    SessionNotFoundError,
+    bound_session_name,
+)
 from paa.core.errors import PaaError
 from paa.memory.facts import FactRepository
 from paa.models.registry import UnknownProviderError
@@ -83,7 +88,9 @@ _REPLY_LABEL: Final = "assistant: "
 #: The slash set that makes sense without screens. Each entry is dispatched in
 #: :meth:`PlainChat._dispatch_slash`; anything else is a one-line error.
 PLAIN_SLASH_COMMANDS: Final[dict[str, str]] = {
-    "/new": "start a fresh session",
+    "/new": "start a fresh session (optionally: /new <name>)",
+    "/rename": "show, set, or change this session's name (#62)",
+    "/naming": "show or set session naming: manual or auto (#62)",
     "/sessions": "list sessions (resume with --session next time)",
     "/memory": "memory snapshot — the substrate's own numbers",
     "/details": "diagnostics for the last turn (/details full: memory rail)",
@@ -202,6 +209,7 @@ class PlainChat:
         session_id: uuid.UUID | None = None,
         journal: Journal | None = None,
         console: Console | None = None,
+        name: str | None = None,
     ) -> None:
         self._wiring = wiring
         self._loop = loop
@@ -213,6 +221,15 @@ class PlainChat:
         self._stop = False
         self._reply_open = False
         self._last_result: TurnResult | None = None
+        # ``paa chat --plain --name`` (#62): spent in _setup_session on
+        # whichever lineage the boot lands on, exactly the TUI's rule.
+        self._initial_name: str | None = name
+        # Display cache of the session's name and its source (#62), updated
+        # at every point the lineage's name can change — setup, /new, /rename
+        # and auto naming's TurnResult — so the boot header and the notes
+        # never re-fold the lineage to say what they already know.
+        self._session_name: str | None = None
+        self._session_name_source: str | None = None
 
     # -- entry -------------------------------------------------------------------
 
@@ -308,17 +325,30 @@ class PlainChat:
     async def _setup_session(self) -> None:
         """Create or resume the session (same degrade as the TUI's setup)."""
         if self._session_id is None:
-            self._session_id = await self._wiring.service.create_session()
+            self._session_id = await self._wiring.service.create_session(
+                name=self._initial_name
+            )
+            self._session_name = self._initial_name
+            self._session_name_source = (
+                NAME_SOURCE_USER if self._initial_name else None
+            )
             self._journal.log(
                 "chat.session_created", session_id=str(self._session_id)
             )
+            self._initial_name = None
             return
         try:
             record = await self._wiring.service.resume_session(self._session_id)
         except SessionNotFoundError as exc:
             # A bad --resume id must not brick the loop: say what happened,
             # start fresh — the same degrade :meth:`ChatApp.setup_session` takes.
-            self._session_id = await self._wiring.service.create_session()
+            self._session_id = await self._wiring.service.create_session(
+                name=self._initial_name
+            )
+            self._session_name = self._initial_name
+            self._session_name_source = (
+                NAME_SOURCE_USER if self._initial_name else None
+            )
             self._note(
                 f"could not resume — {exc.message}. Started a new session instead; "
                 "check the id with /sessions."
@@ -326,24 +356,121 @@ class PlainChat:
             self._journal.log(
                 "chat.session_created", session_id=str(self._session_id)
             )
+            self._initial_name = None
             return
+        self._session_name = record.name
+        self._session_name_source = record.name_source
+        # ``--name`` on a resumed lineage is a rename (#62): the boot was
+        # handed the operator's word for a session that may already have one.
+        if self._initial_name is not None:
+            try:
+                record = await self._wiring.service.rename_session(
+                    self._session_id, self._initial_name
+                )
+                self._session_name = record.name
+                self._session_name_source = record.name_source
+            except Exception as exc:
+                self._note(microcopy(classify(exc), exc))
+        self._initial_name = None
+        name_bit = f" — {record.name}" if record.name else ""
         self._note(
-            f"resumed session {self._short_id()} — "
+            f"resumed session {self._short_id()}{name_bit} — "
             f"{record.turns_proposed} turn(s) on the ledger; the plain surface "
             "does not replay transcripts (the cold lake keeps them verbatim)"
         )
         self._journal.log("chat.session_resumed", session_id=str(self._session_id))
 
-    async def _new_session(self) -> None:
-        """/new — one lineage, one header line (the TUI's wording)."""
-        sid = await self._wiring.service.create_session()
+    async def _new_session(self, name: str | None = None) -> None:
+        """``/new`` — one lineage, one header line (the TUI's wording).
+
+        ``name`` (#62) is the operator's word for the fresh lineage —
+        ``/new planning`` — written as its first ``CHAT_SESSION_NAMED`` row.
+        """
+        sid = await self._wiring.service.create_session(name=name)
         self._session_id = sid
+        self._session_name = name
+        self._session_name_source = NAME_SOURCE_USER if name else None
         self._last_result = None
         self._journal.log("chat.session_created", session_id=str(sid))
+        named_bit = f" named '{name}'" if name else ""
         self._note(
-            f"session {str(sid)[:8]} started — isolated; semantic facts are global "
-            "with provenance, this session's turns stay inside it"
+            f"session {str(sid)[:8]} started{named_bit} — isolated; semantic facts "
+            "are global with provenance, this session's turns stay inside it"
         )
+
+    async def _rename_session(self, argument: str) -> None:
+        """``/rename`` — show this session's name, or set it (#62).
+
+        The TUI's contract on the plain surface: bare shows the name and its
+        origin; with an argument, one ``CHAT_SESSION_NAMED`` row through the
+        service, source ``user``. Substrate failures degrade to microcopy
+        (the ``_submit_degrading`` wrapper applies).
+        """
+        if self._session_id is None:
+            self._note("no session yet — nothing to rename. Next: /new <name>.")
+            return
+        name = bound_session_name(argument)
+        if not argument or not name:
+            current = self._session_name or "(unnamed)"
+            origin = f" set by {self._session_name_origin()}" if self._session_name else ""
+            self._note(
+                f"session name: {current}{origin} — set with /rename <name> "
+                f"(naming mode: {self._wiring.settings.session_naming}, see /naming)"
+            )
+            return
+        record = await self._wiring.service.rename_session(
+            self._session_id, name, source=NAME_SOURCE_USER
+        )
+        self._session_name = record.name
+        self._session_name_source = record.name_source
+        self._note(
+            f"session renamed to '{record.name}' — one CHAT_SESSION_NAMED row on "
+            "the lineage; the ledger keeps every name it ever had"
+        )
+        self._journal.log("ui.session_renamed", surface="plain", name=record.name)
+
+    def _session_name_origin(self) -> str:
+        """Which side of the naming split chose the cached name (#62)."""
+        if self._session_name_source == NAME_SOURCE_MODEL:
+            return "the model (auto naming)"
+        return "you"
+
+    def _naming_command(self, argument: str) -> None:
+        """``/naming`` — show the naming mode, or switch it (#62).
+
+        The TUI's contract, plain surface: bare names the mode; ``manual``/
+        ``auto`` rebuilds the wiring with the new mode (nothing is written
+        to .env — ``PAA_CHAT__SESSION_NAMING`` is the operator's own door).
+        """
+        if not argument:
+            current = self._wiring.settings.session_naming
+            detail = (
+                "the model names an unnamed session after its first turn; "
+                "your rename still wins"
+                if current == "auto"
+                else "names come from you (/rename, /new <name>, --name)"
+            )
+            self._note(f"session naming: {current} — {detail}")
+            return
+        requested = argument.strip().lower()
+        if requested not in ("manual", "auto"):
+            self._note(
+                f"unknown naming mode '{argument}' — manual or auto. The setting "
+                "lives in PAA_CHAT__SESSION_NAMING."
+            )
+            return
+        mode = cast(Literal["manual", "auto"], requested)
+        try:
+            self._wiring = self._wiring.with_naming(mode)
+        except Exception as exc:
+            self._note(microcopy(ErrorKind.MODEL_PERMANENT, exc))
+            return
+        self._note(
+            f"session naming set to {mode} — applies from the next completed turn "
+            "of an unnamed session; the ledger and this session's turns are "
+            "unchanged."
+        )
+        self._journal.log("ui.naming_set", surface="plain", mode=mode)
 
     # -- turns -------------------------------------------------------------------
 
@@ -556,6 +683,18 @@ class PlainChat:
                 tools=len(result.skill_calls),
             )
             self._last_result = result
+            # Auto naming's one-way note (#62): the service named the session
+            # on this turn's completion; the cache adopts it and one dim line
+            # says so — the ledger row is the truth this mirrors.
+            if result.session_name is not None:
+                import sys as _sys
+                print("DEBUG session_name:", repr(result.session_name), file=_sys.stderr)
+                self._session_name = result.session_name
+                self._session_name_source = NAME_SOURCE_MODEL
+                self._note(
+                    f"session named '{result.session_name}' (auto) — a CHAT_"
+                    "SESSION_NAMED row; /rename to change it"
+                )
         else:
             self._journal.log(
                 "chat.turn_failed",
@@ -622,7 +761,11 @@ class PlainChat:
             "ui.slash", surface="plain", command=command, argument=argument
         )
         if command == "/new":
-            self._submit_degrading(self._new_session())
+            self._submit_degrading(self._new_session(argument or None))
+        elif command == "/rename":
+            self._submit_degrading(self._rename_session(argument))
+        elif command == "/naming":
+            self._naming_command(argument)
         elif command == "/sessions":
             self._submit_degrading(self._show_sessions())
         elif command == "/memory":
@@ -672,7 +815,7 @@ class PlainChat:
                 self._print_dim(f"  ▸ tool {name} — attempted (turn failed)")
 
     async def _show_sessions(self) -> None:
-        """/sessions — every session folded from the ledger, newest first."""
+        """``/sessions`` — every session folded from the ledger, newest first."""
         records = await self._wiring.service.list_sessions()
         if not records:
             self._note("no sessions on the ledger yet — say something, or /new.")
@@ -688,8 +831,15 @@ class PlainChat:
                 if record.created_at
                 else "unknown"
             )
+            # The name leads when the session has one (#62) — the same shape
+            # the TUI's SessionCard renders, so both surfaces read alike.
+            if record.name:
+                origin = " · auto" if record.name_source == NAME_SOURCE_MODEL else ""
+                head = f"▸ {record.name}{origin} · session {str(record.session_id)[:12]}…"
+            else:
+                head = f"▸ session {str(record.session_id)[:12]}…"
             self._console.print(
-                f"▸ session {str(record.session_id)[:12]}…  [{record.status}]  {fence}",
+                f"{head}  [{record.status}]  {fence}",
                 markup=False,
             )
             self._console.print(
@@ -815,9 +965,13 @@ class PlainChat:
         model_bit = f"model:{self._wiring.settings.model}"
         if label:
             model_bit += f" ({label})"
+        # The session's name rides the boot header when it has one (#62) —
+        # the header is printed once, so the name shown is the name the boot
+        # landed on; /rename's note and /sessions are the live views.
+        name_bit = f" · {self._session_name}" if self._session_name else ""
         self._console.print(
-            f"paa chat — plain surface · session {self._short_id()} · {fence} · "
-            f"{model_bit} · "
+            f"paa chat — plain surface · session {self._short_id()}{name_bit} · "
+            f"{fence} · {model_bit} · "
             f"policy:{self._wiring.permission_mode.value}",
             markup=False,
         )
@@ -868,6 +1022,7 @@ def run_plain_session(
     model_source: str | None = None,
     workspace: Path | None = None,
     work_mode: str | None = None,
+    name: str | None = None,
 ) -> None:
     """Run the plain chat REPL to completion (Ctrl+C at prompt / Ctrl+D / /quit).
 
@@ -903,7 +1058,12 @@ def run_plain_session(
             work_mode=work_mode,
         )
         chat = PlainChat(
-            wiring, loop, session_id=session_id, journal=journal, console=console
+            wiring,
+            loop,
+            session_id=session_id,
+            journal=journal,
+            console=console,
+            name=name,
         )
         with contextlib.suppress(KeyboardInterrupt):
             chat.run()

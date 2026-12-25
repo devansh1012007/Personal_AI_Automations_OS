@@ -22,6 +22,12 @@ Idempotency is the full ADR-0008 key: one session lineage, ``attempt`` 0,
 and a discriminator that names the turn and the outcome kind
 (``<turn_id>:PROPOSED`` and friends) — so a redelivered append dedupes in
 the store, while turn 1's ``PROPOSED`` and turn 2's are distinct events.
+Session *names* (#62, ADR-0064) are the one deliberate exception to
+"message text never enters a payload": a name is chosen display text (an
+operator's word, or a model's title), not an opaque chat message, and it is
+carried verbatim-but-bounded (:func:`bound_session_name`) the way ``scope``
+and ``mandate_ref`` are — one ``CHAT_SESSION_NAMED`` row per rename, folded
+last-wins, never a second store.
 No payload carries the exact key ``fact_id`` (plural ``fact_ids`` only):
 ``apply_tier_event`` folds any event naming a scalar ``fact_id`` into tier
 state, and a chat payload has no business moving a fact's retention tier.
@@ -42,11 +48,15 @@ from paa.ledger.events import LedgerEvent
 from paa.ledger.store import LedgerStore
 
 __all__ = [
+    "NAME_SOURCE_MODEL",
+    "NAME_SOURCE_USER",
+    "SESSION_NAME_MAX_CHARS",
     "STATUS_ACTIVE",
     "STATUS_ENDED",
     "ChatSessionJournal",
     "ChatSessionRecord",
     "ChatTurnStatus",
+    "bound_session_name",
     "fold_session",
     "list_sessions",
     "session_record",
@@ -81,6 +91,24 @@ _OUTCOME_KINDS: Final[frozenset[str]] = frozenset(
 #: this carries no extra information, only risk.
 _MAX_REASON_CHARS: Final = 200
 
+#: Session-name budget (#62, ADR-0064). A name is operator- or model-chosen
+#: display text, carried verbatim like ``scope`` and ``mandate_ref`` are — but
+#: tighter, because a session list renders one line per session and a name
+#: that can be scanned is the whole point of naming sessions.
+SESSION_NAME_MAX_CHARS: Final = 80
+
+#: Who chose a session's name — the ``source`` payload value on every
+#: ``CHAT_SESSION_NAMED`` row. The fold carries the last one onto the record
+#: so the naming policy can honour "a user rename wins until changed".
+NAME_SOURCE_USER: Final = "user"
+NAME_SOURCE_MODEL: Final = "model"
+
+#: The same budget and vocabulary under their private spellings (#62): the
+#: bound applied inside ``_bound_reason``'s naming sibling and the closed
+#: ``source`` vocabulary the fold validates against.
+_MAX_NAME_CHARS: Final = 80
+_NAME_SOURCES: Final[frozenset[str]] = frozenset({"user", "model"})
+
 #: List budget for ``fact_ids`` / ``signal_ids`` payloads. ``recall_k`` is
 #: small, but the payload bound must not depend on a caller honouring it.
 _MAX_ID_LIST: Final = 100
@@ -98,6 +126,7 @@ _MAX_TURN_TOTAL_IDS: Final = 180
 CHAT_EVENT_TYPES: Final[frozenset[EventType]] = frozenset(
     {
         EventType.CHAT_SESSION_STARTED,
+        EventType.CHAT_SESSION_NAMED,
         EventType.CHAT_SESSION_ENDED,
         EventType.CHAT_TURN_PROPOSED,
         EventType.CHAT_TURN_COMPLETED,
@@ -188,6 +217,21 @@ def _safe_str(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def bound_session_name(name: str) -> str:
+    """One session name, bounded and single-line (#62, ADR-0064).
+
+    The bound the ``CHAT_SESSION_NAMED`` payload applies before it is
+    written: surrounding whitespace dropped (a name padded to the screen
+    edge is not a name), runs of inner whitespace collapsed to single
+    spaces (tabs and newlines would render as boxes in a one-row session
+    list), and the whole thing cut at :data:`SESSION_NAME_MAX_CHARS`.
+    ``""`` means the input had nothing usable — the *caller* decides
+    whether an empty name is a refusal (the service does) or a no-op.
+    """
+    single_line = " ".join(name.split())
+    return single_line[:SESSION_NAME_MAX_CHARS]
+
+
 @dataclass(frozen=True, slots=True)
 class ChatSessionRecord:
     """One chat session, folded from its ledger lineage.
@@ -196,7 +240,11 @@ class ChatSessionRecord:
     follows the *last* session-scoped marker: an ``ENDED`` after which more
     turns arrive reads ``active`` again, because that is what the lineage
     says happened — the session has activity, whatever a previous close
-    claimed. The record is a view, not a gate.
+    claimed. The record is a view, not a gate. ``name``/``name_source``
+    (#62) follow the same rule at the field level: the *last*
+    ``CHAT_SESSION_NAMED`` row wins, the fold keeps the previous name
+    when a naming row's payload is malformed, and ``None`` names a
+    session nobody ever named — the fold's default, not a stored blank.
     """
 
     session_id: uuid.UUID
@@ -213,6 +261,14 @@ class ChatSessionRecord:
     turns_cancelled: int
     tokens_consumed: int
     state_version: int
+    #: The session's display name and who chose it (#62, ADR-0064): the
+    #: last ``CHAT_SESSION_NAMED`` row on the lineage, ``None`` when no
+    #: naming event ever landed (a session predating names, or a manual
+    #: mode session nobody named). Derived like every other field — the
+    #: defaults keep older fold inputs (and older callers constructing the
+    #: record shape directly) working without growing a second truth.
+    name: str | None = None
+    name_source: str | None = None
 
 
 def fold_session(events: Iterable[LedgerEvent]) -> ChatSessionRecord | None:
@@ -237,6 +293,8 @@ def fold_session(events: Iterable[LedgerEvent]) -> ChatSessionRecord | None:
     cross_session_episodic = False
     status = STATUS_ACTIVE
     stopped_reason: str | None = None
+    name: str | None = None
+    name_source: str | None = None
     proposed = completed = failed = cancelled = 0
     tokens = 0
     version = 0
@@ -261,6 +319,16 @@ def fold_session(events: Iterable[LedgerEvent]) -> ChatSessionRecord | None:
             # purpose, and the record is a view of what the lineage says.
             status = STATUS_ACTIVE
             stopped_reason = None
+        elif etype is EventType.CHAT_SESSION_NAMED:
+            # Last-wins (#62, ADR-0064): a rename is an append, so the fold
+            # reads the lineage's newest NAMED row — a user rename after a
+            # model-generated one wins exactly this way, with no second
+            # truth to consult. A malformed row (non-string name) reads as
+            # "no name from this row", never as a raise.
+            bounded = _safe_str(payload.get("name"))
+            if bounded is not None:
+                name = bounded
+                name_source = _safe_str(payload.get("source"))
         elif etype is EventType.CHAT_SESSION_ENDED:
             status = STATUS_ENDED
             stopped_reason = _safe_str(payload.get("stopped_reason"))
@@ -293,6 +361,8 @@ def fold_session(events: Iterable[LedgerEvent]) -> ChatSessionRecord | None:
         turns_cancelled=cancelled,
         tokens_consumed=tokens,
         state_version=version,
+        name=name,
+        name_source=name_source,
     )
 
 
@@ -363,6 +433,46 @@ class ChatSessionJournal:
             "cross_session_episodic": cross_session_episodic,
         }
         return await self._append(EventType.CHAT_SESSION_STARTED, payload, "session-started")
+
+    async def session_named(
+        self, name: str, *, source: str, name_id: str
+    ) -> LedgerEvent:
+        """Append CHAT_SESSION_NAMED — one rename, one bounded row (#62).
+
+        The name is display text chosen by an operator or a model, so it is
+        carried verbatim under the module's own bound (collapsed, single
+        line, :data:`SESSION_NAME_MAX_CHARS`) the way ``scope`` and
+        ``mandate_ref`` are; an input that bounds to nothing is refused here
+        rather than landing a nameless NAMED row. ``source`` is one of
+        :data:`NAME_SOURCE_USER` / :data:`NAME_SOURCE_MODEL` and rides the
+        payload so the fold can tell a user's word from the model's.
+
+        The discriminator names the *rename*, not the name: the caller mints
+        ``name_id`` (the service does it with a uuid, exactly the way it
+        mints a turn id), so two renames are two distinct ADR-0008 keys —
+        ``session A → B → A`` lands three rows and the fold's last-wins
+        reads A — while a re-delivered append of one rename dedupes on the
+        id it was given.
+        """
+        bounded = bound_session_name(name)
+        if not bounded:
+            raise ValueError("session name must be non-empty once bounded")
+        if not name_id or ":" in name_id:
+            # Same guard the turn discriminator states: a ":" would make the
+            # discriminator's structure ambiguous, and an empty id would
+            # collide every rename into one key.
+            raise ValueError(
+                f"name id must be non-empty and free of ':', got {name_id!r}"
+            )
+        payload: dict[str, Any] = {
+            "v": 1,
+            "session_id": str(self._session_id),
+            "name": bounded,
+            "source": _bound_reason(source) or NAME_SOURCE_USER,
+        }
+        return await self._append(
+            EventType.CHAT_SESSION_NAMED, payload, f"named:{name_id}"
+        )
 
     async def session_ended(
         self,

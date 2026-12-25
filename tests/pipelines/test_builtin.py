@@ -588,3 +588,40 @@ def test_resource_usage_payload_keeps_only_finite_non_negative_rss() -> None:
         )
         assert unavailable["peak_rss_mb"] is None
         assert unavailable["availability"] == "not_reported"
+
+
+def test_resource_usage_payload_carries_the_backend_fact_additively() -> None:
+    """#87: the step rows name the sandbox the step actually ran on.
+
+    The two new keys ride only when telemetry carries them — an older row or
+    an agent that reports no sandbox facts keeps exactly the three keys it
+    always had, which is what keeps the step rollup treating backend-less
+    rows as executed.
+    """
+    from types import SimpleNamespace
+
+    from paa.pipelines.builtin import _resource_usage_payload
+
+    carried = _resource_usage_payload(
+        SimpleNamespace(
+            telemetry={
+                "peak_rss_mb": 12.5,
+                "backend": "dryrun",
+                "isolation_level": "NONE",
+            }
+        )
+    )
+    assert carried == {
+        "peak_rss_mb": 12.5,
+        "availability": "measured",
+        "source": "sandbox_watchdog",
+        "backend": "dryrun",
+        "isolation_level": "NONE",
+    }
+
+    # Non-string junk is dropped, never interpolated into the ledger row.
+    junk = _resource_usage_payload(
+        SimpleNamespace(telemetry={"backend": 7, "isolation_level": None})
+    )
+    assert "backend" not in junk
+    assert "isolation_level" not in junk

@@ -1397,6 +1397,15 @@ class ChatSettings(BaseModel):
     #: gains lines) and nothing else — the dispatch itself already crosses
     #: the USA's permission check, the risk gate and the coder journal.
     tools_enabled: bool = False
+    #: Session naming mode (#62, ADR-0064). ``"manual"`` (the default):
+    #: sessions carry a name only when the operator sets one (``/rename``,
+    #: ``/new <name>``, ``paa chat --name``). ``"auto"``: after a session's
+    #: first completed turn, a one-shot model call names it (the echo seam
+    #: has no titling to give, so it takes the deterministic first-message
+    #: fallback) — and an operator-set name always wins, because auto
+    #: naming never runs on a lineage that already carries one. Env:
+    #: ``PAA_CHAT__SESSION_NAMING``; in-session switch: ``/naming``.
+    session_naming: Literal["manual", "auto"] = "manual"
 
     #: Stream reply deltas to the caller's callback. The ledger records the
     #: final reply either way; this only shapes the transport surface.

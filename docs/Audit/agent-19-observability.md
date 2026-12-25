@@ -140,7 +140,7 @@ Supporting files read (context/cross-reference, partial unless noted): `src/paa/
 - Confidence: confirmed
 - Category: correctness (health/diagnostics)
 - Component: src/paa/api/app.py; src/paa/daemon.py; src/paa/cli/main.py (doctor)
-- Location: src/paa/api/app.py:82 (`status="ok"` hardcoded) and src/paa/api/app.py:85-97 (backends reported as `type(...).__name__` — configuration-shaped, not probed); src/paa/daemon.py:125-135 (`_supervise` restarts a crashing loop forever, surfacing only `daemon.loop_crashed` log lines); src/paa/cli/main.py:602-606 (doctor builds a **fresh** runtime in its own process — it cannot see the daemon's loop state)
+- Location: src/paa/api/app.py:82 (`status="ok"` hardcoded) and src/paa/api/app.py:85-97 (backends reported as `type(...).__name__` — configuration-shaped, not probed); src/paa/daemon.py:125-135 (`_supervise` restarts a crashing loop forever, surfacing only `daemon.loop_crashed` log lines); src/paa/cli/main.py:603-607 (doctor builds a **fresh** runtime in its own process — it cannot see the daemon's loop state)
 - Root cause: health is defined as "the objects exist and here are open-task counts", never "the subsystems answer". A down queue backend (claim raising every tick) or a poisoned ingestion loop keeps `/health` green: the endpoint never touches `runtime.queue`, and `open_correlations` only exercises the relational store (which would 500, not degrade, if it failed).
 - Trigger: `paa serve` with the queue backend unreachable (e.g. remote Postgres queue dropped after boot); `curl /health` → `200 {"status": "ok", "queue": "PostgresQueue", ...}`.
 - Expected: a health endpoint that can report degraded/unhealthy when a supervised loop is crash-looping or a backend probe fails (agent-06 cross-ref: "can doctor/daemon health report healthy while a subsystem is down" — yes it can).
@@ -169,7 +169,7 @@ Supporting files read (context/cross-reference, partial unless noted): `src/paa/
 - Category: operations / log growth
 - Component: src/paa/observability/runs.py; src/paa/config.py; src/paa/cli/chat.py
 - Status: Partially resolved on the current branch: chat `runtime.log` is size-rotated; trace retention and purge scheduling remain unwired.
-- Location: src/paa/observability/runs.py:506-518 (`purge_older_than` — zero callers in src, tests only; rg verified); src/paa/config.py:876 (`trace_retention_days: int = Field(default=30, ge=1)` — dead knob); src/paa/cli/chat.py:340-360 (`_redirect_runtime_logs_to_file` configures the size-rotating runtime log; `configure_logging` still writes per-turn INFO events incl. `memory.signal_processed`, creator.py:1361-1373)
+- Location: src/paa/observability/runs.py:506-518 (`purge_older_than` — zero callers in src, tests only; rg verified); src/paa/config.py:876 (`trace_retention_days: int = Field(default=30, ge=1)` — dead knob); src/paa/cli/chat.py:356-376 (`_redirect_runtime_logs_to_file` configures the size-rotating runtime log; `configure_logging` still writes per-turn INFO events incl. `memory.signal_processed`, creator.py:1361-1373)
 - Root cause: trace retention was specified but no daemon loop, CLI command, or maintenance tick schedules `purge_older_than`; the chat runtime log now rotates by size.
 - Trigger: a long-lived chat deployment (the process is explicitly designed "to run for weeks", src/paa/observability/metrics.py:19-20).
 - Expected: the configured trace-retention sweep; bounded chat log files.

@@ -333,10 +333,10 @@ class _GatedService:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
 
-    async def create_session(self) -> uuid.UUID:
+    async def create_session(self, *args: Any, **kwargs: Any) -> uuid.UUID:
         self.create_calls += 1
         await self._gate.wait()
-        return await self._inner.create_session()
+        return await self._inner.create_session(*args, **kwargs)
 
 
 def _static_text(widget: Static) -> str:
@@ -2524,3 +2524,183 @@ async def test_the_header_indicator_paints_each_field(
         assert _colour(" · model:") == Color.parse(DEFAULT_THEME.colours["chat.memory"])
         assert _colour(" · policy:") == Color.parse(DEFAULT_THEME.colours["chat.trust"])
         await _wait_for_setup(app)
+
+
+# ---------------------------------------------------------------------------
+# Session naming (#62, ADR-0064): /rename, /naming, /new <name>, --name at
+# boot, the header's name segment, and the auto-naming note a completed turn
+# prints once.
+# ---------------------------------------------------------------------------
+
+
+async def test_rename_sets_and_shows_the_name(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """/rename <name> renames the live session and the bare form reports it."""
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        await app._dispatch_slash("/rename apollo planning")
+        await pilot.pause()
+        chat = app.chat_screen
+        assert chat is not None
+        notes = _system_messages(chat)
+        assert any("session renamed to 'apollo planning'" in note for note in notes)
+
+        await app._dispatch_slash("/rename")
+        await pilot.pause()
+        notes = _system_messages(chat)
+        assert any(
+            "session name: apollo planning" in note and "set by you" in note
+            for note in notes
+        )
+        # The ledger carries the row; the record the fold rebuilds reads it.
+        record = await app.wiring.service.resume_session(app.session_id)
+        assert record.name == "apollo planning"
+        await _wait_for_setup(app)
+
+
+async def test_rename_refuses_whitespace_as_a_name(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """Whitespace is the bare form, and the bare form changes nothing."""
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        before = await ledger.count()
+        await app._dispatch_slash("/rename    ")
+        await pilot.pause()
+        chat = app.chat_screen
+        assert chat is not None
+        notes = _system_messages(chat)
+        assert any("session name: (unnamed)" in note for note in notes)
+        assert await ledger.count() == before
+        await _wait_for_setup(app)
+
+
+async def test_new_with_a_name_starts_a_named_session(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """/new <name> — the fresh lineage's first CHAT_SESSION_NAMED row."""
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        await app._dispatch_slash("/new fresh start")
+        await pilot.pause()
+        chat = app.chat_screen
+        assert chat is not None
+        notes = _system_messages(chat)
+        assert any("named 'fresh start'" in note for note in notes)
+        record = await app.wiring.service.resume_session(app.session_id)
+        assert record.name == "fresh start"
+        assert record.name_source == "user"
+        await _wait_for_setup(app)
+
+
+async def test_the_boot_name_renames_a_resumed_lineage(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """``paa chat --session <id> --name <text>`` is a rename of that lineage."""
+    service = _wiring(ledger, db, paa_home, tmp_path).service
+    sid = await service.create_session(name="original")
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path), session_id=sid, name="renamed")
+    async with app.run_test():
+        await _wait_for_setup(app)
+        record = await service.resume_session(sid)
+        assert record.name == "renamed"
+        named = [
+            e.payload["name"]
+            for e in await ledger.read_correlation(sid)
+            if e.event_type.value == "CHAT_SESSION_NAMED"
+        ]
+        assert named == ["original", "renamed"]
+
+
+async def test_naming_shows_and_switches_the_mode(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """/naming bare reports the mode; /naming auto switches the wiring."""
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        await app._dispatch_slash("/naming")
+        await pilot.pause()
+        chat = app.chat_screen
+        assert chat is not None
+        assert any(
+            "session naming: manual" in note for note in _system_messages(chat)
+        )
+
+        await app._dispatch_slash("/naming auto")
+        await pilot.pause()
+        assert app.settings.session_naming == "auto"
+        assert any(
+            "session naming set to auto" in note for note in _system_messages(chat)
+        )
+
+        await app._dispatch_slash("/naming banana")
+        await pilot.pause()
+        assert any(
+            "unknown naming mode 'banana'" in note for note in _system_messages(chat)
+        )
+        await _wait_for_setup(app)
+
+
+async def test_the_header_carries_the_name_when_set(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """An unnamed session's header is the bar it always was; a named one
+    carries the name beside the id."""
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        header = _static_text(chat.header)
+        assert "session " in header and "· isolated" in header
+
+        await app._dispatch_slash("/rename apollo planning")
+        await pilot.pause()
+        assert "apollo planning" in _static_text(chat.header)
+        await _wait_for_setup(app)
+
+
+async def test_auto_naming_names_and_announces_once(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """Auto mode: the first completed turn names the session, the header and
+    one system line say so, and the second turn does not rename."""
+    wiring = ChatWiring.from_parts(
+        ledger=ledger,
+        db=db,
+        creator=MemoryCreator(db),
+        settings=ChatSettings(session_naming="auto"),
+        signals=SignalRepository(db, ContentAddressedStore(tmp_path / "cold")),
+        home=paa_home,
+        permission_mode=PermissionMode.ASK,
+        model=EchoChatModel(),
+    )
+    app = ChatApp(wiring)
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        chat.prompt.focus()
+        await pilot.pause()
+        await pilot.press(*"apollo is blocked")
+        await pilot.press("enter")
+
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if any(
+                "session named" in note for note in _system_messages(chat)
+            ):
+                break
+        notes = _system_messages(chat)
+        assert any("(auto)" in note for note in notes)
+        assert "apollo is blocked" in _static_text(chat.header)
+
+        record = await app.wiring.service.resume_session(app.session_id)
+        assert record.name == "apollo is blocked"
+        assert record.name_source == "model"
