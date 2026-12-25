@@ -100,9 +100,9 @@ Tool table enumerated myself: `READ_ONLY_TOOLS` (runtime_tools.py:86-97) = check
 - Confidence: confirmed
 - Category: security
 - Component: coder/permissions.py consumers (cli/pipeline.py vs coder/agent.py)
-- Location: src/paa/cli/pipeline.py:581-588 (`ToolPermissionPolicy(mode=resolved_mode)` — no `mutating_tools` extension); contrast src/paa/coder/agent.py:244-256 (the `paa agent` door passes `mutating_tools=(*DEFAULT_MUTATING_TOOLS, *MUTATING_RUNTIME_TOOLS)`); src/paa/coder/permissions.py:174-185, 263-265.
+- Location: src/paa/cli/pipeline.py:589-596 (`ToolPermissionPolicy(mode=resolved_mode)` — no `mutating_tools` extension); contrast src/paa/coder/agent.py:244-256 (the `paa agent` door passes `mutating_tools=(*DEFAULT_MUTATING_TOOLS, *MUTATING_RUNTIME_TOOLS)`); src/paa/coder/permissions.py:174-185, 263-265.
 - Root cause: `submit_task`, `run_task` and `remember_fact` match no `DEFAULT_MUTATING_TOOLS` glob; the runtime mutating set exists only as the extension tuple that `CoderAgent.build` adds. The pipeline door builds its facade with the base policy, so those three names are unclassified.
-- Trigger: `paa pipeline run coder.tool-loop --mode plan` (cli/pipeline.py:542-592 drives `CoderLoopFacade` over `CoderAgent.build`'s full tool catalogue, which always includes the runtime tools — agent.py:387-417). The model calls `submit_task`/`run_task`/`remember_fact`; `evaluate` finds no deny, PLAN's `_is_mutating` is False, and `_mode_default` returns ALLOW ("plan mode allows read-only tools", permissions.py:263-265).
+- Trigger: `paa pipeline run coder.tool-loop --mode plan` (cli/pipeline.py:550-600 drives `CoderLoopFacade` over `CoderAgent.build`'s full tool catalogue, which always includes the runtime tools — agent.py:387-417). The model calls `submit_task`/`run_task`/`remember_fact`; `evaluate` finds no deny, PLAN's `_is_mutating` is False, and `_mode_default` returns ALLOW ("plan mode allows read-only tools", permissions.py:263-265).
 - Expected: PLAN mode means "this runtime does not change" — the coder agent's own docstring (agent.py:71-82) says exactly this and warns that a mutating tool escaping the tuple becomes plan-mode-exempt by accident.
 - Actual: the escape is live on one of the two production doors. A plan-mode run can write task lineages to the ledger, execute queued tasks, and write memory facts.
 - Impact: a safety posture the operator selects is silently not enforced on the pipeline door; also asymmetric — this door lacks the READ_ONLY standing-allow, so ASK prompts more (safe) while PLAN allows more (unsafe).
@@ -184,7 +184,7 @@ Tool table enumerated myself: `READ_ONLY_TOOLS` (runtime_tools.py:86-97) = check
 - Confidence: confirmed
 - Category: auditing/consistency
 - Component: coder/pipeline.py + cli/pipeline.py
-- Location: src/paa/cli/pipeline.py:581-588 (facade built with `call_journal` but no `tool_journal`); src/paa/coder/pipeline.py:450-505 (every journal call — PROPOSED/DENIED/COMPLETED/FAILED — is gated on `self._tool_journal is not None`); contrast src/paa/coder/agent.py:230-239 (the `paa agent` door builds a `LedgerToolJournal` by default) and src/paa/pipelines/conformance.py:238 (the conformance door passes one).
+- Location: src/paa/cli/pipeline.py:589-596 (facade built with `call_journal` but no `tool_journal`); src/paa/coder/pipeline.py:450-505 (every journal call — PROPOSED/DENIED/COMPLETED/FAILED — is gated on `self._tool_journal is not None`); contrast src/paa/coder/agent.py:230-239 (the `paa agent` door builds a `LedgerToolJournal` by default) and src/paa/pipelines/conformance.py:238 (the conformance door passes one).
 - Root cause: the facade's `tool_journal` is optional and the CLI pipeline door simply does not pass it.
 - Trigger: run any coder.tool-loop turn through `paa pipeline run`. Hook blocks, permission denials, ASK declines, completions and failures of tool calls leave no ledger row; the only record is the on-disk session transcript.
 - Expected: ADR-0046's journal contract ("a denied call's DENIED row is proof of non-execution") applied uniformly across doors; the checklist's denied-action auditing invariant.

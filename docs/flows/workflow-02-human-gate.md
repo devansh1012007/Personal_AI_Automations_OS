@@ -33,7 +33,7 @@ reach its adapter without an explicit decision in any mode.
 
 The `TaskProjection.phase` becomes `AWAITING_HUMAN`; `is_resumable` is
 **False** (`ledger/replay.py:62`) — recovery will park it, never auto-clear
-(`recovery.py:1156`).
+(`recovery.py:1157`).
 
 ## Events emitted
 
@@ -88,9 +88,9 @@ On `HUMAN_GATE_REJECTED` → `policy_decision` set, phase `BLOCKED` via
 
 ## Recovery behavior
 
-`RecoveryEngine.recover_correlation()` (`recovery.py:1032`):
+`RecoveryEngine.recover_correlation()` (`recovery.py:1478`):
 - `projection.phase is AWAITING_HUMAN` → `PARKED_HUMAN`, left waiting
-  (`recovery.py:1156`). Never auto-cleared.
+  (`recovery.py:1157`). Never auto-cleared.
 
 ## Sequence diagram
 
@@ -139,7 +139,7 @@ sequenceDiagram
 | Condition | Behavior | Source |
 |---|---|---|
 | Gate cleared on non-parked task | `PaaError` "task is not awaiting human attestation" → API 409 | `src/paa/agents/orchestrator.py:1241`, `api/app.py:271` |
-| Recovery encounters AWAITING_HUMAN | `PARKED_HUMAN`; left across restart | `recovery.py:1156` |
+| Recovery encounters AWAITING_HUMAN | `PARKED_HUMAN`; left across restart | `recovery.py:1157` |
 | Automated path tries to clear | Not possible — no internal caller | `src/paa/agents/orchestrator.py:1182` |
 | Re-queue after a clear fails | Logged (`orchestrator.gate_requeue_failed`), non-fatal; the release is durable and the next boot sweep re-derives the message | `src/paa/agents/orchestrator.py:1361` |
 

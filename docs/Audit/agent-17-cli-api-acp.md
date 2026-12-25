@@ -168,7 +168,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: consistency
 - Component: cli (cross-command)
-- Location: refusal→2: thread.py:245-247,318–320,361–363,386–388; eval.py:73-75,132–159,192–194; improve.py:169-173,233–235; src/paa/cli/record.py:246-253,315-320,377-379; observe.py:197-204,201–203; attest.py:194-206,230–242; pipeline publish (main.py:2025-2032). refusal→1: main.py:239-241 (submit mandate), main.py:368-374 (ledger anomaly), skills.py:160-163; usage→1: coder.py:159-207 (unknown mode/modality/missing prompt — undocumented), src/paa/cli/pipeline.py:155-208 (`--set` errors→1 where `new` documents usage=2), chat.py:364-370 (--console/--plain conflict→2).
+- Location: refusal→2: thread.py:245-247,318–320,361–363,386–388; eval.py:73-75,132–159,192–194; improve.py:169-173,233–235; src/paa/cli/record.py:246-253,315-320,377-379; observe.py:197-204,201–203; attest.py:194-206,230–242; pipeline publish (main.py:2025-2032). refusal→1: main.py:268-270 (submit mandate), main.py:368-374 (ledger anomaly), skills.py:160-163; usage→1: coder.py:159-207 (unknown mode/modality/missing prompt — undocumented), src/paa/cli/pipeline.py:156-209 (`--set` errors→1 where `new` documents usage=2), chat.py:364-370 (--console/--plain conflict→2).
 - Root cause: each wave set its own local contract (some documented in docstrings and pinned by tests — rollback 0/1/2 in src/paa/cli/main.py:506-536; thread "observe/record rule" in thread.py:31-33), but no shared rule was ever stated for the whole CLI, and `paa agent` never states one.
 - Trigger: any script branching on exit codes across commands.
 - Expected: one stated convention (e.g. typer's 2=usage; 1=refused/failed subject) in the CLI's module docstring, honored everywhere.
@@ -258,7 +258,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: security / ux
 - Component: cli/main.py + api
-- Location: src/paa/cli/main.py:774-777 (serving banner, no warning), config.py:1398-1413 (escape hatch documented for containers), docs/interfaces/api-reference.md:169-181 ("Authentication: None … by design (single-user, loopback)").
+- Location: src/paa/cli/main.py:774-777 (serving banner, no warning), config.py:1408-1423 (escape hatch documented for containers), docs/interfaces/api-reference.md:169-181 ("Authentication: None … by design (single-user, loopback)").
 - Trigger: `PAA_ALLOW_NON_LOOPBACK=1 paa serve` (the documented container topology).
 - Expected: the posture is a documented trade-off — but the one state in which the no-auth API is network-reachable deserves an explicit warning line at startup.
 - Actual: the banner prints the same "paa serving on http://…" regardless; nothing notes that every route (submit, run-to-completion, memory write via drain, ledger read) is now unauthenticated.

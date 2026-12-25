@@ -114,7 +114,7 @@ responsibility and the files it contains. All paths are repository-relative.
 
 | Entry point | File | Function |
 |---|---|---|
-| `paa` CLI | `cli/main.py:61` | `app = typer.Typer(...)`; `__main__` at line 2531 |
+| `paa` CLI | `cli/main.py:67` | `app = typer.Typer(...)`; `__main__` at line 2531 |
 | `paa submit` | `cli/main.py:244` | `submit` |
 | `paa serve` | `cli/main.py:1258` | `serve` |
 | `paa doctor` | `cli/main.py:873` | `doctor` |

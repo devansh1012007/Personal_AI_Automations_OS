@@ -152,7 +152,7 @@ backend.py` `_read_capped`).
 ### 14. Human gates cannot be auto-cleared
 
 `AWAITING_HUMAN_ATTESTATION` parks a task; recovery explicitly never clears it
-(`ledger/replay.py:62`, `recovery.py:1156`). Only an external caller
+(`ledger/replay.py:62`, `recovery.py:1157`). Only an external caller
 (`clear_human_gate`, `src/paa/agents/orchestrator.py:707`) can approve/reject.
 
 ## Trust boundaries
@@ -187,7 +187,7 @@ backend.py` `_read_capped`).
   but not verified to be emitted in all paths.
 - **Provider API keys in `.env`** are read by `dotenv_value` without
   `os.environ`, but the process environment may still contain them if exported
-  by the user (`config.py:1578`).
+  by the user (`config.py:1604`).
 - **`EvalProvider`/`EchoProvider` cannot drive a plan** — its minimal-schema
   output isn't a plan; this is a correctness property, not a security control
   (`AGENTS.md:215`).
