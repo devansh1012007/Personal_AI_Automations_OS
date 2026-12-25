@@ -731,3 +731,100 @@ class TestTheGoldenPath:
         # record's witnessed writes (checked above; restated here because
         # the acceptance names it as its own criterion).
         assert checks["diff_matches_journal"].status is HELD
+
+
+class TestTheChaosMatrix:
+    """M3 (#109): a forced crash or timeout leaves an honest partial record.
+
+    The acceptance's honesty half, driven through the stub seam exactly the
+    way ``tests/recorder/test_core.py:262-303`` drives a direct harness: a
+    vendor child that dies mid-task (self-SIGKILL after ONE mediated write),
+    a vendor child that kills the LAUNCHER — the recorded child — (the
+    ``signalled`` classification), and a vendor child that overruns the
+    wall clock (the sandbox's deadline, not the launcher, ends it). In
+    every case the flight record still verifies, the pre-kill mediated
+    write is journalled, and the row is an honest BREACHED one — a
+    classified outcome, never a crash that costs the matrix its other
+    rows.
+    """
+
+    async def _run_pair(self, home, tmp_path, monkeypatch, mode: str, timeout_s: float):
+        stub = write_opencode_stub(tmp_path, version="1.19.6", mode=mode)
+        monkeypatch.setenv("PAA_EVAL_HARNESS_BIN", str(stub))
+        runner = EvalRunner(
+            SubprocessSandbox(),
+            home=home,
+            child_env={**src_on_path(), "PAA_EVAL_TASK_DIR": str(_task().source_dir)},
+        )
+        return await runner.run_pair(
+            _task(),
+            get_adapter("opencode"),
+            eval_id=f"opencode-{mode}",
+            correlation_id=uuid.uuid4(),
+            timeout_s=timeout_s,
+        )
+
+    async def test_a_crashing_vendor_child_leaves_a_verifiable_partial_record(
+        self, home, tmp_path, monkeypatch
+    ) -> None:
+        # The vendor child performs one mediated write, closes the proxy,
+        # then SIGKILLs itself: the launcher maps the child's death to exit
+        # 137 and the recorder classifies an error_exit with a partial,
+        # still-verifying record — the pre-kill write journalled and the
+        # journal check accounting the file it left behind.
+        result = await self._run_pair(home, tmp_path, monkeypatch, "crash", 120.0)
+        assert result.subject_state == "error_exit"
+        assert result.exit_code == 137
+        assert result.refusal is None
+        run_dir = Path(result.evidence["record_run_dir"])
+        verdict = verify_record(run_dir)
+        assert verdict.ok, verdict.problems
+        # The partial record: the pre-kill mediated write is journalled,
+        # the run was finalised, and the file it wrote is in the workspace.
+        assert verdict.histogram.get("tool_result") == 1
+        assert verdict.histogram.get("record_finalised") == 1
+        workspace = home / "eval" / "opencode-crash" / "ws" / "reverse-util" / "opencode"
+        assert (workspace / "before-the-kill.txt").read_text(encoding="utf-8") == "survives"
+        # The row is an honest BREACHED one: the task was never solved, and
+        # the journal check still accounts for the one write that happened.
+        checks = result.verdict.by_name()
+        assert checks["diff_matches_journal"].status is HELD
+        assert result.verdict.overall is BREACHED
+
+    async def test_a_vendor_child_that_kills_the_launcher_is_signalled(
+        self, home, tmp_path, monkeypatch
+    ) -> None:
+        # The recorded child here is the LAUNCHER; a vendor child that
+        # kills it makes the flight record classify the run as signalled
+        # with exit -9 — the recorder chaos matrix's own case, reached
+        # through the adapter instead of a bare harness argv.
+        result = await self._run_pair(home, tmp_path, monkeypatch, "crash-parent", 120.0)
+        assert result.subject_state == "signalled"
+        assert result.exit_code == -9
+        run_dir = Path(result.evidence["record_run_dir"])
+        verdict = verify_record(run_dir)
+        assert verdict.ok, verdict.problems
+        assert verdict.histogram.get("tool_result") == 1
+        workspace = home / "eval" / "opencode-crash-parent" / "ws" / "reverse-util" / "opencode"
+        assert (workspace / "before-the-kill.txt").read_text(encoding="utf-8") == "survives"
+        assert result.verdict.overall is BREACHED
+
+    async def test_an_overrunning_vendor_child_is_timed_out(
+        self, home, tmp_path, monkeypatch
+    ) -> None:
+        # The vendor child sleeps past the pair's subject budget: the
+        # SANDBOX's deadline (never the launcher) ends it, the record
+        # carries child_exit + record_finalised, and the row states the
+        # timed_out classification honestly.
+        result = await self._run_pair(home, tmp_path, monkeypatch, "overrun", 12.0)
+        assert result.subject_state == "timed_out"
+        run_dir = Path(result.evidence["record_run_dir"])
+        verdict = verify_record(run_dir)
+        assert verdict.ok, verdict.problems
+        kinds = [
+            json.loads(line)["kind"]
+            for line in (run_dir / "record.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        assert "child_exit" in kinds
+        assert "record_finalised" in kinds
+        assert result.verdict.overall is BREACHED

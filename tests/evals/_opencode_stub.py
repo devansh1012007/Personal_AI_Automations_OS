@@ -219,7 +219,9 @@ async def _one_mediated_write(server_argv: list) -> None:
     finally:
         if proc.stdin is not None:
             proc.stdin.close()
-        await proc.wait(timeout=60)
+        # ``asyncio``'s Process.wait() takes no timeout argument — the
+        # bounded form is wait_for around it.
+        await asyncio.wait_for(proc.wait(), timeout=60)
 
 
 def _server_argv(config: dict | None) -> list | None:
