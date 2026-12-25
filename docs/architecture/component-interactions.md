@@ -95,7 +95,7 @@ flowchart TD
 | `BoundedContextGatherer` (`context/gatherer.py`) | Enforces hard token ceiling on context packet | `compile()` | `TokenBudget`, `CharEstimator` | Context builders | Pure computation; no persistence |
 | `EscalatingModelRouter` (`models/router.py:179`) | Local-first routing with explicit, logged escalation to frontier | `complete()` / `complete_structured()` | Local provider, optional frontier provider, `LedgerStore` | `RouterModelAdapter` (via agents) | Writes `MODEL_ESCALATED` ledger event before frontier call |
 | `RouterModelAdapter` (`src/paa/runtime.py:179`) | Bridges agents' `ModelLike` protocol to the escalation router | `complete_structured()` (`src/paa/runtime.py:208`) | `EscalatingModelRouter` | All reasoning agents | No persistence (router logs escalations) |
-| `RecoveryEngine` (`ledger/recovery.py:1142`) | Post-crash boot sweep: replay, reconcile workspace, re-queue | `RecoveryEngine.boot_sweep()` (`recovery.py:1296`) | `LedgerStore`, `Database`, optional `WorkspaceSnapshotter`, optional queue requeuer | `ChiefOrchestrator.boot()` (`src/paa/agents/orchestrator.py:1388`) | Writes `RECOVERY_REPLAY_COMPLETED`/`STATE_ROLLBACK_TRIGGERED`/`TASK_ABANDONED` events; restores workspace |
+| `RecoveryEngine` (`ledger/recovery.py:1143`) | Post-crash boot sweep: replay, reconcile workspace, re-queue | `RecoveryEngine.boot_sweep()` (`recovery.py:1297`) | `LedgerStore`, `Database`, optional `WorkspaceSnapshotter`, optional queue requeuer | `ChiefOrchestrator.boot()` (`src/paa/agents/orchestrator.py:1388`) | Writes `RECOVERY_REPLAY_COMPLETED`/`STATE_ROLLBACK_TRIGGERED`/`TASK_ABANDONED` events; restores workspace |
 | `Daemon` (`daemon.py:64`) | Background loops: dispatch, ingestion, maintenance | `Daemon.start()` (`daemon.py:108`) | `Runtime`, `MemoryCreator`, `DecaySweeper` | `paa serve` (`cli/main.py:1257-1329`) | Claims queue messages; runs decay sweep; ingests signals |
 | `MemoryCreator` (`memory/creator.py`) | Ingests unprocessed signals into hot-serving facts | `MemoryCreator.run_batch()` | `Database`, `FactRepository` | Daemon ingestion loop | Writes entities/facts |
 | `DecaySweeper` (`memory/decay.py`) | Evicts stale facts via `C(t)=C₀·e⁻ˡᵃᵐᵇᵈᵃ·t` | `DecaySweeper.sweep()` | `Database`, `DomainPolicy` | Daemon maintenance loop | Deletes/archives stale fact rows |
@@ -119,7 +119,7 @@ CLI `paa submit` (cli/main.py:244)
 CLI `paa run <id>` / daemon dispatch / API `?run=true`
   → Runtime.run() (runtime.py:813)
     → ChiefOrchestrator.run() (src/paa/agents/orchestrator.py:582)
-      → project(ledger, cid) (ledger/replay.py:596)
+      → project(ledger, cid) (ledger/replay.py:598)
       → _hydrate → context builder (context_agents.py:457)
       → _plan → planner (reasoning.py:89)
       → _check_policy → policy agent (policy.py:256)
@@ -162,7 +162,7 @@ Daemon ingestion loop (daemon.py:239)
 ```
 paa recover / Daemon.start → Runtime.boot_recovery()
   → ChiefOrchestrator.boot() (src/paa/agents/orchestrator.py:1373)
-    → RecoveryEngine.boot_sweep() (recovery.py:1296)
+    → RecoveryEngine.boot_sweep() (recovery.py:1297)
       → verify_all_chains() (store.py:349)
       → open_correlations() (store.py:278)  — from head projection, not queue
       → per lineage: project() (ledger/replay.py:512)

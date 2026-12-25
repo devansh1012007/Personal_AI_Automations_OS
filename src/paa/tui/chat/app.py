@@ -200,7 +200,9 @@ _COMMANDS: Final[tuple[_CommandSpec, ...]] = (
         help_text="show, set, or change this session's name",
         display="rename — set the session's name",
         slash=lambda chat, argument: chat.rename_command(argument),
-        palette=lambda chat: chat.rename_command(""),
+        palette=lambda chat: lambda: chat.run_worker(
+            chat.rename_command(""), exclusive=True
+        ),
     ),
     _CommandSpec(
         name="/sessions",
@@ -281,7 +283,9 @@ _COMMANDS: Final[tuple[_CommandSpec, ...]] = (
         help_text="show or set session naming: manual or auto (#62)",
         display="naming — manual or auto session names",
         slash=lambda chat, argument: chat.naming_command(argument),
-        palette=lambda chat: chat.naming_command(""),
+        palette=lambda chat: lambda: chat.run_worker(
+            chat.naming_command(""), exclusive=True
+        ),
     ),
     _CommandSpec(
         name="/doctor",

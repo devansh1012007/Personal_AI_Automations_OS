@@ -65,7 +65,7 @@ scaffold door, `paa pipeline new` — offered, never run. Exit codes:
 | `mcp` | `MCPSettings()` | SPEC 2 W4 MCP server |
 
 `_propagate_home` re-roots storage paths when `home` is overridden directly
-(`config.py:1492`). `ensure_directories()` creates all state dirs
+(`config.py:1502`). `ensure_directories()` creates all state dirs
 (`config.py:1574`).
 
 ### `StorageSettings`

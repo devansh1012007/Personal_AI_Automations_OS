@@ -120,9 +120,9 @@ only (`src/paa/effects/registry.py:83`) and orders them by the row's
 `state_version`, never by `owner.seq` — on the facade lineage the two
 journals' seq counters are independent. The boot sweep's window-2 carry is
 the payload-contract consequence: `close_interrupted_calls`
-(`src/paa/ledger/recovery.py:822`) writes the v2 FAILED shape and copies
+(`src/paa/ledger/recovery.py:823`) writes the v2 FAILED shape and copies
 the PROPOSED's `effect` through the total reader (`_carried_effect`,
-`src/paa/ledger/recovery.py:711`) — a malformed or fact-id-smuggling
+`src/paa/ledger/recovery.py:712`) — a malformed or fact-id-smuggling
 effect reads as absent and is never copied verbatim.
 
 The producer's capture seam and the loop ordering live in
@@ -203,8 +203,8 @@ from that version.
 |---|---|---|---|
 | `ChiefOrchestrator` | calls `LedgerStore.append` | Emits every state transition | `src/paa/agents/orchestrator.py:410` |
 | `Runtime.build` | constructs `LedgerStore`, `RecoveryEngine` | Composition root | `runtime.py:1395` |
-| `RecoveryEngine` | uses `LedgerStore`, `Database` | Replay and reconcile | `recovery.py:1142` |
-| `replay.project` | reads `LedgerStore.read_correlation` | Build TaskProjection | `ledger/replay.py:596` |
+| `RecoveryEngine` | uses `LedgerStore`, `Database` | Replay and reconcile | `recovery.py:1143` |
+| `replay.project` | reads `LedgerStore.read_correlation` | Build TaskProjection | `ledger/replay.py:598` |
 | `API /ledger/{id}` | calls `read_correlation` | Explainability endpoint | `api/app.py:298` |
 | `CLI paa ledger` | calls `read_correlation` + `verify_chain` | Terminal explainability | `cli/main.py:454` |
 | `Database` | used by `LedgerStore` | SQLite persistence | `storage/relational/database.py:111` |
@@ -241,7 +241,7 @@ from that version.
   (`ADR-0010`, `types.py:242`).
 - `open_correlations` reads the head projection, which can lag if a crash
   lands between ledger insert and head upsert; recovery repairs it
-  (`recovery.py:1283-1287`).
+  (`recovery.py:1284-1288`).
 
 ## Related documents
 

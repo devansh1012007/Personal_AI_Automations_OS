@@ -16,7 +16,7 @@ All lead to `ChiefOrchestrator.boot()` → `RecoveryEngine.boot_sweep()`.
 
 ## Step-by-step sweep
 
-`RecoveryEngine.boot_sweep(limit=1000)` (`recovery.py:1296`):
+`RecoveryEngine.boot_sweep(limit=1000)` (`recovery.py:1297`):
 
 ### 1. Verify hash chains
 
@@ -51,7 +51,7 @@ e. `_reconcile_workspace(projection)` (`:1795`):
    - Drift → `STATE_ROLLBACK_TRIGGERED` event with drifted/restored paths
      (`:1860`); `snapshotter.restore(root, expected)`; outcome `ROLLED_BACK`.
    - No checkpoint ever taken → nothing can have drifted (`:1834`).
-f. `_requeue(projection)` (`recovery.py:1965`): enqueue to `StreamName.ORCHESTRATOR_CORE`
+f. `_requeue(projection)` (`recovery.py:1966`): enqueue to `StreamName.ORCHESTRATOR_CORE`
    with `{correlation_id, session_id, resume_phase, resume_step_index,
    recovered: true}`. Enqueue failure logged, non-fatal — ledger already
    records the task as open, so a later sweep retries (`recovery.py:2011-2016`).

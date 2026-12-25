@@ -53,6 +53,7 @@ from paa.ledger.replay import replay
 
 CHAT_EVENT_TYPES = (
     EventType.CHAT_SESSION_STARTED,
+    EventType.CHAT_SESSION_NAMED,
     EventType.CHAT_SESSION_ENDED,
     EventType.CHAT_TURN_PROPOSED,
     EventType.CHAT_TURN_COMPLETED,
@@ -366,6 +367,40 @@ class TestFoldSession:
     def test_turn_status_names_the_terminal_states(self) -> None:
         assert set(ChatTurnStatus.__dict__) >= {"COMPLETED", "FAILED", "CANCELLED"}
         assert ChatTurnStatus.CANCELLED == "CANCELLED"
+
+    def test_named_rows_move_no_counter_and_no_status(self) -> None:
+        """#62: a NAMED row is naming and nothing else — the fold's counters
+        and status markers are untouched by it, and a row with no usable
+        name reads as no name rather than raising."""
+        cid = new_correlation_id()
+        stream = [
+            _event(EventType.CHAT_SESSION_STARTED, cid, 1, **_started_payload(cid)),
+            _event(
+                EventType.CHAT_SESSION_NAMED,
+                cid,
+                2,
+                name="apollo planning",
+                source="user",
+            ),
+            _event(
+                EventType.CHAT_SESSION_NAMED, cid, 3, name=None, source=None
+            ),
+        ]
+        record = fold_session(stream)
+        assert record is not None
+        assert record.name == "apollo planning"
+        assert record.name_source == "user"
+        assert record.turns_proposed == 0
+        assert record.status == STATUS_ACTIVE
+
+    def test_a_lineage_without_named_rows_folds_nameless(self) -> None:
+        cid = new_correlation_id()
+        record = fold_session(
+            [_event(EventType.CHAT_SESSION_STARTED, cid, 1, **_started_payload(cid))]
+        )
+        assert record is not None
+        assert record.name is None
+        assert record.name_source is None
 
 
 def _started_payload(cid: uuid.UUID) -> dict[str, object]:

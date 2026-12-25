@@ -1,8 +1,8 @@
-"""W4: the eight chat-session / memory-consult event types (ADR-0046 pattern).
+"""W4: the nine chat-session / memory-consult event types (ADR-0046 pattern).
 
 What is pinned here
 -------------------
-* The v1 payload contract of all eight types (golden dicts), driven through
+* The v1 payload contract of all nine types (golden dicts), driven through
   the journal that emits them — so the golden cannot drift from the emitter.
 * Preview discipline: a chat message is an opaque input; only its SHA-256,
   length and shape preview are ledgered, and a secret-bearing message never
@@ -14,13 +14,18 @@ What is pinned here
   ``TERMINAL_EVENTS`` — replay never records a chat row as unknown, and the
   boot sweep never reads conversation as resumable task work.
 * The tier fold ignores them (no scalar ``fact_id`` in any chat payload).
-* Store round-trip: the eight types read back through ``_row_to_event`` and
+* Store round-trip: the nine types read back through ``_row_to_event`` and
   the chain verifies.
 * The sweep's chat-half (W4's recovery rule): a chat-only lineage is skipped
   as conversation (``SKIPPED_CHAT_LINEAGE``), a crash-interrupted turn is
   closed as ``CHAT_TURN_FAILED(reason="interrupted")`` with the golden v1
   shape, and a lineage mixing chat rows with task rows keeps the ordinary
   task recovery path.
+
+The ninth type is ``CHAT_SESSION_NAMED`` (#62, ADR-0064): the session-name
+row whose golden lives here like every other's, with the one deliberate
+difference the module's own docstring states — a *name* is chosen display
+text, carried bounded-verbatim, never attested-only like a message.
 """
 
 from __future__ import annotations
@@ -35,6 +40,7 @@ from hypothesis import settings as hyp_settings
 from hypothesis import strategies as st
 
 from paa.chat.session import (
+    NAME_SOURCE_USER,
     ChatSessionJournal,
     session_record,
     turn_discriminator,
@@ -61,6 +67,7 @@ TURN = "aa6e0f11-22b3-4c5d-9e0f-1a2b3c4d5e6f"
 
 CHAT_TYPES = (
     EventType.CHAT_SESSION_STARTED,
+    EventType.CHAT_SESSION_NAMED,
     EventType.CHAT_SESSION_ENDED,
     EventType.CHAT_TURN_PROPOSED,
     EventType.CHAT_TURN_COMPLETED,
@@ -69,6 +76,10 @@ CHAT_TYPES = (
     EventType.MEMORY_RECALL_CONSULTED,
     EventType.MEMORY_SIGNAL_EXTRACTED,
 )
+
+#: The one rename the golden emitter writes (#62): its id is fixed the way
+#: the golden turn id is, so the discriminator is byte-stable.
+NAME_ID = "bb7e1f22-33c4-4d5e-af01-2b3c4d5e6f7a"
 
 # -- golden v1 payloads (ADR-0046) -----------------------------------------
 # These dicts are the frozen contracts, written the way the journal writes
@@ -87,6 +98,12 @@ GOLDEN_PAYLOADS: dict[EventType, dict] = {
         "mandate_ref": None,
         "model": "echo",
         "cross_session_episodic": False,
+    },
+    EventType.CHAT_SESSION_NAMED: {
+        "v": 1,
+        "session_id": SID,
+        "name": "apollo planning",
+        "source": "user",
     },
     EventType.CHAT_SESSION_ENDED: {
         "v": 1,
@@ -159,6 +176,9 @@ EMITTERS = {
         model="echo",
         cross_session_episodic=False,
     ),
+    EventType.CHAT_SESSION_NAMED: lambda j: j.session_named(
+        "apollo planning", source=NAME_SOURCE_USER, name_id=NAME_ID
+    ),
     EventType.CHAT_SESSION_ENDED: lambda j: j.session_ended(
         stopped_reason="user",
         turns_proposed=3,
@@ -192,6 +212,7 @@ EMITTERS = {
 
 DISCRIMINATORS = {
     EventType.CHAT_SESSION_STARTED: "session-started",
+    EventType.CHAT_SESSION_NAMED: f"named:{NAME_ID}",
     EventType.CHAT_SESSION_ENDED: "session-ended",
     EventType.CHAT_TURN_PROPOSED: f"{TURN}:PROPOSED",
     EventType.CHAT_TURN_COMPLETED: f"{TURN}:COMPLETED",
@@ -206,12 +227,12 @@ DISCRIMINATORS = {
 
 
 class TestGoldenV1Payloads:
-    """Each of the 8 types carries its exact v1 payload, byte-stable, as the
+    """Each of the 9 types carries its exact v1 payload, byte-stable, as the
     journal emits it."""
 
-    def test_eight_golden_payloads_are_pinned(self) -> None:
+    def test_nine_golden_payloads_are_pinned(self) -> None:
         assert set(GOLDEN_PAYLOADS) == set(CHAT_TYPES)
-        assert len(GOLDEN_PAYLOADS) == 8
+        assert len(GOLDEN_PAYLOADS) == 9
 
     def test_every_payload_carries_v1(self) -> None:
         for etype, payload in GOLDEN_PAYLOADS.items():
@@ -316,6 +337,25 @@ class TestIdempotencyDiscriminator:
         with pytest.raises(ValueError, match="turn id"):
             turn_discriminator(bad, "PROPOSED")  # type: ignore[arg-type]
 
+    @pytest.mark.parametrize("bad_name_id", ["", "a:b", ":", None])
+    async def test_malformed_name_id_is_refused_before_it_can_dedupe(
+        self, bad_name_id
+    ) -> None:
+        """#62: the rename discriminator's guard — the turn guard's shape."""
+        with pytest.raises(ValueError, match="name id"):
+            await ChatSessionJournal(SESSION_UUID, SESSION_UUID).session_named(
+                "apollo planning",
+                source=NAME_SOURCE_USER,
+                name_id=bad_name_id,  # type: ignore[arg-type]
+            )
+
+    async def test_a_name_that_bounds_to_nothing_is_refused(self) -> None:
+        """#62: whitespace is not a name — the row would say nothing."""
+        with pytest.raises(ValueError, match="session name"):
+            await ChatSessionJournal(SESSION_UUID, SESSION_UUID).session_named(
+                "   \t\n", source=NAME_SOURCE_USER, name_id=NAME_ID
+            )
+
     def test_unknown_kind_is_refused(self) -> None:
         with pytest.raises(ValueError, match="unknown turn discriminator kind"):
             turn_discriminator(TURN, "WEIRD")
@@ -327,11 +367,49 @@ class TestIdempotencyDiscriminator:
         assert second.event_id == first.event_id
         assert await ledger.count() == 1
 
+    async def test_a_redelivered_rename_dedupes_on_its_name_id(
+        self, ledger: LedgerStore
+    ) -> None:
+        """#62: one rename redelivered is one row — the ADR-0008 key names the
+        rename's id, not the name's text."""
+        journal = ChatSessionJournal(ledger, SESSION_UUID)
+        first = await journal.session_named(
+            "apollo planning", source=NAME_SOURCE_USER, name_id=NAME_ID
+        )
+        again = await journal.session_named(
+            "apollo planning", source=NAME_SOURCE_USER, name_id=NAME_ID
+        )
+        assert again.event_id == first.event_id
+        assert await ledger.count() == 1
+
+    async def test_two_renames_are_two_rows_and_the_fold_reads_the_last(
+        self, ledger: LedgerStore
+    ) -> None:
+        """#62: A → B → A lands three rows; the fold's last-wins reads A — the
+        discriminator names the *rename*, so no rename ever dedupes into an
+        earlier name's row."""
+        journal = ChatSessionJournal(ledger, SESSION_UUID)
+        await journal.session_started(
+            scope="personal",
+            mandate_ref=None,
+            model="echo",
+            cross_session_episodic=False,
+        )
+        for i, text in enumerate(("alpha", "beta", "alpha")):
+            await journal.session_named(
+                text, source=NAME_SOURCE_USER, name_id=f"id-{i}"
+            )
+        assert await ledger.count() == 4
+        record = await session_record(ledger, SESSION_UUID)
+        assert record is not None
+        assert record.name == "alpha"
+        assert record.name_source == "user"
+
 
 class TestPhaseInertness:
     """Chat events move no phase, close nothing, and are never unknown."""
 
-    def test_all_eight_are_in_no_phase_change(self) -> None:
+    def test_all_nine_are_in_no_phase_change(self) -> None:
         for etype in CHAT_TYPES:
             assert etype in _NO_PHASE_CHANGE, f"{etype.value} must be informational"
             assert etype not in _PHASE_MAP, f"{etype.value} must not move a phase"
@@ -409,7 +487,7 @@ class TestPhaseInertness:
 
 
 class TestTierFoldIgnoresChatEvents:
-    def test_apply_tier_event_is_a_noop_for_all_eight(self) -> None:
+    def test_apply_tier_event_is_a_noop_for_all_nine(self) -> None:
         cid = new_correlation_id()
         state: dict[str, str] = {}
         for etype in CHAT_TYPES:
@@ -421,7 +499,7 @@ class TestTierFoldIgnoresChatEvents:
 
 
 class TestStoreRoundTrip:
-    async def test_all_eight_round_trip_and_chain_verifies(
+    async def test_all_nine_round_trip_and_chain_verifies(
         self, ledger: LedgerStore
     ) -> None:
         journal = ChatSessionJournal(ledger, SESSION_UUID)
