@@ -24,3 +24,9 @@ id_rsa*
 coverage.xml
 htmlcov/
 paa_*results.json
+
+# Gate-tool state (issue #98): the checkpoint baselines and staged-fix
+# snapshots under .opencode-gate/ were committed once by mistake (bcc030c) and
+# nothing — CI, scripts, tests or docs — reads them; they go stale by design
+# because the gate rewrites them on every run. Never source; always ignored.
+.opencode-gate/
