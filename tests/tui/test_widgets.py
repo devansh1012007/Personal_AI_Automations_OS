@@ -313,3 +313,109 @@ def test_append_streaming_matches_the_full_replace_path(
         for strip in reference._render_plain(reference._blocks[0], width)
         for segment in strip
     ]
+
+
+# ---------------------------------------------------------------------------
+# Session naming display (#62): the header's name segment and the session
+# card's name-led first row — one shape, pinned where the widgets live.
+# ---------------------------------------------------------------------------
+
+
+class _HeaderHost(App[None]):
+    """A one-widget app for the header (the rail host's shape)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.register_theme(chat_theme())
+        self.theme = CHAT_THEME_NAME
+
+    def compose(self) -> ComposeResult:
+        from paa.tui.chat.widgets import ChatHeader
+
+        yield ChatHeader()
+
+
+async def test_the_header_carries_the_name_beside_the_id() -> None:
+    """``set_session(name=...)`` renders the name; ``None`` omits the
+    segment so an unnamed session's bar is the bar it always was."""
+    import uuid
+
+    from rich.text import Text
+    from textual.widgets import Static
+
+    from paa.tui.chat.widgets import ChatHeader
+
+    def _plain(widget: Static) -> str:
+        content = widget.content
+        return content.plain if isinstance(content, Text) else str(content)
+
+    sid = uuid.uuid4()
+    async with _HeaderHost().run_test() as pilot:
+        header = pilot.app.query_one(ChatHeader)
+        header.set_session(
+            session_id=sid, isolated=True, model="echo", policy_mode="ask"
+        )
+        plain = _plain(header)
+        assert "session " in plain
+        assert "· isolated" in plain
+
+        header.set_session(
+            session_id=sid,
+            isolated=True,
+            model="echo",
+            policy_mode="ask",
+            name="apollo planning",
+        )
+        named = _plain(header)
+        assert "apollo planning" in named
+        assert str(sid)[:8] in named
+
+
+async def test_a_session_card_leads_with_its_name() -> None:
+    """A named session's card leads with the name (and the auto origin
+    marker when the model chose it); an unnamed one is unchanged."""
+    import uuid
+    from datetime import UTC, datetime
+
+    from rich.text import Text
+    from textual.widgets import Static
+
+    from paa.chat.session import NAME_SOURCE_MODEL, NAME_SOURCE_USER, ChatSessionRecord
+    from paa.tui.chat.widgets import SessionCard
+
+    def _static_plain(widget: Static) -> str:
+        content = widget.content
+        return content.plain if isinstance(content, Text) else str(content)
+
+    def _record(**kwargs: object) -> ChatSessionRecord:
+        base = dict(
+            session_id=uuid.uuid4(),
+            created_at=datetime(2026, 1, 1, tzinfo=UTC),
+            scope="personal",
+            mandate_ref=None,
+            status="active",
+            stopped_reason=None,
+            model="echo",
+            cross_session_episodic=False,
+            turns_proposed=1,
+            turns_completed=1,
+            turns_failed=0,
+            turns_cancelled=0,
+            tokens_consumed=7,
+            state_version=3,
+        )
+        base.update(kwargs)
+        return ChatSessionRecord(**base)  # type: ignore[arg-type]
+
+    named = SessionCard(
+        _record(name="apollo planning", name_source=NAME_SOURCE_USER)
+    )
+    text = _static_plain(named._body)
+    assert text.startswith("▸ apollo planning · session ")
+    assert "· auto" not in text.split("\n")[0]
+
+    auto = SessionCard(_record(name="apollo planning", name_source=NAME_SOURCE_MODEL))
+    assert "· auto" in _static_plain(auto._body).split("\n")[0]
+
+    unnamed = SessionCard(_record())
+    assert _static_plain(unnamed._body).startswith("▸ session ")

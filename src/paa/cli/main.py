@@ -51,6 +51,12 @@ from paa.ledger.profiles import PROFILE_DIGESTS
 from paa.ledger.recovery import open_task_correlations
 from paa.memory.touch import touch_recalled
 from paa.models.base import redact
+from paa.pipelines.base import (
+    RUN_ROLLUP_COMPLETED,
+    rollup_label,
+    rollup_suffix,
+    step_rollup_label,
+)
 from paa.sandbox.base import collect_sandbox_facts, sandbox_report_rows
 
 if TYPE_CHECKING:
@@ -232,6 +238,29 @@ def _outcome_reason(outcome: Any) -> str | None:
     return None
 
 
+async def _task_rollup_label(rt: Runtime, correlation_id: uuid.UUID, phase: Any) -> str:
+    """The task door's #87 rollup label, or ``""`` when it cannot be derived.
+
+    Only a ``COMMITTED`` task gets one: every other phase is its own honest
+    answer and nothing "silent-succeeded". A plain ``completed`` label is
+    suppressed too — ``COMMITTED`` beside ``(completed)`` is the phase
+    vocabulary restated, not new information; only the caveats
+    (``dry-run``, ``completed-with-skips``) are worth the reader's eye.
+    The label is derived from the lineage's own step rows — never stored —
+    and a read that fails appends nothing rather than guessing, so a
+    telemetry hiccup cannot mint a wrong run-level status on a summary the
+    operator is about to trust.
+    """
+    if str(getattr(phase, "value", "")) != "COMMITTED":
+        return ""
+    try:
+        events = await rt.ledger.read_correlation(correlation_id)
+    except Exception:  # pragma: no cover - the run just used this ledger
+        return ""
+    label = step_rollup_label(events)
+    return "" if label == RUN_ROLLUP_COMPLETED else label
+
+
 # ---------------------------------------------------------------------------
 
 
@@ -334,7 +363,16 @@ def submit(
                 phase = getattr(outcome, "phase", None)
                 if phase is not None:
                     colour = "green" if outcome.ok else "yellow"
-                    console.print(f"[{colour}]phase: {phase.value}[/{colour}]")
+                    # #87: the run-level rollup — a COMMITTED task whose
+                    # steps ran on the dry-run backend must not read as
+                    # executed work. The suffix is empty for a plain
+                    # completed run, so the honest lifecycle tests' pinned
+                    # lines are unchanged.
+                    label = await _task_rollup_label(rt, cid, phase)
+                    console.print(
+                        f"[{colour}]phase: {phase.value}"
+                        f"{rollup_suffix(phase.value, label)}[/{colour}]"
+                    )
                     if outcome.error:
                         console.print(f"[red]error:[/red] {outcome.error}")
                 else:
@@ -343,8 +381,11 @@ def submit(
                         if outcome.status.value == "completed"
                         else "yellow"
                     )
+                    suffix = rollup_suffix(
+                        outcome.status.value, rollup_label(outcome.status, outcome.metrics)
+                    )
                     console.print(
-                        f"[{colour}]status: {outcome.status.value}[/{colour}]"
+                        f"[{colour}]status: {outcome.status.value}{suffix}[/{colour}]"
                         f" {outcome.summary}"
                     )
             else:
@@ -368,7 +409,11 @@ def run(correlation_id: str = typer.Argument(..., help="A queued task's id.")) -
             # returns a PipelineResult, which carries no ``phase``.
             phase = getattr(outcome, "phase", None)
             if phase is not None:
-                console.print(f"phase: {phase.value}")
+                # #87: same rollup as the submit door — a planning-only
+                # (dry-run backend) task that reaches COMMITTED says so on
+                # the one line the user reads.
+                label = await _task_rollup_label(rt, resolved, phase)
+                console.print(f"phase: {phase.value}{rollup_suffix(phase.value, label)}")
                 # Issue #205: a FAILED task must say why, not just that it
                 # failed — the recorded rejection reason (or, failing that,
                 # the task-level error) is one line the user can act on.
@@ -381,7 +426,12 @@ def run(correlation_id: str = typer.Argument(..., help="A queued task's id.")) -
                     # one-line form used by the TUI surfaces).
                     console.print(f"[red]reason:[/red] {escape(reason)}")
             else:
-                console.print(f"status: {outcome.status.value} {outcome.summary}")
+                suffix = rollup_suffix(
+                    outcome.status.value, rollup_label(outcome.status, outcome.metrics)
+                )
+                console.print(
+                    f"status: {outcome.status.value}{suffix} {outcome.summary}"
+                )
         finally:
             await rt.close()
 
@@ -397,8 +447,13 @@ def status(correlation_id: str = typer.Argument(...)) -> None:
         try:
             resolved = await _resolve_task(rt, correlation_id)
             p = await rt.project(resolved)
+            # #87: the status door prints the phase word as its summary of
+            # the run, so the run-level rollup rides beside it — the same
+            # derivation the submit/run doors print, so a dry-run or
+            # skipped-part run cannot read as fully-executed here either.
+            label = await _task_rollup_label(rt, resolved, p.phase)
             table = Table(show_header=False, box=None)
-            table.add_row("phase", p.phase.value)
+            table.add_row("phase", f"{p.phase.value}{rollup_suffix(p.phase.value, label)}")
             table.add_row("modality", p.modality.value)
             table.add_row("steps", f"{len(p.completed_steps)}/{len(p.plan_steps)} done")
             table.add_row("attempts", str(p.attempts))

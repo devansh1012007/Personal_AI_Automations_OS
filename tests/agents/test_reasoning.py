@@ -832,3 +832,30 @@ class TestWorkerWorkspaceMetadataKey:
 
         assert result.ok, result
         assert dry.last_invocation["workspace_path"] == str(tmp_path)
+
+
+class TestWorkerBackendFact:
+    """#87: the success path carries the backend it actually ran on.
+
+    The dry-run sandbox answers a canned ``exit_code=0`` — the success path
+    is exactly where a planning-only step is indistinguishable from real
+    execution, so the backend/isolation facts must survive the result's
+    telemetry for the ledger's step rows to make ``dry-run`` derivable.
+    """
+
+    async def test_the_dry_run_success_carries_backend_and_isolation(self) -> None:
+        dry = DryRunSandbox()
+        worker = WorkerCell(sandbox=dry)
+
+        result = await worker.run(
+            _msg(
+                MessageType.EXECUTION_REQUEST,
+                {"step": {"action": "run", "command": ["python3", "-c", "pass"]},
+                 "index": 0},
+            ),
+            _ctx(ComplexityModality.STANDARD),
+        )
+
+        assert result.ok, result
+        assert result.telemetry["backend"] == "dryrun"
+        assert result.telemetry["isolation_level"] == "NONE"
