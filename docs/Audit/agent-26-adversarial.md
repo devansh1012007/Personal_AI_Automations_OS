@@ -209,11 +209,7 @@ Builder/verifier split is careful: observed vs asserted rows, blob-backed citati
 - Confidence: confirmed
 - Category: performance / reliability
 - Component: ledger/store + recovery + runtime/cli wiring
-<<<<<<< HEAD
-- Location: src/paa/ledger/store.py:586-589 (`verify_all_chains` — DISTINCT over whole table + per-lineage full reads) + :536-566 (per-event SHA-256 re-hash), src/paa/ledger/recovery.py:1296 (runs at every `boot_sweep`), src/paa/runtime.py:1377 (default `run_recovery=True`), src/paa/cli/main.py:147, cli/skills.py:79, cli/mcp.py:141, cli/chat.py:287, cli/acp.py:120, tui/chat/plain.py:811 (one-shot commands build a full Runtime), src/paa/ledger/store.py:608-646 (snapshots: zero callers — replay always from genesis)
-=======
-- Location: src/paa/ledger/store.py:586-589 (`verify_all_chains` — DISTINCT over whole table + per-lineage full reads) + :536-566 (per-event SHA-256 re-hash), src/paa/ledger/recovery.py:1297 (runs at every `boot_sweep`), src/paa/runtime.py:1377 (default `run_recovery=True`), src/paa/cli/main.py:147, cli/skills.py:76, cli/mcp.py:141, cli/chat.py:268, cli/acp.py:120, tui/chat/plain.py:779 (one-shot commands build a full Runtime), src/paa/ledger/store.py:608-646 (snapshots: zero callers — replay always from genesis)
->>>>>>> origin/main
+- Location: src/paa/ledger/store.py:586-589 (`verify_all_chains` — DISTINCT over whole table + per-lineage full reads) + :536-566 (per-event SHA-256 re-hash), src/paa/ledger/recovery.py:1299 (runs at every `boot_sweep`), src/paa/runtime.py:1377 (default `run_recovery=True`), src/paa/cli/main.py:147, cli/skills.py:79, cli/mcp.py:141, cli/chat.py:287, cli/acp.py:120, tui/chat/plain.py:811 (one-shot commands build a full Runtime), src/paa/ledger/store.py:608-646 (snapshots: zero callers — replay always from genesis)
 - Root cause: No compaction/retention/archival for `system_state_ledger`; snapshots unimplemented; chain verification is recomputed from scratch on every process start, and one-shot CLI commands start the full runtime.
 - Trigger: A long-lived home (the product's own premise — local-first, years of events).
 - Expected: Boot and one-shot commands stay cheap as the ledger grows; old history compacted or snapshot-checked.
