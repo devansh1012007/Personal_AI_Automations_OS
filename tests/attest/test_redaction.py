@@ -206,6 +206,24 @@ class TestRuleValidation:
 
 
 class TestTheCanaryLine:
+    def test_the_same_rules_and_evidence_reproduce_the_same_chain_root(
+        self, git_ws: Path, tmp_path: Path, key: Path
+    ) -> None:
+        """Redaction is deterministic: the same rule document and the same
+        evidence produce the same redacted bytes, the same omission ledger
+        and the same chain root, whatever the wall clock says."""
+        evidence = _transcript_bundle(git_ws, "leak", stdout=f"key={CANARY}\n")
+        first = _build(
+            git_ws, tmp_path / "b1", key,
+            redaction=_aws_rules("transcript"), test_bundles=[evidence],
+        )
+        second = _build(
+            git_ws, tmp_path / "b2", key,
+            redaction=_aws_rules("transcript"), test_bundles=[evidence],
+        )
+        assert first.chain_root == second.chain_root
+        assert first.redaction == second.redaction
+
     def test_a_transcript_canary_is_redacted_disclosed_and_absent_everywhere(
         self, git_ws: Path, tmp_path: Path, key: Path
     ) -> None:
