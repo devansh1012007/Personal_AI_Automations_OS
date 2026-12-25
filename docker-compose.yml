@@ -48,8 +48,9 @@ services:
   # required to have succeeded — so a failure is loud rather than a
   # crash-looping runtime.
   paa-init:
-    # The SAME build section as the `paa` service below, and the reason is
-    # that this service has to be startable on its own.
+    # This service builds the BASE image (Dockerfile) under the tag
+    # `paa/runtime:4.2`, and it keeps its own `build:` section so the
+    # service is startable on its own.
     #
     # Without it, `image:` alone means "pull it" — and `paa/runtime:4.2` is
     # not on any registry. It worked only by accident: the `paa` service's
@@ -59,8 +60,22 @@ services:
     # data directory's ownership — and it fails with a pull error against a
     # registry that has never heard of this image.
     #
-    # Two services with the same build section build the same tag, and the
-    # layer cache makes the second one nearly free.
+    # The `paa` service below builds the DERIVED embeddings image
+    # (Dockerfile.embed, issue #58 / ADR-0064), and its
+    # `FROM paa/runtime:4.2` consumes exactly the tag this service's build
+    # produces. Two contracts follow from that:
+    #
+    # * This service MUST stay declared above `paa`: Compose builds services
+    #   in definition order, so a cold `docker compose up -d --build` (or
+    #   `docker compose build`, all services) has the base tag in the local
+    #   store before the derived image's FROM needs it. A single-service
+    #   cold `docker compose build paa` has nothing to FROM — build the
+    #   whole stack, not one service.
+    # * The `image: paa/runtime:4.2` line below is load-bearing beyond this
+    #   stack: the workflows grep this file for exactly that pin (ci.yml's
+    #   embed-image job, deploy.yml's release job), and Dockerfile.embed's
+    #   FROM re-points with it. `paa` moving to the embed tag (issue #58)
+    #   does not move this one.
     build:
       context: .
       dockerfile: Dockerfile
@@ -86,10 +101,20 @@ services:
       - paa_net
 
   paa:
+    # The runtime daemon builds the DERIVED embeddings image by default
+    # (issue #58, ADR-0064): a fresh `docker compose up -d --build` serves
+    # real embeddings — no hash_fallback_active warning — and `paa chat`'s
+    # TUI works, because the base image already carries the tui extra
+    # (Dockerfile's wheelhouse groups). Dockerfile.embed layers the
+    # embeddings extra (~2 GB of torch) on top of the base tag the
+    # paa-init service above just built. The base image itself stays
+    # torch-free — ADR-0042's contract, asserted by CI's embed-image job —
+    # so `docker run paa/runtime:4.2` directly still boots on the
+    # hash-embedder fallback with its warning.
     build:
       context: .
-      dockerfile: Dockerfile
-    image: paa/runtime:4.2
+      dockerfile: Dockerfile.embed
+    image: paa/runtime:embed
     restart: unless-stopped
     env_file: .env
     environment:
