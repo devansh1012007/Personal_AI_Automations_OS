@@ -69,7 +69,7 @@ from the enum, so a host-only word cannot silently widen the freeze
 (ADR-0055's amendment).
 
 ### `pipelines/builtin.py` — the in-process host
-`BuiltinPipelineFacade` (`pipelines/builtin.py:237`) grants, journals and
+`BuiltinPipelineFacade` (`pipelines/builtin.py:307`) grants, journals and
 gates for the in-process builtins; `BuiltinPlanExecuteCritique` (`:570`) is
 the reference pipeline the RFC's core loop runs.
 

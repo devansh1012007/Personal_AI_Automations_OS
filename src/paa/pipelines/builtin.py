@@ -93,6 +93,86 @@ def plan_digest_of(steps: Sequence[Mapping[str, Any]]) -> str:
     return hashlib.sha256(canonical_json(list(steps)).encode("utf-8")).hexdigest()
 
 
+#: Cap on the findings a critic payload carries (issue #205). The rejection
+#: reason is evidence, not a transcript: ten entries name a refusal; a
+#: model's unbounded list would grow the payload past the ledger's inline
+#: row budget (``BLOB_THRESHOLD_BYTES``, ledger/events.py) and turn every
+#: rejection into a cold-lake blob lookup.
+_MAX_FINDINGS_IN_PAYLOAD = 10
+
+#: Hard ceiling on the *canonical* bytes of a payload's findings list, kept
+#: under the 8 KiB blob threshold so the rest of the payload has room.
+_FINDINGS_BUDGET_BYTES = 6144
+
+#: Per-string truncation inside a finding, and per-container caps. Bounding
+#: depth and width — not just the top-level count — is what makes the byte
+#: budget hold for an arbitrarily nested model answer.
+_MAX_FINDING_CHARS = 400
+_MAX_FINDING_ITEMS = 8
+
+
+def _ledger_safe(value: Any) -> Any:
+    """One finding value in the form the ledger can hash and store.
+
+    ``canonical_json`` raises on anything it cannot serialise, and the append
+    path serialises the payload to compute the digest — so a model that put
+    an opaque object into a finding would fail the *event write* exactly
+    when the critic is rejecting. Such a value becomes its truncated ``str``;
+    strings are truncated and containers capped so a hostile finding cannot
+    blow the payload budget no matter how deeply it nests.
+    """
+    try:
+        canonical_json(value)
+    except (TypeError, ValueError):
+        return str(value)[:_MAX_FINDING_CHARS]
+    except RecursionError:
+        # A finding that nests beyond the interpreter's recursion limit
+        # fails the *same* way an opaque object does — inside the event
+        # write — but ``str`` on it recurses too, so the guard cannot be the
+        # same line. A placeholder names the shape honestly and keeps the
+        # payload bounded; the docstring's "no matter how deeply it nests"
+        # now holds for this path too.
+        return f"<deeply-nested {type(value).__name__}, depth unbounded>"
+    if isinstance(value, str):
+        return value[:_MAX_FINDING_CHARS]
+    if isinstance(value, (list, tuple)):
+        # The cap on items keeps this recursion shallow: a list past
+        # :data:`_MAX_FINDING_ITEMS` never recurses into its tail.
+        return [_ledger_safe(v) for v in value[:_MAX_FINDING_ITEMS]]
+    if isinstance(value, dict):
+        return {
+            str(k)[:_MAX_FINDING_CHARS]: _ledger_safe(v)
+            for k, v in list(value.items())[:_MAX_FINDING_ITEMS]
+        }
+    return value
+
+
+def _bounded_findings(findings: Any) -> list[dict[str, Any]]:
+    """The findings a ``CRITIQUE_CONCLUDED``/``VALIDATION_FAILED`` payload carries.
+
+    The critic's findings come from two worlds — the engine's check payloads
+    and whatever a model chose to return — and only the first is bounded and
+    JSON-safe by construction. Each finding is coerced to a dict of
+    ledger-safe values (an unrecognised shape becomes a ``message`` row), the
+    list is capped at :data:`_MAX_FINDINGS_IN_PAYLOAD`, and the accumulated
+    canonical bytes are kept under :data:`_FINDINGS_BUDGET_BYTES`. The
+    budget check runs on the built list because that is the form the digest
+    commits to, so the cap holds for the real payload, not an estimate of it.
+    """
+    if not isinstance(findings, list):
+        return []
+    bounded: list[dict[str, Any]] = []
+    for finding in findings[:_MAX_FINDINGS_IN_PAYLOAD]:
+        if isinstance(finding, dict):
+            candidate: dict[str, Any] = _ledger_safe(finding)
+        else:
+            candidate = {"message": _ledger_safe(finding)}
+        if len(canonical_json([*bounded, candidate])) > _FINDINGS_BUDGET_BYTES:
+            break
+        bounded.append(candidate)
+    return bounded
+
+
 def _profile_evidence_keys(agent_ctx: AgentContext) -> dict[str, Any]:
     """The three profile keys, present **iff** a profile is configured.
 
@@ -948,7 +1028,16 @@ class BuiltinPlanExecuteCritique:
                 )
                 result = await ctx.call_agent(AgentRole.WORKER, message, agent_ctx.child())
 
-                if result.ok and await self._critique(state, ctx, index, result, attempt):
+                # The critique runs only for a worker that succeeded; a
+                # failed worker's own error is the reason worth recording, and
+                # consulting a critic about output that was never produced
+                # would muddy that signal.
+                review = (
+                    await self._critique(state, ctx, index, step, result, attempt)
+                    if result.ok
+                    else None
+                )
+                if result.ok and (review is None or review["verdict"] == "PASS"):
                     await self._host.emit(
                         agent_ctx.correlation_id,
                         EventType.EXECUTION_COMPLETED,
@@ -972,7 +1061,18 @@ class BuiltinPlanExecuteCritique:
                     payload={
                         "step_index": index,
                         "attempt": attempt,
-                        **(result.error or {"verdict": "FAIL_REJECT_RETRY"}),
+                        # Which answer is the recorded reason: the worker's own
+                        # error when the worker failed, else the critic's
+                        # verdict/findings/source (the worker succeeded, so
+                        # its error is empty). The literal fallback is the
+                        # unreachable safety net, not the normal shape: on a
+                        # critic rejection it would erase the verdict the
+                        # critic actually returned (issue #205).
+                        **(
+                            result.error
+                            or review
+                            or {"verdict": "FAIL_REJECT_RETRY"}
+                        ),
                         "resource_usage": _resource_usage_payload(result),
                     },
                     modality=agent_ctx.modality,
@@ -996,39 +1096,59 @@ class BuiltinPlanExecuteCritique:
         state: TaskProjection,
         ctx: _FacadeProtocol,
         index: int,
+        step: Mapping[str, Any],
         result: AgentResult[Any],
         attempt: int,
-    ) -> bool:
-        """Run the critic over a step's output. Returns whether it passed.
+    ) -> dict[str, Any] | None:
+        """Run the critic over a step's output. Returns the review it concluded.
 
         The verdict carries the ``attempt`` it concluded, the same way the
         sibling ``EXECUTION_STARTED``/``VALIDATION_FAILED`` emits do: the
         idempotency key is ``correlation|event_type|attempt|discriminator``,
         so a retry's PASS collapsing onto attempt 0's FAIL row would
         silently drop the verdict the ledger exists to keep.
+
+        The returned mapping — ``{"verdict", "findings", "source"}`` — is the
+        same one recorded on the ``CRITIQUE_CONCLUDED`` event and spliced into
+        the sibling ``VALIDATION_FAILED``: the critic's full answer, bounded
+        to a ledger-safe size, because there is no other transcript to
+        consult later (the in-process path keeps no session record — the
+        ledger's journal *is* the transcript record). ``None`` means no critic
+        is configured, which is the built-in's documented "skip critique"
+        stance: no event, auto-pass. The model *sees the step* (action and
+        command) beside the output, because the review's whole job is to
+        compare output to the intent the step stated.
         """
         agent_ctx = ctx.agent_ctx
         if self.stages.critic is None:
-            return True
+            return None
 
         message = self._host.message(
             state,
             agent_ctx,
             MessageType.REVIEW_RESULT,
-            {"step_index": index, "output": result.value},
+            {"step_index": index, "output": result.value, "step": dict(step)},
         )
         review = await ctx.call_agent(AgentRole.CRITIC, message, agent_ctx.child())
-        verdict = (review.value or {}).get("verdict") if isinstance(review.value, dict) else None
-        passed = bool(review.ok and verdict == "PASS")
+        value = review.value if isinstance(review.value, dict) else {}
+        # ``review.ok`` gates the verdict: a critic agent that failed is not a
+        # pass, whatever its partial value claims — the same discipline the
+        # old inline code applied, kept exact here.
+        verdict = value.get("verdict") if review.ok else None
+        review_payload = {
+            "verdict": str(verdict or "FAIL_REJECT_RETRY"),
+            "findings": _bounded_findings(value.get("findings")),
+            "source": str(value.get("source") or "critic"),
+        }
 
         await self._host.emit(
             agent_ctx.correlation_id,
             EventType.CRITIQUE_CONCLUDED,
             session_id=agent_ctx.session_id,
-            payload={"step_index": index, "verdict": verdict or "FAIL_REJECT_RETRY"},
+            payload={"step_index": index, **review_payload},
             modality=agent_ctx.modality,
             role=AgentRole.CRITIC,
             attempt=attempt,
             discriminator=f"step-{index}",
         )
-        return passed
+        return review_payload

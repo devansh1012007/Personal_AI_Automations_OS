@@ -257,6 +257,106 @@ class TestTaskLifecycle:
         assert "scanned" in result.stdout
 
 
+def _patch_silent_step_plan(
+    monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
+    """Give the offline echo plan's one step a stdout-less mutating command.
+
+    The mirror of ``_patch_offline_plan``: instead of a step that prints a
+    patch, the step writes its artifact to the workspace and prints nothing
+    — issue #205's repro shape. The honest validation engine refuses the
+    resulting empty artifact on every attempt (that rule is deliberate and
+    out of scope), so the task ends FAILED with the file on disk, and the
+    CLI tests here pin that the *reason* is surfaced rather than the phase
+    alone.
+    """
+    from paa.models.echo_provider import EchoProvider
+
+    plan = {
+        "execution_steps": [
+            {
+                "index": 0,
+                "action": "create the marker file",
+                "agent": "worker",
+                "mutates": True,
+                "command": command,
+            }
+        ],
+        "step_requirements": {},
+    }
+    original_render = EchoProvider._render
+
+    def _plan_then_echo(self: EchoProvider, request: object) -> str:
+        schema = getattr(request, "json_schema", None)
+        if isinstance(schema, dict) and "execution_steps" in schema.get("properties", {}):
+            return json.dumps(plan, sort_keys=True, separators=(",", ":"))
+        return original_render(self, request)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(EchoProvider, "_render", _plan_then_echo)
+
+
+_SILENT_STEP_COMMAND = [
+    "python3",
+    "-c",
+    "open('api-marker.txt', 'w').write('api works')",
+]
+
+
+class TestFailureReasonSurfacing:
+    """Issue #205's CLI half: a FAILED task must say why.
+
+    ``paa run`` printed ``phase: FAILED`` and nothing else; ``paa status``
+    had no validation row; ``paa ledger show`` walked the event chain
+    without naming a rejection reason — a user who cannot tell what to fix
+    re-runs work that already succeeded.
+    """
+
+    def _failed_task(self, monkeypatch: pytest.MonkeyPatch) -> str:
+        _patch_silent_step_plan(monkeypatch, _SILENT_STEP_COMMAND)
+        submit = runner.invoke(
+            app,
+            ["submit", "create the marker", "--agent", "worker", "--modality", "standard"],
+        )
+        assert submit.exit_code == 0
+        return _extract_cid(submit.stdout)
+
+    def test_run_prints_the_rejection_reason(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        cid = self._failed_task(monkeypatch)
+
+        result = runner.invoke(app, ["run", cid])
+
+        assert result.exit_code == 0, result.output
+        assert "phase: FAILED" in result.stdout
+        assert "reason:" in result.stdout
+        assert "no checks ran" in result.stdout
+        assert "artifact contains no patch" in result.stdout
+
+    def test_status_shows_the_validation_row(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        cid = self._failed_task(monkeypatch)
+        run = runner.invoke(app, ["run", cid])
+        assert run.exit_code == 0
+
+        result = runner.invoke(app, ["status", cid])
+
+        assert result.exit_code == 0, result.output
+        assert "validation" in result.stdout
+        assert "FAIL_REJECT_RETRY" in result.stdout
+        assert "no checks ran" in result.stdout
+
+    def test_ledger_show_names_the_rejection_reason(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cid = self._failed_task(monkeypatch)
+        run = runner.invoke(app, ["run", cid])
+        assert run.exit_code == 0
+
+        result = runner.invoke(app, ["ledger", cid])
+
+        assert result.exit_code == 0, result.output
+        assert "rejection:" in result.stdout
+        assert "no checks ran" in result.stdout
+
+
 class TestCorrelationIdSpelling:
     """A UUID has two spellings, and every command must accept both.
 

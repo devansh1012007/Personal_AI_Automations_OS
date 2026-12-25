@@ -130,8 +130,8 @@ from paa.docsgraph import (
 #: list of pins for citations nobody writes any more.
 PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
     # The architecture doc's Chain A: task submission and execution.
-    ("docs/architecture/component-interactions.md", "runtime.py:679", "async def submit("),
-    ("docs/architecture/component-interactions.md", "runtime.py:789", "async def run("),
+    ("docs/architecture/component-interactions.md", "runtime.py:703", "async def submit("),
+    ("docs/architecture/component-interactions.md", "runtime.py:813", "async def run("),
     (
         "docs/architecture/component-interactions.md",
         "src/paa/agents/orchestrator.py:429",
@@ -152,19 +152,19 @@ PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
     ("docs/architecture/component-interactions.md", "reasoning.py:89", "class StrategicPlanner"),
     ("docs/architecture/component-interactions.md", "policy.py:256", "async def handle("),
     # The doors the module docs name.
-    ("docs/modules/daemon.md", "runtime.py:1330", "async def boot_recovery"),
-    ("docs/modules/ledger.md", "runtime.py:1371", "async def build("),
-    ("docs/operations/deployment-and-runtime.md", "src/paa/runtime.py:1371", "async def build("),
-    ("docs/modules/observability.md", "runtime.py:1108", "async def _persist_run_telemetry("),
+    ("docs/modules/daemon.md", "runtime.py:1354", "async def boot_recovery"),
+    ("docs/modules/ledger.md", "runtime.py:1395", "async def build("),
+    ("docs/operations/deployment-and-runtime.md", "src/paa/runtime.py:1395", "async def build("),
+    ("docs/modules/observability.md", "runtime.py:1132", "async def _persist_run_telemetry("),
     # The extensibility re-audit's own evidence.
     (
         "docs/plans and audits/flexability-audit.md",
-        "src/paa/runtime.py:679",
+        "src/paa/runtime.py:703",
         "async def submit(",
     ),
     (
         "docs/plans and audits/flexability-audit.md",
-        "src/paa/runtime.py:789",
+        "src/paa/runtime.py:813",
         "async def run(",
     ),
     (
