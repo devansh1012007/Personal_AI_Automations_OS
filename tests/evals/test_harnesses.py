@@ -83,15 +83,15 @@ class TestTheShippedAdapters:
         # here rather than as a mysterious failed row. Only the shipped
         # adapters are checked by name: a plug-in registered by an earlier
         # test in this session has its own contract, not this one. The
-        # claude-code factory refuses a missing vendor binary before it
-        # ever names its script, so the seam gets an existing stand-in
-        # file — the pin is about the script, not the vendor.
+        # claude-code and opencode factories refuse a missing vendor binary
+        # before either names its script, so the seam gets an existing
+        # stand-in file — the pin is about the script, not the vendor.
         bin_path = tmp_path / "vendor-bin"
         bin_path.write_bytes(b"#!/bin/sh\nexit 0\n")
         monkeypatch.setenv("PAA_EVAL_HARNESS_BIN", str(bin_path))
         tasks = load_tasks(task_set_root())
         root = task_set_root()
-        for harness_id in ("recorded-fake", "scripted-direct", "claude-code"):
+        for harness_id in ("recorded-fake", "scripted-direct", "claude-code", "opencode"):
             adapter = get_adapter(harness_id)
             for task in tasks:
                 command = adapter.command(task, Path("/tmp/unused-ws"))
