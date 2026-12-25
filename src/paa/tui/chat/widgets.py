@@ -50,6 +50,7 @@ from textual.style import Style as TextualStyle
 from textual.widget import Widget
 from textual.widgets import ListItem, Static
 
+from paa.chat.session import NAME_SOURCE_MODEL
 from paa.tui.chat.render import (
     MAX_TEXT_CHARS,
     RAIL_STATEMENT_WIDTH,
@@ -162,12 +163,16 @@ class ChatHeader(Static):
         policy_mode: str,
         scope: str = "personal",
         model_source: str | None = None,
+        name: str | None = None,
     ) -> None:
         """Re-render the bar. Text first: the id, the fence state, the model.
 
         ``model_source`` is the attribution :func:`paa.config.chat_model_source_label`
         renders (issue #56); ``None``/unknown omits the parenthetical rather than
-        inventing one — the same honesty the ``/model`` row applies.
+        inventing one — the same honesty the ``/model`` row applies. ``name``
+        (#62) is the session's display name; ``None`` (unnamed) is omitted
+        rather than rendered as an empty segment, so an unnamed session's bar
+        is exactly the bar it always was.
 
         The line is also the model/session indicator the surface owes the
         operator (issue #61): the id in the session colour, the model in the
@@ -184,6 +189,7 @@ class ChatHeader(Static):
         model_bit = f"model:{model}"
         if label:
             model_bit += f" ({label})"
+        name_bit = f" · {name}" if name else ""
         # A rich Text, never a markup string: the ids and modes here are
         # config-shaped today, but Static.update(str) parses Textual markup,
         # and one stray bracket pair in any interpolated value would crash
@@ -192,6 +198,7 @@ class ChatHeader(Static):
             Text()
             .append("paa chat ─ ", style=_var_style(self, "muted"))
             .append(f"session {short}", style=_var_style(self, "session"))
+            .append(name_bit, style=_var_style(self, "session"))
             .append(f" · {fence}", style=_var_style(self, "muted"))
             .append(f" · {model_bit}", style=_var_style(self, "memory"))
             .append(f" · policy:{policy_mode}", style=_var_style(self, "trust"))
@@ -988,7 +995,7 @@ class BudgetGauge(Static):
 
 
 class SessionCard(ListItem):
-    """One session in the list: id, fence, model, turns, tokens, started."""
+    """One session in the list: name, id, fence, model, turns, tokens, started."""
 
     DEFAULT_CSS = """
     SessionCard { padding: 0 1; height: auto; }
@@ -1006,8 +1013,17 @@ class SessionCard(ListItem):
             if record.created_at
             else "unknown"
         )
+        # The name is the human handle (#62): when the session has one it
+        # leads the card and the id stays as the disambiguator; when it does
+        # not, the card is exactly the card it always was. The ledger bound
+        # already single-lined the name, so the card's first row stays one row.
+        if record.name:
+            origin = " · auto" if record.name_source == NAME_SOURCE_MODEL else ""
+            head = f"▸ {record.name}{origin} · session {str(record.session_id)[:12]}…"
+        else:
+            head = f"▸ session {str(record.session_id)[:12]}…"
         body = (
-            f"▸ session {str(record.session_id)[:12]}…  [{record.status}]  {fence}\n"
+            f"{head}  [{record.status}]  {fence}\n"
             f"  model:{record.model or 'unknown'} · turns {record.turns_proposed} "
             f"({record.turns_completed} ok{failed}{cancelled}) · "
             f"{fmt_tokens(record.tokens_consumed)} tok\n"

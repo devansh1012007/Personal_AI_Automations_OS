@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import structlog
@@ -33,16 +33,20 @@ from paa.chat.loop import (
     SkillDispatcher,
     build_chat_model,
 )
+from paa.chat.naming import fallback_session_name, model_session_name
 from paa.chat.session import (
+    NAME_SOURCE_MODEL,
+    NAME_SOURCE_USER,
     ChatSessionJournal,
     ChatSessionRecord,
     SessionNotFoundError,
+    bound_session_name,
     list_sessions,
     session_record,
 )
 from paa.config import ChatSettings, ContextSettings
 from paa.core.errors import PaaError
-from paa.core.types import PermissionMode
+from paa.core.types import EventType, PermissionMode
 from paa.ledger.store import LedgerStore
 from paa.memory.creator import MemoryCreator
 from paa.memory.facts import FactRepository
@@ -86,6 +90,12 @@ class TurnResult:
     """The capabilities this turn ran through the extension surface
     (C8.4), in call order — the tool-call audit lives on the TOOL_CALL_*
     lineages; this is the caller-facing summary of what the turn used."""
+    session_name: str | None = None
+    """The name this turn's completion gave the session (#62): set only when
+    auto naming fired on *this* turn (the session's first completed turn,
+    auto mode, no name yet) — a host renders it once as "session named …"
+    rather than re-reading the fold to discover a name it never saw being set.
+    ``None`` on every other turn, including a rename the host made itself."""
 
 
 class ChatService:
@@ -183,9 +193,20 @@ class ChatService:
     # -- sessions -------------------------------------------------------------
 
     async def create_session(
-        self, *, scope: str = "personal", mandate_ref: str | None = None
+        self,
+        *,
+        scope: str = "personal",
+        mandate_ref: str | None = None,
+        name: str | None = None,
     ) -> uuid.UUID:
-        """Start a session: one lineage, one ``CHAT_SESSION_STARTED`` row."""
+        """Start a session: one lineage, one ``CHAT_SESSION_STARTED`` row.
+
+        ``name`` (#62) is the operator's word for the lineage — when given,
+        one ``CHAT_SESSION_NAMED`` row follows the STARTED row, source
+        ``user``, so the fold's last-wins read sees it from birth and auto
+        naming will never overwrite it. ``None`` (the default) starts the
+        session unnamed and leaves naming to the configured mode.
+        """
         session_id = uuid.uuid4()
         journal = ChatSessionJournal(self._ledger, session_id)
         await journal.session_started(
@@ -194,6 +215,8 @@ class ChatService:
             model=self._settings.model,
             cross_session_episodic=self._settings.cross_session_episodic,
         )
+        if name is not None:
+            await self.rename_session(session_id, name, source=NAME_SOURCE_USER)
         log.info(
             "chat.session_started",
             session_id=str(session_id),
@@ -201,6 +224,42 @@ class ChatService:
             model=self._settings.model,
         )
         return session_id
+
+    async def rename_session(
+        self,
+        session_id: uuid.UUID,
+        name: str,
+        *,
+        source: str = NAME_SOURCE_USER,
+    ) -> ChatSessionRecord:
+        """Set or rename a session's display name (#62) — one ledger row.
+
+        The rename lands as a ``CHAT_SESSION_NAMED`` row on the session's
+        own lineage (bounded, single line — :func:`bound_session_name`), so
+        the fold's last-wins read makes the newest name the record's name
+        with no second store to agree with. A name that bounds to nothing
+        is a refusal (``PaaError``), not a nameless row; an unknown session
+        id raises :class:`SessionNotFoundError` like every other door.
+        """
+        await self.require_session(session_id)
+        bounded = bound_session_name(name)
+        if not bounded:
+            raise PaaError(
+                "session name must not be empty",
+                session_id=str(session_id),
+            )
+        journal = ChatSessionJournal(self._ledger, session_id)
+        await journal.session_named(
+            bounded, source=source, name_id=str(uuid.uuid4())
+        )
+        log.info(
+            "chat.session_named",
+            session_id=str(session_id),
+            source=source,
+        )
+        record = await session_record(self._ledger, session_id)
+        assert record is not None  # require_session proved the lineage
+        return record
 
     async def resume_session(self, session_id: uuid.UUID) -> ChatSessionRecord:
         """Fold a session's lineage and hand back its record.
@@ -325,7 +384,14 @@ class ChatService:
             params={"turn_id": turn_id, "on_delta": on_delta},
         )
         result = await ChatLoop(journal).run(task, facade)
-        return self._turn_result(turn_id, result)
+        turn_result = self._turn_result(turn_id, result)
+        if result.status is PipelineStatus.COMPLETED:
+            # Auto naming (#62): post-turn, degrade-only — the turn's
+            # outcome is already ledgered, so naming may never cost it.
+            name = await self._auto_name(session_id, text)
+            if name is not None:
+                turn_result = replace(turn_result, session_name=name)
+        return turn_result
 
     # -- introspection ----------------------------------------------------------
 
@@ -335,6 +401,45 @@ class ChatService:
 
     async def session_record(self, session_id: uuid.UUID) -> ChatSessionRecord | None:
         return await session_record(self._ledger, session_id)
+
+    async def _auto_name(self, session_id: uuid.UUID, first_message: str) -> str | None:
+        """Auto mode's naming hook (#62): name an unnamed session, once.
+
+        Runs only when the setting says ``auto`` *and* the lineage carries
+        no ``CHAT_SESSION_NAMED`` row — which is the whole override story:
+        an operator-set name (at creation or any later rename) suppresses
+        the model's title permanently, because the probe reads the lineage
+        the fold reads, so the two cannot disagree. The one-bounded-column
+        probe (:meth:`LedgerStore.read_correlation_event_types`) costs a
+        single indexed query, not a fold per turn.
+
+        The name itself: the model seam when a real provider backs it (the
+        echo seam cannot title — see :mod:`paa.chat.naming`); the
+        deterministic first-message fallback otherwise, and on any model
+        failure. The whole hook is wrapped: a failure here costs the *name*
+        (``None``, one warning row), never the turn — the COMPLETED row is
+        already on the ledger.
+        """
+        if self._settings.session_naming != "auto":
+            return None
+        try:
+            kinds = await self._ledger.read_correlation_event_types(session_id)
+            if EventType.CHAT_SESSION_NAMED in kinds:
+                return None
+            name: str | None = None
+            if self._settings.model != "echo":
+                name = await model_session_name(self._model, first_message)
+            if name is None:
+                name = fallback_session_name(first_message)
+            await self.rename_session(session_id, name, source=NAME_SOURCE_MODEL)
+            return name
+        except Exception as exc:
+            log.warning(
+                "chat.auto_name_failed",
+                session_id=str(session_id),
+                error=redact(str(exc)),
+            )
+            return None
 
     def _turn_result(self, turn_id: str, result: PipelineResult) -> TurnResult:
         metrics = result.metrics
