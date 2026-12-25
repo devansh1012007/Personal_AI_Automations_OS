@@ -1884,3 +1884,41 @@ class TestObserveReservedLoaderKeys:
         assert result.exit_code == 2
         assert "reserved child key" in result.output
         assert "/tmp/evil" not in result.output
+
+
+class TestRunRollupVisibility:
+    """#87: the run-level rollup rides the phase/status word on the task doors.
+
+    A plain COMMITTED run prints no suffix — ``COMMITTED (completed)`` would
+    be the phase vocabulary restated, not information. The dry-run caveat
+    (a task whose steps ran on the dry-run backend) is pinned in the same
+    suite by ``tests/cli/test_cli.py::TestTaskRollupDryRun`` once the
+    telemetry fact rides the step rows.
+    """
+
+    def test_a_plain_committed_run_prints_no_rollup_suffix(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_offline_plan(monkeypatch)
+        result = runner.invoke(
+            app,
+            ["submit", "write a greeting", "--agent", "worker", "--modality", "standard"],
+        )
+        assert result.exit_code == 0
+        assert "phase: COMMITTED" in result.stdout
+        assert "phase: COMMITTED (" not in result.stdout
+
+    def test_a_plain_run_door_prints_no_rollup_suffix(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_offline_plan(monkeypatch)
+        submit = runner.invoke(
+            app,
+            ["submit", "do a thing", "--agent", "worker", "--modality", "standard", "--run"],
+        )
+        assert submit.exit_code == 0
+        cid = _extract_cid(submit.stdout)
+        result = runner.invoke(app, ["run", cid])
+        assert result.exit_code == 0
+        assert "phase: COMMITTED" in result.stdout
+        assert "phase: COMMITTED (" not in result.stdout

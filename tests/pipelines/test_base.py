@@ -23,6 +23,9 @@ from paa.core.types import AgentRole, ComplexityModality, Permission, Permission
 from paa.ledger.replay import TaskPhase, TaskProjection
 from paa.pipelines.base import (
     FACADE_RUNTIME_VERSION,
+    RUN_ROLLUP_COMPLETED,
+    RUN_ROLLUP_COMPLETED_WITH_SKIPS,
+    RUN_ROLLUP_DRY_RUN,
     Capability,
     CapabilityNotGrantedError,
     CapabilitySet,
@@ -38,6 +41,9 @@ from paa.pipelines.base import (
     PipelineTask,
     RunLimits,
     compute_grants,
+    rollup_label,
+    rollup_suffix,
+    step_rollup_label,
 )
 from paa.pipelines.base import CapabilityFacade as _FacadeProtocol
 
@@ -332,3 +338,136 @@ class TestStructuralSatisfaction:
         assert await facade.progress("still working") is None
         assert await facade.stage_question(AgentRole.POLICY_RISK) is None
         assert (await facade.project()).correlation_id == str(facade.correlation_id)
+
+
+# ---------------------------------------------------------------------------
+# The #87 run-level rollup: derived labels, never stored words
+# ---------------------------------------------------------------------------
+
+
+class _FakeEvent:
+    """The two fields ``step_rollup_label`` duck-reads off a ledger row."""
+
+    def __init__(self, event_type: str, payload: dict[str, Any]) -> None:
+        self.event_type = type("_E", (), {"value": event_type})
+        self.payload = payload
+
+
+def _step_event(backend: str | None) -> _FakeEvent:
+    usage: dict[str, Any] = {"peak_rss_mb": 1.0}
+    if backend is not None:
+        usage["backend"] = backend
+    return _FakeEvent("EXECUTION_COMPLETED", {"resource_usage": usage})
+
+
+class TestRunRollupLabel:
+    def test_non_completed_statuses_pass_through_unchanged(self) -> None:
+        """The aggregate word is already honest for every non-success.
+
+        ``not_implemented`` in particular is #106's own fix — the rollup
+        must not paper over it with a softer word.
+        """
+        for status in (
+            PipelineStatus.FAILED,
+            PipelineStatus.NEEDS_HUMAN,
+            PipelineStatus.NOT_IMPLEMENTED,
+        ):
+            assert rollup_label(status, {}) == status.value
+
+    def test_a_completed_run_with_no_markers_is_completed(self) -> None:
+        assert rollup_label(PipelineStatus.COMPLETED, {}) == "completed"
+        assert (
+            rollup_label(
+                PipelineStatus.COMPLETED,
+                {
+                    "delegations": 2,
+                    "completed": 2,
+                    "failed": 0,
+                    "needs_human": 0,
+                    "not_implemented": 0,
+                    "children": [
+                        {"pipeline": "builtin.chat", "status": "completed",
+                         "summary": "s"},
+                        {"pipeline": "coder.tool-loop", "status": "completed",
+                         "summary": "s"},
+                    ],
+                },
+            )
+            == "completed"
+        )
+
+    def test_skip_marked_members_roll_a_completed_aggregate_to_with_skips(self) -> None:
+        """A completed aggregate carrying not-executed members says so.
+
+        The composition precedence roll makes the *normal* shape
+        unreachable (a ``not_implemented`` child rolls the aggregate to
+        ``not_implemented`` first), so this pins the derivation's own rule:
+        the label reads the metrics, never the aggregator's history.
+        """
+        metrics: dict[str, Any] = {
+            "children": [
+                {"pipeline": "builtin.chat", "status": "completed", "summary": "s"},
+                {"pipeline": "builtin.plan-execute-critique",
+                 "status": "needs_human", "summary": "s"},
+            ]
+        }
+        assert rollup_label(PipelineStatus.COMPLETED, metrics) == (
+            RUN_ROLLUP_COMPLETED_WITH_SKIPS
+        )
+        assert rollup_label(
+            PipelineStatus.COMPLETED, {"not_implemented": 1}
+        ) == RUN_ROLLUP_COMPLETED_WITH_SKIPS
+        assert rollup_label(
+            PipelineStatus.COMPLETED, {"stub": True}
+        ) == RUN_ROLLUP_COMPLETED_WITH_SKIPS
+
+    def test_a_string_status_word_is_accepted(self) -> None:
+        """The journalled row carries the word, not the enum."""
+        assert rollup_label("completed", {}) == "completed"
+        assert rollup_label("failed", {}) == "failed"
+
+
+class TestStepRollupLabel:
+    def test_all_steps_on_the_dry_run_backend_label_dry_run(self) -> None:
+        events = [
+            _FakeEvent("PLANNING_COMPLETED", {}),
+            _step_event("dryrun"),
+            _step_event("dryrun"),
+        ]
+        assert step_rollup_label(events) == RUN_ROLLUP_DRY_RUN
+
+    def test_a_mixed_run_labels_completed_with_skips(self) -> None:
+        events = [_step_event("dryrun"), _step_event("subprocess")]
+        assert step_rollup_label(events) == RUN_ROLLUP_COMPLETED_WITH_SKIPS
+
+    def test_real_execution_and_no_rows_both_label_completed(self) -> None:
+        """No step rows = nothing was skipped; pre-fact rows = not dry-run."""
+        assert step_rollup_label([_step_event("subprocess"), _step_event("docker")]) == (
+            RUN_ROLLUP_COMPLETED
+        )
+        assert step_rollup_label([]) == RUN_ROLLUP_COMPLETED
+        # Rows written before the backend fact existed count as executed:
+        # only the dry-run backend makes a step that did not run look
+        # like one that did.
+        legacy = _FakeEvent(
+            "EXECUTION_COMPLETED", {"resource_usage": {"peak_rss_mb": None}}
+        )
+        assert step_rollup_label([legacy]) == RUN_ROLLUP_COMPLETED
+
+    def test_only_execution_completed_rows_count_as_steps(self) -> None:
+        events = [_FakeEvent("MUTATION_COMMITTED", {}), _step_event("dryrun")]
+        assert step_rollup_label(events) == RUN_ROLLUP_DRY_RUN
+
+
+class TestRollupSuffix:
+    def test_a_label_that_restates_the_word_appends_nothing(self) -> None:
+        assert rollup_suffix("completed", "completed") == ""
+        assert rollup_suffix("FAILED", "failed") == ""  # case-insensitive
+        assert rollup_suffix("not_implemented", "not_implemented") == ""
+        assert rollup_suffix("failed", "") == ""  # underivable appends nothing
+
+    def test_a_caveat_label_is_appended_beside_the_word(self) -> None:
+        assert rollup_suffix("COMMITTED", "dry-run") == " (dry-run)"
+        assert rollup_suffix("completed", "completed-with-skips") == (
+            " (completed-with-skips)"
+        )
