@@ -1386,13 +1386,14 @@ class ChatSettings(BaseModel):
     cross_session_episodic: bool = False
 
     #: Whether a chat turn may call tools through the ``@use-skill`` door:
-    #: the built-in read-only catalogue (ledger/memory reads registered as
-    #: ``native`` provider skills) and, when a workspace is bound, the coder
-    #: work catalogue (file edits, shell, git) behind the coder permission
-    #: policy (issue #64). Default off — the same opt-in posture every
-    #: risky feature in this tree ships with (``allow_unverified``,
-    #: ``cross_session_episodic``): a conversational surface that can read
-    #: the runtime and edit files is the operator's word, never a default.
+    #: it gates the built-in read-only catalogue (ledger/memory reads
+    #: registered as ``native`` provider skills). Default off — the same
+    #: opt-in posture every risky feature in this tree ships with
+    #: (``allow_unverified``, ``cross_session_episodic``). The coder work
+    #: catalogue (file edits, shell, git) is a separate door (issue #64):
+    #: it opens only when the operator binds ``--workspace``, and every
+    #: call then sits behind the coder permission policy (mode, approvals)
+    #: and the sandbox — never this flag.
     #: Lifting it changes the turn's prompt (the ``[capabilities]`` section
     #: gains lines) and nothing else — the dispatch itself already crosses
     #: the USA's permission check, the risk gate and the coder journal.

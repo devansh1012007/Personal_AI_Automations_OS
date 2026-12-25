@@ -687,8 +687,6 @@ class PlainChat:
             # on this turn's completion; the cache adopts it and one dim line
             # says so — the ledger row is the truth this mirrors.
             if result.session_name is not None:
-                import sys as _sys
-                print("DEBUG session_name:", repr(result.session_name), file=_sys.stderr)
                 self._session_name = result.session_name
                 self._session_name_source = NAME_SOURCE_MODEL
                 self._note(
