@@ -664,7 +664,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
   construction), verify returns ok=True plus the warning "every test row is asserted…" and
   `observed_tests=0`; a fabricated *observed* row is caught only when its evidence digest
   is absent from the index (verify.py:748-756). A re-signed bundle with a fresh self-asserted
-  key verifies intact with the "self-asserted key" wording (verify.py:567-575), and
+  key verifies intact with the "self-asserted key" wording (verify.py:1041-1049), and
   `hmac-dev-fallback` bundles fail signature outright (format.py:147-158 — correct fail-closed
   behavior, with the forgeability warning at verify.py:602-606).
 - Expected: the acceptance question — "does offline verification detect a fabricated or
