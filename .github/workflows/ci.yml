@@ -693,12 +693,21 @@ jobs:
   #     outcome counts (passed/skipped/failed) DO depend on them, which is
   #     why they are not part of the generated block — embedding them would
   #     make this job flap per host. The gate job is what runs outcomes.
-  #
   #   * It does NOT need `python-is-python3`. Nothing here executes a plan
   #     step through the sandbox; collection only imports test modules.
   #
   # The pip retry loop is the repo's network-fragility convention: a build
   # that dies on a dropped connection says nothing about the code.
+  #
+  # The same job also runs `scripts/remediation_progress.py --check` (issue
+  # #93): the remediation progress document is generated from
+  # `docs/Audit/remediation/findings-ledger.csv`, and the check fails when
+  # the committed document drifts from the ledger — the same
+  # documentation-truth posture, one more generated artefact. The script is
+  # stdlib-only and reads two committed files, so it inherits this job's
+  # properties for free: no install-shape dependence, no services, no
+  # python-is-python3. `tests/conventions/test_remediation_progress.py`
+  # runs the same check inside the suite, so the gate fails on drift too.
   # ------------------------------------------------------------------
   status:
     name: status (--check)
@@ -758,6 +767,9 @@ jobs:
 
       - name: check the README status block
         run: .venv/bin/python scripts/status.py --check
+
+      - name: check the remediation progress document
+        run: .venv/bin/python scripts/remediation_progress.py --check
 
   # ------------------------------------------------------------------
   # The coverage floor (strict CI). The gate answers "do the tests
