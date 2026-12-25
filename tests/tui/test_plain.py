@@ -711,8 +711,8 @@ def _turn_result(fact_id: str) -> SimpleNamespace:
         signal_ids=(),
         bundle_tokens=0,
         skill_calls=(),
-            skill_outcomes=(),
-            token_ceiling=0,
+        skill_outcomes=(),
+        token_ceiling=0,
     )
 
 
@@ -1069,8 +1069,8 @@ class _NamingService:
             tokens_consumed=1,
             bundle_tokens=0,
             skill_calls=(),
-            skill_outcomes=(),
-            token_ceiling=0,
+        skill_outcomes=(),
+        token_ceiling=0,
             session_name=named_this_turn,
         )
 
