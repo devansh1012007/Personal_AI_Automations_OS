@@ -61,8 +61,12 @@ from paa.core.errors import PaaError, SandboxError
 from paa.core.types import AcceptMode
 from paa.ledger.profiles import resolve
 from paa.ledger.repo_policy import (
+    RUNTIME_EVIDENCE_TIER,
     RepoPolicy,
+    discover_repo_policy,
+    enforce_run_boundary,
     exclusion_matcher,
+    harness_identity,
     repo_policy_binding,
     required_command_argv,
 )
@@ -356,6 +360,19 @@ class RecorderCore:
         contained at close (journaled as boundary-witnessed commands) and
         gate the run's completion state, and the attested bundle's
         mandate carries the binding for the verifier's ``--policy`` door.
+
+        A caller that passes no policy is still governed: the doors that
+        reach this choke point without a loader of their own (the command
+        adapter, the thread engine — the two harness doors that funnel
+        here exactly like ``paa record run`` does) get the same boundary
+        from the inside — the policy is discovered in the workspace
+        (bounded walk-up) and enforced here, once, so every run door
+        loads the repository policy, not just the ones a human typed. A
+        caller that DID load one (the CLI wrap door, the evals adapter)
+        enforced it with the identity vocabulary its own door owns — argv
+        basename for the wrap door, the adapter's registered id for the
+        eval path — so this method never re-enforces a handed-in policy:
+        each door names the run by its own harness identity.
         """
         if not command:
             raise SandboxError("record needs a non-empty command")
@@ -373,12 +390,33 @@ class RecorderCore:
             )
         rid = run_id or uuid.uuid4().hex
         spec = policy or PolicySpec()
-        # The repo-policy wiring (issue #110), resolved once so every
-        # later door consumes the same facts: the binding block stamped
-        # into the recorded spec here (the one choke point — a caller that
-        # pre-set one keeps it), and the exclusion predicate both manifest
-        # captures and the attested diff will apply.
+        # The repo-policy wiring (issue #110), resolved once so every later
+        # door consumes the same facts: the binding block is stamped into the
+        # recorded spec at the one choke point (a caller that pre-set one
+        # keeps it), and the exclusion predicate applies to both manifest
+        # captures and the attested diff. Discovery-and-enforcement for the
+        # callers without a loader of their own is the block below.
         exclude: Callable[[str], bool] | None = None
+        if repo_policy is None:
+            # The doors that reach this choke point without a loader of
+            # their own — the command adapter, the thread engine, the two
+            # harness doors that funnel here exactly like the CLI does —
+            # still get the boundary: the policy is discovered in the
+            # workspace (bounded walk-up) and enforced HERE, once, under
+            # the argv identity this door records. A caller that handed a
+            # policy in already enforced it under the identity vocabulary
+            # its own door owns (the CLI's argv basename, the eval path's
+            # adapter id), so it is never re-enforced: each door names the
+            # run by its own harness identity.
+            discovered = discover_repo_policy(workspace)
+            if discovered is not None:
+                enforce_run_boundary(
+                    discovered,
+                    identity=harness_identity(command),
+                    recorder_mode=spec.mode,
+                    evidence_tier=RUNTIME_EVIDENCE_TIER,
+                )
+                repo_policy = discovered
         if repo_policy is not None:
             if spec.repo_policy is None:
                 spec = replace(spec, repo_policy=repo_policy_binding(repo_policy))

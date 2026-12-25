@@ -707,6 +707,61 @@ class TestTheRuntimeWiring:
         ws.mkdir()
         assert discover_repo_policy(ws) is None
 
+    def test_discovery_walks_up_to_a_parent_repository(self, tmp_path: Path) -> None:
+        """A workspace inside a governed repository discovers the policy at
+        the repository root: a policy declares what a *repository* allows,
+        and the workspace an operator points a run at may be nested."""
+        repo = tmp_path / "repo"
+        ws = repo / "packages" / "ws"
+        ws.mkdir(parents=True)
+        (repo / ".paa").mkdir()
+        (repo / ".paa" / "policy.toml").write_text(GOLDEN_POLICY_TOML, encoding="utf-8")
+        policy = discover_repo_policy(ws)
+        assert policy is not None
+        assert policy.source == (repo / ".paa" / "policy.toml").resolve()
+
+    def test_discovery_does_not_walk_past_the_limit(self, tmp_path: Path) -> None:
+        """A ``.paa/`` above the walk-up limit is somebody else's tree: the
+        bound exists so discovery can never enforce a foreign declaration.
+        The boundary itself is pinned from both sides — a policy exactly at
+        the walk's last reach (four ancestors up) is found, one level
+        farther is not."""
+        from paa.ledger.repo_policy import DISCOVERY_WALKUP_LIMIT
+
+        (tmp_path / ".paa").mkdir()
+        (tmp_path / ".paa" / "policy.toml").write_text(GOLDEN_POLICY_TOML, encoding="utf-8")
+
+        def _nested(levels: int) -> Path:
+            current = tmp_path
+            for _ in range(levels):
+                current = current / "nested"
+                current.mkdir(exist_ok=True)
+            return current
+
+        # The walk checks the workspace and (DISCOVERY_WALKUP_LIMIT - 1)
+        # ancestors — five directories in all, so the last level examined
+        # is (limit - 1) ancestors up.
+        at_reach = _nested(DISCOVERY_WALKUP_LIMIT - 1)
+        assert discover_repo_policy(at_reach) is not None
+        beyond = _nested(DISCOVERY_WALKUP_LIMIT)
+        assert discover_repo_policy(beyond) is None
+
+    def test_a_broken_nearest_declaration_never_skips_to_a_farther_one(
+        self, tmp_path: Path
+    ) -> None:
+        """The nearest declaration is the governing one: a broken file at
+        the workspace refuses the run — the walk never falls through to a
+        valid ancestor's policy, which would be silent degradation."""
+        repo = tmp_path / "repo"
+        ws = repo / "ws"
+        ws.mkdir(parents=True)
+        (repo / ".paa").mkdir()
+        (repo / ".paa" / "policy.toml").write_text(GOLDEN_POLICY_TOML, encoding="utf-8")
+        (ws / ".paa").mkdir()
+        (ws / ".paa" / "policy.toml").write_text("not toml at all", encoding="utf-8")
+        with pytest.raises(RepoPolicyRefusal):
+            discover_repo_policy(ws)
+
     def test_discovery_of_a_broken_policy_refuses_fail_closed(
         self, tmp_path: Path
     ) -> None:

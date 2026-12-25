@@ -80,6 +80,7 @@ from paa.ledger.profiles import PROFILE_SPECS
 __all__ = [
     "CAPTURE_BYTES_CEILING",
     "CAPTURE_BYTES_FLOOR",
+    "DISCOVERY_WALKUP_LIMIT",
     "MAX_POLICY_FILE_BYTES",
     "MAX_TRUST_ROOTS",
     "REPO_POLICY_RELATIVE_PATH",
@@ -789,20 +790,41 @@ def default_repo_policy_path(workspace: Path | str) -> Path:
     return Path(workspace).resolve() / REPO_POLICY_RELATIVE_PATH
 
 
-def discover_repo_policy(workspace: Path | str) -> RepoPolicy | None:
-    """Load ``<workspace>/.paa/policy.toml``; ``None`` when absent.
+#: How far above the workspace the discovery walk-up may climb. A policy
+#: lives at a *repository* root, and the workspace an operator points a run
+#: at may be a subdirectory of that repository — so discovery walks UP. The
+#: bound is the honest half of "bounded": a ``.paa/`` one or two levels up
+#: is the same repository's declaration; five levels up is somebody else's
+#: tree, and enforcing it would be exactly the authority-grab the ceiling
+#: exists to prevent. Five is generous for nested checkouts.
+DISCOVERY_WALKUP_LIMIT: Final[int] = 5
 
-    The implicit-discovery door: a workspace that declares no policy runs
+
+def discover_repo_policy(workspace: Path | str) -> RepoPolicy | None:
+    """Load the governing ``.paa/policy.toml``; ``None`` when absent.
+
+    The implicit-discovery door: the file is looked for at the workspace
+    itself and then walking UP through its ancestors, at most
+    :data:`DISCOVERY_WALKUP_LIMIT` levels (a policy declares what a
+    *repository* allows; the workspace may sit inside that repository).
+    A workspace that declares no policy anywhere in the bounded walk runs
     unencumbered (a named absence, not an error — the operator asked for
-    no file explicitly), while a workspace whose file is broken or
-    demands an unsupported capability is *refused* — a governed tree with
-    a broken declaration never silently degrades to ungoverned.
+    no file explicitly), while a file that exists but is broken or demands
+    an unsupported capability is *refused* — a governed tree with a broken
+    declaration never silently degrades to ungoverned, and the nearest
+    declaration is the governing one: the walk never skips past a broken
+    file to a farther ancestor's valid one.
     """
-    path = default_repo_policy_path(workspace)
-    try:
-        return load_repo_policy(path)
-    except RepoPolicyMissing:
-        return None
+    current = Path(workspace).resolve()
+    for _ in range(DISCOVERY_WALKUP_LIMIT):
+        path = current / REPO_POLICY_RELATIVE_PATH
+        try:
+            return load_repo_policy(path)
+        except RepoPolicyMissing:
+            if current.parent == current:
+                break
+            current = current.parent
+    return None
 
 
 def select_repo_policy(path: Path | str) -> RepoPolicy:

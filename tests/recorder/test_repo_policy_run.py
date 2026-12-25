@@ -12,6 +12,14 @@ transcript cap). Everything runs through the front door a human would type,
 the ``tests/recorder/test_cli.py`` discipline: isolated ``PAA_HOME``, the
 subprocess sandbox, real children, real policy files in a real workspace.
 
+SQLite/PostgreSQL parity (the acceptance list's last line) is explicitly
+NOT applicable: the wiring touches no ledger tables — the recorder's
+artifacts are files on disk (``record.json``, ``record.jsonl``, the
+observe bundle, the attested bundle directory) and the policy binding
+rides additive keys inside those files — so the storage schema-parity
+lock has nothing to compare; no new events, tables or columns are
+journaled by the policy doors.
+
 No ``.paa/policy.toml`` is committed to THIS repository (ADR-0057): every
 policy below is a fixture written into a throwaway workspace.
 """
@@ -505,3 +513,93 @@ class TestTheAttestedBundle:
         assert policy_check.ok is False
         assert "changed between run and verification" in policy_check.detail
         assert verdict.state == STATE_POLICY_REJECTED
+
+
+class TestTheChokePointCoversEveryRunDoor:
+    """``RecorderCore.record`` is the one choke point all three run doors
+    funnel through — the CLI wrap door, the command adapter, the thread
+    engine. The CLI loads its policy at the boundary; the adapter and
+    engine doors reach the choke point with no loader of their own, so the
+    discovery walk-up and the enforcement door live INSIDE ``record`` too:
+    a caller that passes no policy is still governed."""
+
+    async def _record(self, ws: Path, **kwargs):
+        from paa.recorder.core import RecorderCore
+        from paa.sandbox.subprocess_backend import SubprocessSandbox
+
+        home = Path(__import__("os").environ["PAA_HOME"])
+        core = RecorderCore(SubprocessSandbox(), home=home)
+        return await core.record(
+            (sys.executable, "-c", "print('adapter door')"),
+            workspace=ws,
+            timeout_s=60,
+            attest=False,
+            **kwargs,
+        )
+
+    async def test_a_caller_that_passes_no_policy_is_still_governed(
+        self, tmp_path: Path
+    ) -> None:
+        """The command-adapter call shape: no ``repo_policy`` kwarg, the
+        policy discovered from the workspace at the choke point — the
+        binding rides the recorded spec exactly as on the CLI door."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        path = _write_policy(ws, _policy_toml())
+        outcome = await self._record(ws)
+        assert outcome.state == "clean_exit"
+
+        from paa.ledger.repo_policy import load_repo_policy, repo_policy_digest
+
+        summary = outcome.record.summary()
+        assert summary["policy"]["repo_policy"] == {
+            "source": str(path.resolve()),
+            "digest": repo_policy_digest(load_repo_policy(path)),
+        }
+
+    async def test_a_caller_that_passes_no_policy_is_refused_by_name(
+        self, tmp_path: Path
+    ) -> None:
+        """The same shape under a policy that does not allow this harness:
+        the refusal fires at the choke point, before anything is recorded."""
+        from paa.core.errors import PaaError
+        from paa.ledger.repo_policy import RepoPolicyViolation
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        _write_policy(ws, _policy_toml(identity="claude"))
+        with pytest.raises(RepoPolicyViolation) as excinfo:
+            await self._record(ws)
+        assert "harness identity" in excinfo.value.message
+        assert HARNESS in excinfo.value.message
+        assert isinstance(excinfo.value, PaaError)
+
+    async def test_the_choke_point_walks_up_to_the_repository_root(
+        self, tmp_path: Path
+    ) -> None:
+        """A workspace nested inside a governed repository discovers the
+        policy at the repository root — the same walk-up the CLI door
+        applies, inherited from the choke point by every run door."""
+        repo = tmp_path / "repo"
+        ws = repo / "packages" / "ws"
+        ws.mkdir(parents=True)
+        path = _write_policy(repo, _policy_toml())
+        outcome = await self._record(ws)
+        assert outcome.state == "clean_exit"
+        summary = outcome.record.summary()
+        assert summary["policy"]["repo_policy"]["source"] == str(path.resolve())
+
+    def test_the_cli_door_discovers_the_policy_above_the_workspace(
+        self, tmp_path: Path
+    ) -> None:
+        """The operator pointed ``--workspace`` at a subdirectory: the run
+        is still governed by the repository's root policy."""
+        home = Path(__import__("os").environ["PAA_HOME"])
+        repo = tmp_path / "repo"
+        ws = repo / "packages" / "ws"
+        ws.mkdir(parents=True)
+        path = _write_policy(repo, _policy_toml())
+        result = _run_record(ws)
+        assert result.exit_code == 0, result.output
+        summary = _summary(home)
+        assert summary["policy"]["repo_policy"]["source"] == str(path.resolve())
