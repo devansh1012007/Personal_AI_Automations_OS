@@ -38,7 +38,14 @@ def _runtime(ledger: LedgerStore, db: Database, home: Path, **extra: Any) -> Any
     """
     settings = SimpleNamespace(
         home=home,
-        policy=SimpleNamespace(mode=PermissionMode.ASK),
+        policy=SimpleNamespace(
+            mode=PermissionMode.ASK,
+            # The real PolicySettings carries the dispatch risk gate's
+            # always-gate profile (config.py:494, default 0.90); the fake
+            # mirrors it so _extension_surface reads the same shape the CLI
+            # runtime provides (#104).
+            always_gate_risk_profile=0.90,
+        ),
         context=None,
         storage=None,
         chat=ChatSettings(),

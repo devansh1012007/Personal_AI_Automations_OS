@@ -32,6 +32,7 @@ def _native_contract(
     output_schema: dict[str, Any] | None = None,
     permissions: tuple[str, ...] = (),
     reliability: float = 0.5,
+    risk: float = 0.2,
 ) -> SkillContract:
     return SkillContract(
         skill_name=name,
@@ -40,7 +41,7 @@ def _native_contract(
         description=f"A native skill called {name} used to exercise the state machine.",
         input_schema={"type": "object"},
         output_schema=output_schema or {"type": "object"},
-        risk_profile=0.2,
+        risk_profile=risk,
         required_permissions=permissions,  # type: ignore[arg-type]
         reliability_weight=reliability,
         invocation=SkillInvocation(kind="native_callable", target=name),
@@ -430,3 +431,147 @@ class TestSecretProxy:
         result = await usa.dispatch("picky-even", {"n": 4}, mode=PermissionMode.AUTO)
         assert result.ok
         assert calls == [{"n": 4}]
+
+
+class _ReliabilitySpy(SkillRegistry):
+    """A registry that records every ``update_reliability`` call it receives."""
+
+    def __init__(self, db: Database) -> None:
+        super().__init__(db)
+        self.calls: list[tuple[str, float]] = []
+
+    async def update_reliability(self, name: str, delta: float) -> float:
+        self.calls.append((name, delta))
+        return await super().update_reliability(name, delta)
+
+
+class _InvokeSpy(NativeAdapter):
+    """A native adapter that records every ``invoke`` it receives."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[str] = []
+
+    async def invoke(
+        self, contract: SkillContract, arguments: dict[str, Any], **kwargs: Any
+    ) -> Any:
+        self.calls.append(contract.skill_name)
+        return await super().invoke(contract, arguments, **kwargs)
+
+
+class TestAlwaysGateRiskThreshold:
+    """USA step 3.5 (issue #104): the always-gate threshold is enforced at
+    dispatch — before the adapter is resolved, before anything runs, and
+    before the skill's reliability is touched."""
+
+    async def test_native_risk_profile_1_under_auto_is_refused_before_invoke(
+        self, db: Database
+    ) -> None:
+        """A 1.0-risk native skill is refused in AUTO — the permissive mode.
+
+        The refusal names the identity and the derivation (declared risk vs
+        threshold, ``source=deterministic_rule``); the adapter is never
+        invoked and the skill is never scored, because a refusal before
+        execution raises rather than returns a sample.
+        """
+        registry = _ReliabilitySpy(db)
+        native = _InvokeSpy()
+        usa = UnifiedSkillAdapter(registry, [native])
+        await _register(
+            registry, native, _native_contract("over-gate", risk=1.0), lambda args: {}
+        )
+
+        with pytest.raises(PermissionDeniedError, match="always-gate") as exc:
+            await usa.dispatch("over-gate", {}, mode=PermissionMode.AUTO)
+
+        missing = exc.value.missing[0]
+        assert "risk profile 1.00 >= always-gate threshold 0.90" in missing
+        assert "skill=over-gate" in missing
+        assert "version=1.0.0" in missing
+        assert "declared=1.00" in missing
+        assert "source=deterministic_rule" in missing
+        assert native.calls == []
+        assert registry.calls == []
+
+    @pytest.mark.parametrize("mode", [PermissionMode.AUTO, PermissionMode.ASK])
+    async def test_low_risk_still_dispatches_without_a_callback(
+        self, db: Database, mode: PermissionMode
+    ) -> None:
+        """A 0.2-risk skill passes the default gate exactly as before."""
+        registry = _ReliabilitySpy(db)
+        native = _InvokeSpy()
+        usa = UnifiedSkillAdapter(registry, [native])
+        await _register(
+            registry,
+            native,
+            _native_contract("gate-clean"),
+            lambda args: {"ran": True},
+        )
+
+        result = await usa.dispatch("gate-clean", {}, mode=mode)
+        assert result.ok
+        assert native.calls == ["gate-clean"]
+        assert [(name, round(delta, 4)) for name, delta in registry.calls] == [
+            ("gate-clean", 0.05)
+        ]
+
+    async def test_gate_callback_false_denies_and_true_approves(
+        self, db: Database
+    ) -> None:
+        """The approval seam: a bound callback answers the gate, either way.
+
+        The callback receives the contract and the verdict (effective risk,
+        threshold) — enough to record a human decision against the same
+        derivation the refusal carries — and only fires at or above the
+        threshold.
+        """
+        registry = _ReliabilitySpy(db)
+        native = _InvokeSpy()
+        await _register(
+            registry,
+            native,
+            _native_contract("over-gate", risk=1.0),
+            lambda args: {"ran": True},
+        )
+        seen: list[tuple[str, Any, Any]] = []
+
+        async def deny(contract: SkillContract, verdict: Any) -> bool:
+            seen.append((contract.skill_name, verdict.effective_risk, verdict.threshold))
+            return False
+
+        usa = UnifiedSkillAdapter(registry, [native], gate_callback=deny)
+        with pytest.raises(PermissionDeniedError, match="always-gate"):
+            await usa.dispatch("over-gate", {}, mode=PermissionMode.AUTO)
+        assert seen == [("over-gate", pytest.approx(1.0), pytest.approx(0.90))]
+        assert native.calls == []
+
+        async def approve(contract: SkillContract, verdict: Any) -> bool:
+            seen.append((contract.skill_name, verdict.effective_risk, verdict.threshold))
+            return True
+
+        usa = UnifiedSkillAdapter(registry, [native], gate_callback=approve)
+        result = await usa.dispatch("over-gate", {}, mode=PermissionMode.AUTO)
+        assert result.ok
+        assert seen[-1] == ("over-gate", pytest.approx(1.0), pytest.approx(0.90))
+        assert native.calls == ["over-gate"]
+
+    async def test_gate_callback_is_not_consulted_below_the_threshold(
+        self, db: Database
+    ) -> None:
+        """A callback bound but a skill beneath the gate: never consulted."""
+        registry = _ReliabilitySpy(db)
+        native = _InvokeSpy()
+        await _register(
+            registry,
+            native,
+            _native_contract("gate-clean"),
+            lambda args: {"ran": True},
+        )
+
+        async def veto(contract: SkillContract, verdict: Any) -> bool:
+            raise AssertionError("the gate must not consult a callback below the threshold")
+
+        usa = UnifiedSkillAdapter(registry, [native], gate_callback=veto)
+        result = await usa.dispatch("gate-clean", {}, mode=PermissionMode.AUTO)
+        assert result.ok
+        assert native.calls == ["gate-clean"]
