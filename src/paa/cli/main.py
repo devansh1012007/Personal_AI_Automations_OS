@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from paa import __version__
@@ -373,7 +374,12 @@ def run(correlation_id: str = typer.Argument(..., help="A queued task's id.")) -
                 # the task-level error) is one line the user can act on.
                 reason = _outcome_reason(outcome)
                 if reason:
-                    console.print(f"[red]reason:[/red] {reason}")
+                    # The reason is model-controlled text: a stray ``[/...]``
+                    # in it would otherwise close this markup span and mangle
+                    # or crash the line (acp.py prints chunks with
+                    # ``markup=False`` for the same reason; ``escape`` is the
+                    # one-line form used by the TUI surfaces).
+                    console.print(f"[red]reason:[/red] {escape(reason)}")
             else:
                 console.print(f"status: {outcome.status.value} {outcome.summary}")
         finally:
@@ -499,7 +505,9 @@ def ledger_show(correlation_id: str = typer.Argument(...)) -> None:
                 if event.event_type is EventType.VALIDATION_FAILED:
                     reason = _rejection_reason(event.payload)
                     if reason:
-                        console.print(f"[bold]rejection:[/bold] {reason}")
+                        # Model-controlled text inside a markup line — see the
+                        # ``reason:`` site above; escaped the same way.
+                        console.print(f"[bold]rejection:[/bold] {escape(reason)}")
                     break
             ok, problems = await rt.ledger.verify_chain(resolved)
             colour = "green" if ok else "red"

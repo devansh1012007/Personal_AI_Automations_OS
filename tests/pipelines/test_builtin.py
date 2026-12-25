@@ -35,9 +35,11 @@ from paa.pipelines.base import (
     Pipeline,
 )
 from paa.pipelines.builtin import (
+    _MAX_FINDING_CHARS,
     BuiltinPipelineFacade,
     BuiltinPlanExecuteCritique,
     StageAgents,
+    _ledger_safe,
 )
 
 
@@ -277,7 +279,11 @@ class TestRejectionReasonRecording:
         from paa.ledger.events import canonical_json
 
         hostile = [{"rule": f"r{i}", "message": "x" * 400} for i in range(500)]
-        hostile.append({"rule": "opaque", "message": object()})
+        # The opaque object leads: at the tail it would sit beyond the
+        # 10-finding payload cap and the non-JSON-safe coercion would never
+        # run — the exact path this test claims to pin. Up front, the
+        # coercion is exercised and the cap is still asserted below.
+        hostile.insert(0, {"rule": "opaque", "message": object()})
         orch = _orchestrator(
             ledger,
             critic=_FakeAgent(
@@ -294,6 +300,31 @@ class TestRejectionReasonRecording:
             findings = event.payload["findings"]
             assert len(findings) <= 10
             assert len(canonical_json(event.payload)) < 8192
+
+    async def test_a_deeply_nested_finding_becomes_a_placeholder(self) -> None:
+        """The docstring's "no matter how deeply it nests" promise, pinned.
+
+        A finding nested past the interpreter's recursion limit would raise
+        inside the event write — the same failure the opaque-object guard
+        exists to prevent — and even ``str`` on such a value recurses, so
+        the guard has to answer with a bounded placeholder instead.
+        """
+        deep: list[Any] = []
+        node: list[Any] = deep
+        for _ in range(60_000):
+            child: list[Any] = []
+            node.append(child)
+            node = child
+        # Deeper than CPython's default recursion limit can walk.
+        from paa.ledger.events import canonical_json
+
+        with pytest.raises(RecursionError):
+            canonical_json(deep)
+
+        safe = _ledger_safe(deep)
+        assert isinstance(safe, str)
+        assert "deeply-nested" in safe
+        assert len(safe) < _MAX_FINDING_CHARS
 
 
 class TestTheFacade:

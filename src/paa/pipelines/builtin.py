@@ -125,9 +125,19 @@ def _ledger_safe(value: Any) -> Any:
         canonical_json(value)
     except (TypeError, ValueError):
         return str(value)[:_MAX_FINDING_CHARS]
+    except RecursionError:
+        # A finding that nests beyond the interpreter's recursion limit
+        # fails the *same* way an opaque object does — inside the event
+        # write — but ``str`` on it recurses too, so the guard cannot be the
+        # same line. A placeholder names the shape honestly and keeps the
+        # payload bounded; the docstring's "no matter how deeply it nests"
+        # now holds for this path too.
+        return f"<deeply-nested {type(value).__name__}, depth unbounded>"
     if isinstance(value, str):
         return value[:_MAX_FINDING_CHARS]
     if isinstance(value, (list, tuple)):
+        # The cap on items keeps this recursion shallow: a list past
+        # :data:`_MAX_FINDING_ITEMS` never recurses into its tail.
         return [_ledger_safe(v) for v in value[:_MAX_FINDING_ITEMS]]
     if isinstance(value, dict):
         return {
