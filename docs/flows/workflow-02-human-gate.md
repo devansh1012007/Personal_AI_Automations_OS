@@ -63,7 +63,7 @@ re-queues — `BLOCKED` has no work left to drive.
 
 Callers (all three gain the auto-resume at once, because the re-queue lives in
 the orchestrator, not in the caller):
-- CLI `paa gate <id> --approve/--reject` (`cli/main.py:703`)
+- CLI `paa gate <id> --approve/--reject` (`cli/main.py:712`)
 - API `POST /tasks/{id}/gate` (`api/app.py:258`)
 - TUI dashboard `gate` command (`tui/runner.py:760`)
 

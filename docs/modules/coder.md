@@ -77,7 +77,7 @@ runs strictly between the PRE hook and `journal.before`
    PROPOSED attests the compensation before anything touches disk, and
    COMPLETED/FAILED carry the identical spec.
 2. **Shell calls**: `BashTool.capture_pre_manifest`
-   (`src/paa/coder/shell_tools.py:361`) captures the whole-tree manifest and
+   (`src/paa/coder/shell_tools.py:377`) captures the whole-tree manifest and
    stores it as a blob; the **reference pair** (`workspace_manifest_ref`/
    `workspace_manifest_hash`) is durable in PROPOSED before the shell runs.
    No `workspace_drift` effect is minted yet — the post-run drift half is

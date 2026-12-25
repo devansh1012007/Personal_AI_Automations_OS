@@ -10,13 +10,13 @@ test wherever feasible.
 
 | Location | Defect | Status |
 |---|---|---|
-| `src/paa/sandbox/docker_backend.py:892` | Docker backend leaks a Windows PATH into the Linux container (build_child_env integration) | shifted |
+| `src/paa/sandbox/docker_backend.py:903` | Docker backend leaks a Windows PATH into the Linux container (build_child_env integration) | shifted |
 | `src/paa/sandbox/subprocess_backend.py:919` | `run_within` awaits `proc.wait()`, which blocks on pipe EOF, not on process exit: a grandchild that inherited stdout/stderr stalls the on... | present |
 | `src/paa/sandbox/wsl_backend.py:272` | `cd` failure fails OPEN: workload still execs, `ulimit -v` memory cap silently skipped | shifted |
 | `src/paa/sandbox/wsl_backend.py:275` | `unshare --pid --fork --mount-proc` without `--user`/root: EPERM on a stock Ubuntu-24.04 distro makes EVERY run fail instead of degrading | shifted |
 | `src/paa/sandbox/wsl_backend.py:377` | timeout "kill" terminates only the Windows `wsl.exe` client; the Linux workload survives while the result claims it was killed | shifted |
 
-1. `docker_backend.py:892` - add `PATH` to the Windows-key strip set (lines 886-887)
+1. `docker_backend.py:903` - add `PATH` to the Windows-key strip set (lines 886-887)
    or remap it to a Linux default PATH. Test: no backslash/drive-letter survives into
    the container env.
 2. `src/paa/sandbox/subprocess_backend.py:919` - stop relying on pipe EOF: on timeout kill the captured
