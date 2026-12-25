@@ -30,8 +30,10 @@ never read at all (issue #144, and ADR-0020's warning verbatim).
 
 from __future__ import annotations
 
+import json
 import math
 import time
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -284,6 +286,78 @@ class OpenAICompatibleProvider(HttpModelProvider):
             provider=self.name,
         )
 
+    async def stream(self, request: CompletionRequest) -> AsyncIterator[str]:
+        """Yield the reply's text as the server produces it, one SSE delta at a time.
+
+        The same body :meth:`complete` sends, with ``"stream": true``: the
+        endpoint answers ``text/event-stream`` and this generator parses the
+        ``data:`` frames, yielding each choice's ``delta.content`` as it
+        arrives. The neutral contract holds — the concatenation of the yielded
+        chunks equals the completion text — and the same rules as
+        :meth:`complete` apply on the way in: blocks are validated and the
+        credential is resolved (or refused) before any network I/O.
+
+        Two honest boundaries, both stated by the base contract:
+
+        * **Usage is not carried.** An SSE body's usage frame (when the server
+          sends one) is not text, and the contract's yield type is ``str`` — a
+          caller that needs the provider's own token counts uses
+          :meth:`complete`, which parses them unchanged. The chat seam's
+          streaming path does exactly that trade, and says so.
+        * **Malformed frames are skipped, not fatal.** A gateway may interleave
+          keep-alives or a frame this parser does not recognise; a stream that
+          dies on the first surprise would have already shown the caller half a
+          reply with no way to un-show it. A frame that is not a JSON object or
+          carries no text delta simply produces no chunk.
+
+        Transport failures collapse to :class:`ModelUnavailableError` exactly
+        as in :meth:`complete` — same error shape, same redaction — via
+        :meth:`~paa.models._http.HttpModelProvider._stream_lines`, which also
+        owns the no-retry rule: once deltas are flowing, a second attempt
+        would duplicate output the caller has already seen.
+        """
+        # §9.2/§9.4(3), same ordering as complete(): refuse undeclared block
+        # types, then resolve (or refuse) the credential, before any I/O.
+        validate_request_blocks(request, self)
+        api_key = self._api_key()
+        body = self._build_body(request)
+        # The non-streaming pin stays in _build_body (complete()'s response
+        # shape depends on it); the streaming override flips exactly this one
+        # key. stream_options is deliberately not sent: it is an OpenAI-side
+        # extension several compatible gateways reject, and the usage frame it
+        # requests could not cross the ``str`` contract anyway.
+        body["stream"] = True
+        async for line in self._stream_lines(
+            self._with_query(self._chat_path),
+            body,
+            headers=self._headers(api_key),
+            request_timeout=request.timeout,
+            secrets=(api_key,),
+        ):
+            if not line.startswith("data:"):
+                continue
+            payload = line[len("data:") :].strip()
+            if not payload or payload == "[DONE]":
+                if payload == "[DONE]":
+                    break
+                continue
+            try:
+                frame = json.loads(payload)
+            except ValueError:
+                continue
+            if not isinstance(frame, dict):
+                continue
+            choices = frame.get("choices")
+            if not isinstance(choices, list) or not choices:
+                continue
+            choice = choices[0] if isinstance(choices[0], dict) else {}
+            delta = choice.get("delta")
+            if not isinstance(delta, dict):
+                continue
+            content = delta.get("content")
+            if isinstance(content, str) and content:
+                yield content
+
     def _with_query(self, path: str) -> str:
         """Append the fixed query string (Azure's ``api-version``) if any.
 
@@ -315,6 +389,9 @@ class OpenAICompatibleProvider(HttpModelProvider):
             "messages": [{"role": m.role, "content": m.content} for m in request.messages],
             "max_tokens": request.max_tokens,
             "temperature": request.temperature,
+            # Non-streaming for :meth:`complete` — its parser reads one JSON
+            # object. :meth:`stream` flips this key after building; it is the
+            # one caller whose response shape is the SSE stream itself.
             "stream": False,
         }
         if request.stop:

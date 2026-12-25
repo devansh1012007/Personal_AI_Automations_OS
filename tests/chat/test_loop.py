@@ -28,17 +28,24 @@ What is pinned here
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
 
 from paa.chat.context_bundle import build_context_bundle
-from paa.chat.loop import ChatLoop, ChatReply, render_chat_prompt
+from paa.chat.loop import ChatLoop, ChatReply, ProviderChatModel, render_chat_prompt
 from paa.chat.session import ChatSessionJournal, text_sha256
 from paa.config import ChatSettings, ContextSettings
 from paa.core.errors import PaaError
 from paa.core.types import EventType
 from paa.ledger.events import canonical_json
+from paa.models.base import (
+    CompletionRequest,
+    CompletionResponse,
+    ModelProvider,
+    ModelTier,
+)
 from paa.pipelines.base import (
     InvalidCallParamsError,
     PipelineStatus,
@@ -418,6 +425,120 @@ class TestStreaming:
         assert r.status == PipelineStatus.COMPLETED.value
         assert r.reply == USER_TURN_1
         assert deltas == []
+
+
+class _StreamingFakeProvider(ModelProvider):
+    """A registry-shaped provider whose stream yields real deltas.
+
+    ``complete`` answers a *different* body than ``stream`` does, so each
+    test below can tell which path the seam actually took: deltas reading
+    "real deltas" mean stream; text reading "the complete() body" would mean
+    the native stream was skipped.
+    """
+
+    @property
+    def name(self) -> str:
+        return "fake-sse"
+
+    @property
+    def tier(self) -> ModelTier:
+        return ModelTier.LOCAL
+
+    @property
+    def model(self) -> str:
+        return "fake"
+
+    async def complete(self, request: CompletionRequest) -> CompletionResponse:
+        return CompletionResponse(
+            text="the complete() body",
+            model="fake",
+            prompt_tokens=3,
+            completion_tokens=5,
+            provider=self.name,
+        )
+
+    async def healthcheck(self) -> bool:
+        return True
+
+    async def stream(self, request: CompletionRequest) -> AsyncIterator[str]:
+        yield "real "
+        yield "deltas"
+
+
+class _PlainFakeProvider(ModelProvider):
+    """A registry-shaped provider that keeps the base one-chunk stream."""
+
+    @property
+    def name(self) -> str:
+        return "fake-plain"
+
+    @property
+    def tier(self) -> ModelTier:
+        return ModelTier.LOCAL
+
+    @property
+    def model(self) -> str:
+        return "fake"
+
+    async def complete(self, request: CompletionRequest) -> CompletionResponse:
+        return CompletionResponse(
+            text="the whole body at once",
+            model="fake",
+            prompt_tokens=3,
+            completion_tokens=5,
+            provider=self.name,
+        )
+
+    async def healthcheck(self) -> bool:
+        return True
+
+
+class TestProviderChatModelNativeStreaming:
+    """The registry adapter's reply: real deltas when the provider streams."""
+
+    async def test_a_natively_streaming_provider_feeds_its_real_deltas(self) -> None:
+        model = ProviderChatModel(_StreamingFakeProvider())
+        deltas: list[str] = []
+
+        async def on_delta(delta: str) -> None:
+            deltas.append(delta)
+
+        reply = await model.reply("hi", on_delta=on_delta)
+
+        assert deltas == ["real ", "deltas"]
+        assert reply.text == "real deltas"
+        # The stream contract carries text only, so the token count is the
+        # chars/4 approximation the echo path uses — stated in the seam, not
+        # pretended to be the provider's own usage.
+        assert reply.tokens_used == max(1, int(len("real deltas") / 4))
+
+    async def test_a_provider_without_a_stream_override_keeps_the_chunking(self) -> None:
+        model = ProviderChatModel(_PlainFakeProvider())
+        deltas: list[str] = []
+
+        async def on_delta(delta: str) -> None:
+            deltas.append(delta)
+
+        reply = await model.reply("hi", on_delta=on_delta)
+
+        assert "".join(deltas) == reply.text == "the whole body at once"
+        assert len(deltas) > 1
+        # The fallback path keeps the exact usage accounting from complete().
+        assert reply.tokens_used == 8
+
+    async def test_no_sink_means_complete_and_no_deltas_for_either_shape(self) -> None:
+        streaming = ProviderChatModel(_StreamingFakeProvider())
+        plain = ProviderChatModel(_PlainFakeProvider())
+
+        streamed = await streaming.reply("hi", on_delta=None)
+        plain_reply = await plain.reply("hi", on_delta=None)
+
+        # No sink, no stream: the seam falls back to complete() and its exact
+        # usage even for a provider that streams natively.
+        assert streamed.text == "the complete() body"
+        assert streamed.tokens_used == 8
+        assert plain_reply.text == "the whole body at once"
+        assert plain_reply.tokens_used == 8
 
 
 class TestTheProfileCeiling:

@@ -171,8 +171,10 @@ class SkillDispatcher(Protocol):
 
 #: Delta size for models without a native token stream. Chunking a finished
 #: reply is a transport presentation, not a claim about the provider: the
-#: ledger records the final reply either way, and per-token SSE plumbing is
-#: a provider concern this wave does not own.
+#: ledger records the final reply either way. Providers whose adapter
+#: overrides :meth:`paa.models.base.ModelProvider.stream` feed real deltas
+#: instead — this chunking is the fallback that keeps every other adapter
+#: (and every host-supplied model) streaming-shaped without one.
 _DELTA_CHARS: Final = 12
 
 #: The echo reply's fact-note cap. The note exists so the deterministic
@@ -414,9 +416,12 @@ class ProviderChatModel:
     """A registry provider behind the chat seam.
 
     ``ChatSettings.model`` names a registry row; ``build_provider``
-    constructs it and this class adapts it. Streaming chunks the finished
-    reply (see the module constant) — the ledger records the final reply
-    either way, and per-token provider streaming is not this wave's surface.
+    constructs it and this class adapts it. A provider whose adapter
+    overrides :meth:`paa.models.base.ModelProvider.stream` — the
+    openai-compatible SSE parse and the ollama NDJSON parse — streams its
+    real deltas to the sink as they arrive from the wire; every other
+    provider keeps the finished-reply chunking (see :data:`_DELTA_CHARS`).
+    The ledger records the final reply either way.
     """
 
     def __init__(self, provider: ModelProvider, *, max_tokens: int = 1024) -> None:
@@ -428,6 +433,25 @@ class ProviderChatModel:
             messages=(Message(role="user", content=prompt),),
             max_tokens=self._max_tokens,
         )
+        if on_delta is not None and _streams_natively(self._provider):
+            # The provider streams the real completion: forward each chunk as
+            # it lands. One honest accounting trade, stated rather than
+            # hidden: the neutral stream contract yields ``str`` chunks only,
+            # so this path cannot see the provider's own usage frame — the
+            # reply's token count is the same chars/4 approximation the echo
+            # path uses (:data:`_ECHO_CHARS_PER_TOKEN`), completion text
+            # only. A surface that wants the provider's exact accounting
+            # turns streaming off (``ChatSettings.streaming``), which routes
+            # the reply through ``complete()`` below and its parsed usage
+            # unchanged.
+            parts: list[str] = []
+            async for chunk in self._provider.stream(request):
+                parts.append(chunk)
+                await on_delta(chunk)
+            text = "".join(parts)
+            return ChatReply(
+                text=text, tokens_used=max(1, int(len(text) / _ECHO_CHARS_PER_TOKEN))
+            )
         response = await self._provider.complete(request)
         text = response.text
         for start in range(0, len(text), _DELTA_CHARS):
@@ -438,6 +462,20 @@ class ProviderChatModel:
             text=text,
             tokens_used=response.prompt_tokens + response.completion_tokens,
         )
+
+
+def _streams_natively(provider: ModelProvider) -> bool:
+    """Whether ``provider`` overrides the base stream with a real token stream.
+
+    The base default awaits ``complete()`` and yields the whole body as one
+    chunk — useful as a *contract* (every provider is stream-callable) but
+    not as a stream: handing it to the path above would show the operator
+    nothing until the reply was finished, then replay it in one piece.
+    Identity against the base implementation is the honest test — an adapter
+    that overrides feeds deltas as they arrive; one that does not gets the
+    chunking fallback and its exact usage accounting.
+    """
+    return type(provider).stream is not ModelProvider.stream
 
 
 def build_chat_model(settings: ChatSettings) -> ChatModel:

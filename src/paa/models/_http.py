@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import math
 import time
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Never
@@ -522,6 +523,73 @@ class HttpModelProvider(ModelProvider):
             await asyncio.sleep(delay)
 
         raise AssertionError("unreachable: the retry loop always returns or raises")
+
+    async def _stream_lines(
+        self,
+        path: str,
+        body: dict[str, Any],
+        *,
+        headers: dict[str, str] | None = None,
+        request_timeout: float | None = None,
+        secrets: tuple[str | None, ...] = (),
+    ) -> AsyncIterator[str]:
+        """POST ``body`` as JSON and yield the response body's lines as they land.
+
+        The streaming counterpart of :meth:`_post_json` for providers whose
+        endpoint answers incrementally (SSE ``data:`` frames, NDJSON). The same
+        failure discipline applies — every failure mode collapses to
+        :class:`ModelUnavailableError`, and the error body is redacted before it
+        reaches the exception — with one deliberate difference: **one attempt**,
+        no transport retry. A retry is only safe while no delta has been
+        delivered to the caller; once the body has begun, a second attempt
+        would duplicate output the caller has already shown. The chat seam's
+        resilience layer
+        (:class:`~paa.tui.chat.resilience.ResilientChatModel`) already owns
+        exactly that distinction — it retries a model failure only when no
+        delta was emitted — so this helper fails fast and lets that layer
+        decide. An incremental endpoint that accepts a request but stalls
+        mid-body is the one failure shape the transport-retry loop could never
+        have made safe, so nothing is lost.
+
+        The timeout stays httpx's per-chunk read budget: an SSE body that
+        arrives one token at a time resets it at every frame, which is the
+        correct shape for a stream (the opt-in whole-call bound
+        :attr:`call_timeout` is deliberately *not* applied here — a legitimate
+        long generation would outlive any whole-call budget a caller sane for
+        a one-shot completion would pick).
+        """
+        client = await self._http()
+        url = f"{self._base_url}{path}"
+        effective_timeout = request_timeout if request_timeout is not None else self._timeout
+        try:
+            async with client.stream(
+                "POST",
+                url,
+                json=body,
+                headers=headers or {},
+                timeout=effective_timeout,
+            ) as response:
+                if response.status_code >= 400:
+                    raw = (await response.aread()).decode("utf-8", "replace")
+                    raise ModelUnavailableError(
+                        f"model endpoint returned HTTP {response.status_code}",
+                        provider=self.name,
+                        url=self._safe_url(url),
+                        status_code=response.status_code,
+                        body_excerpt=redact(raw[:400], *secrets),
+                    )
+                async for line in response.aiter_lines():
+                    yield line
+        except httpx.TimeoutException as exc:
+            raise _request_timeout_error(
+                self.name, self._safe_url(url), effective_timeout
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise ModelUnavailableError(
+                f"could not reach the model endpoint: {type(exc).__name__}",
+                provider=self.name,
+                url=self._safe_url(url),
+            ) from exc
 
     @staticmethod
     def _body_text(response: httpx.Response) -> str:

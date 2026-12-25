@@ -14,9 +14,13 @@ is derived from what the provider adapters demonstrably implement *today*, and
 every one of them is ``statically-verified`` — provable by reading this
 codebase — rather than ``declared`` (a claim this code cannot check):
 
-* ``streaming`` — false. No adapter overrides ``ModelProvider.stream``; the
-  base default yields one chunk, and the openai/ollama request bodies pin
-  ``"stream": False`` outright.
+* ``streaming`` — true for the adapters whose ``stream()`` parses an
+  incremental wire format (openai-compatible SSE, ollama NDJSON); false for
+  the rest, whose ``stream`` is the base default (one chunk after the full
+  completion) and whose request bodies pin ``"stream": False``. The
+  base-yield-one-chunk default keeps ``stream`` callable on every adapter —
+  the fact says whether the chunks *arrive* incrementally, not whether the
+  method answers.
 * ``structured_output`` — true. Every adapter translates
   ``request.json_schema`` (openai ``response_format``, ollama ``format``,
   gemini ``responseSchema``, anthropic ``tools``/``tool_choice``, echo
@@ -153,7 +157,13 @@ def descriptor_digest(descriptor: ProviderDescriptor) -> str:
 def _capability_profile(spec: ProviderSpec) -> dict[str, bool]:
     """The nine §8.2 facts for one registry row, per the module table."""
     return {
-        "streaming": False,
+        # Exactly the adapters that override ModelProvider.stream with an
+        # incremental wire parse (see the module table): the openai-compatible
+        # family reads SSE ``data:`` frames; the ollama adapter reads NDJSON.
+        # Adding a streaming adapter means adding its kind here AND the
+        # adapter's own stream() override — the fact is only provable when
+        # both exist.
+        "streaming": spec.kind in ("openai", "ollama"),
         "structured_output": True,
         "tool_calling": False,
         "parallel_tool_calls": False,
