@@ -19,9 +19,9 @@ is unavailable, exactly the degrade-never-raise posture every factory in
 from __future__ import annotations
 
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -58,10 +58,33 @@ from paa.storage.relational.base import RelationalBackend
 
 if TYPE_CHECKING:
     from paa.chat.extensions import ChatExtensionSurface
+    from paa.chat.work_tools import ChatWorkTools
 
 __all__ = ["ChatService", "DeltaSink", "TurnResult"]
 
 log = structlog.get_logger(__name__)
+
+
+def _routed_dispatcher(work: ChatWorkTools, skills: SkillDispatcher) -> SkillDispatcher:
+    """One dispatcher over two doors: work-tool names to the coder door.
+
+    The work door's names are a closed set built at wiring time, so the
+    routing is a set membership check, not a registry read: a name the
+    coder catalogue holds runs the coder gate order (policy, confirm,
+    coder journal), every other name falls through to the skills door
+    unchanged — the USA pipeline, its own policy legs, its own journal
+    rows. One ``@use-skill`` convention, two vocabularies behind it, the
+    routing stated in exactly one place.
+    """
+
+    async def dispatch(
+        name: str, args: Mapping[str, Any], /, *, session_id: uuid.UUID
+    ) -> str:
+        if name in work.tool_names:
+            return await work.dispatch(name, args, session_id=session_id)
+        return await skills(name, args, session_id=session_id)
+
+    return dispatch
 
 #: The streaming surface: an async callback per reply delta. ``None`` means
 #: "collect nothing, just give me the final reply" — the ledger records the
@@ -89,7 +112,20 @@ class TurnResult:
     skill_calls: tuple[str, ...] = ()
     """The capabilities this turn ran through the extension surface
     (C8.4), in call order — the tool-call audit lives on the TOOL_CALL_*
-    lineages; this is the caller-facing summary of what the turn used."""
+    lineages; this is the caller-facing summary of what the turn used. On
+    a failed turn this carries the calls *attempted* before the failure
+    (a dispatch refusal raises out of the turn), so the surface can name
+    the skill that was in flight."""
+
+    skill_outcomes: tuple[tuple[str, str], ...] = ()
+    """``(skill, outcome)`` per dispatched call, in call order — the
+    outcome is ``"completed"`` or ``"failed""
+    (:func:`~paa.chat.loop.skill_call_outcome`, read off the rendered
+    result the door returned). A call that failed *as a skill* (a refusal
+    or invalid output rendered as a failed result) is visible here even
+    on an otherwise-completed turn — the status surfaces render these so
+    a failed tool call never hides behind a successful conversation."""
+
     session_name: str | None = None
     """The name this turn's completion gave the session (#62): set only when
     auto naming fired on *this* turn (the session's first completed turn,
@@ -114,6 +150,7 @@ class ChatService:
         signals: SignalRepository | None = None,
         context_provider: ContextProvider | None = None,
         extensions: ChatExtensionSurface | None = None,
+        work_tools: ChatWorkTools | None = None,
     ) -> None:
         self._ledger = ledger
         self._db = db
@@ -136,6 +173,11 @@ class ChatService:
         # The extension surface (C8.4): ``None`` keeps the turn exactly
         # what it always was — no capability section, no skill door.
         self._extensions = extensions
+        # The work-tools door (issue #64, M3): ``None`` keeps the work half
+        # of the catalogue away from chat — no workspace, no fs/shell/git
+        # tools offered or dispatched. The door carries its own policy and
+        # confirm; this service only routes names to it.
+        self._work_tools = work_tools
 
     @classmethod
     def from_runtime(
@@ -351,6 +393,10 @@ class ChatService:
         # mid-turn by another surface cannot change what this turn's
         # model was told exists — and the dispatcher is the surface's
         # own policy/sandbox/journal door, never a raw registry handle.
+        # The work-tools door (issue #64, M3) rides the same snapshot
+        # rule: its catalogue lines join the prompt's one capabilities
+        # section, and its names route to the coder gate order before
+        # the skills door sees them.
         skill_dispatcher: SkillDispatcher | None = None
         capability_lines: tuple[str, ...] = ()
         if self._extensions is not None:
@@ -360,6 +406,13 @@ class ChatService:
             capability_lines = tuple(
                 render_capability_lines(await self._extensions.capability_catalogue())
             )
+        if self._work_tools is not None:
+            work = self._work_tools
+            capability_lines = (*capability_lines, *work.capability_lines())
+            if skill_dispatcher is None:
+                skill_dispatcher = work.dispatch
+            else:
+                skill_dispatcher = _routed_dispatcher(work, skill_dispatcher)
         facade = ChatTurnFacade(
             session_id=session_id,
             turn_id=turn_id,
@@ -398,6 +451,17 @@ class ChatService:
     @property
     def settings(self) -> ChatSettings:
         return self._settings
+
+    @property
+    def work_tools(self) -> ChatWorkTools | None:
+        """The workspace-bound coder door, when the host bound one (M3).
+
+        Read-only introspection; the door itself is the mutable handle
+        (its ``bind_confirm`` is the surface's late-binding point). The
+        service routes dispatch to it by name inside :meth:`send` — this
+        property is how a surface finds the door to bind a prompt to.
+        """
+        return self._work_tools
 
     async def session_record(self, session_id: uuid.UUID) -> ChatSessionRecord | None:
         return await session_record(self._ledger, session_id)
@@ -454,4 +518,9 @@ class ChatService:
             bundle_tokens=int(metrics.get("bundle_tokens", 0)),
             token_ceiling=int(metrics.get("token_ceiling", 0)),
             skill_calls=tuple(metrics.get("skill_calls", ())),
+            skill_outcomes=tuple(
+                pair
+                for pair in metrics.get("skill_outcomes", ())
+                if isinstance(pair, tuple) and len(pair) == 2
+            ),
         )

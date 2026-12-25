@@ -85,7 +85,7 @@ from paa.tui.chat.errors import (
     microcopy,
 )
 from paa.tui.chat.journal import Journal, journal_for_home
-from paa.tui.chat.render import TerminalSanitizer, truncate_cells
+from paa.tui.chat.render import TerminalSanitizer, tools_note, truncate_cells
 from paa.tui.chat.screens import (
     ChatScreen,
     ConsoleScreen,
@@ -486,6 +486,11 @@ class ChatApp(App[None]):
     #console-skills-title { padding: 0 1; color: $session; }
     #console-forks { padding: 0 1; color: $foreground-muted; }
     #console-status { padding: 0 1; color: $foreground; }
+    #tool-confirm-title { padding: 0 1; color: $trust; text-style: bold; }
+    #tool-confirm-tool, #tool-confirm-reason, #tool-confirm-args, #tool-confirm-keys {
+        padding: 0 1; color: $foreground;
+    }
+    #tool-confirm-keys { color: $foreground-muted; }
     """
 
     COMMANDS: ClassVar[set[type[Provider] | Callable[[], type[Provider]]]] = {
@@ -686,11 +691,54 @@ class ChatApp(App[None]):
             model=self._wiring.settings.model,
             policy=self.policy_mode,
         )
+        # The work-tools door (issue #64, M3): when the host bound a
+        # workspace, this surface owns the ASK half of the coder gate
+        # order — the modal is the late-bound confirm. Unbound doors keep
+        # the loop's deny default; the binding only exists on an
+        # interactive surface that can actually answer.
+        work = self._wiring.service.work_tools
+        if work is not None:
+            work.bind_confirm(self._confirm_tool_call)
         if self._start_on_console:
             # ``paa chat --console``: the operator asked for loop management
             # first — push the console over the chat screen, exactly as the
             # binding does, and let Esc climb back to the conversation.
             self._show(ConsoleScreen())
+
+    async def _confirm_tool_call(
+        self, tool: str, args: dict[str, Any], reason: str
+    ) -> bool:
+        """The work door's ASK, answered by a modal (the typed-consent shape).
+
+        The turn runs as a plain asyncio task on the app's loop (not a
+        Textual worker), so the answer is bridged by hand:
+        ``push_screen`` with a dismissal callback resolves an ordinary
+        future the dispatch coroutine awaits — ``push_screen_wait``
+        itself would refuse to run outside a worker. The args reach the
+        modal through the ledger's own redaction vocabulary (never the
+        raw values), the same rule the TOOL_CALL rows follow. A
+        shutdown-cancelled turn unwinds through this await into the
+        door's shielded FAILED row.
+        """
+        from paa.coder.journal import args_preview_redacted
+        from paa.tui.chat.screens import ToolConfirmModal
+
+        loop = asyncio.get_running_loop()
+        answer: asyncio.Future[bool] = loop.create_future()
+
+        def _answer(value: bool | None) -> None:
+            if not answer.done():
+                answer.set_result(bool(value))
+
+        self.push_screen(
+            ToolConfirmModal(
+                tool=tool,
+                reason=reason,
+                args_preview=args_preview_redacted(tool, args),
+            ),
+            callback=_answer,
+        )
+        return await answer
 
     async def on_unmount(self) -> None:
         """Drain the detached turn before the app and its runtime are torn down."""
@@ -1091,23 +1139,39 @@ class ChatApp(App[None]):
                 f"recalled {len(result.recalled_fact_ids)} fact(s) · signals "
                 f"{len(result.signal_ids)} · budget {result.bundle_tokens}/"
                 f"{result.token_ceiling} tokens"
+                f"{tools_note(result.skill_calls, result.skill_outcomes, completed=True)}"
             )
+            # One ring row per dispatched tool call (issue #64: a turn that
+            # used tools is visible in the journal, not only in the ledger
+            # TOOL_CALL_* lineages) — the same shape the plain loop journals.
+            for name, outcome in result.skill_outcomes:
+                self.journal.log(
+                    "chat.tool_call",
+                    skill=name,
+                    outcome=outcome,
+                    turn_id=result.turn_id,
+                )
             self.journal.log(
                 "chat.turn_completed",
                 session_id=str(self._session_id),
                 turn_id=result.turn_id,
                 recalled=len(result.recalled_fact_ids),
                 tokens=result.tokens_consumed,
+                tools=len(result.skill_calls),
             )
             self._announce("assistant reply ready", result.reply[:80])
         else:
             chat.stream.finalize_streaming("")
-            self.system_line(f"✗ turn failed — {result.error or 'unknown reason'}")
+            self.system_line(
+                f"✗ turn failed — {result.error or 'unknown reason'}"
+                f"{tools_note(result.skill_calls, result.skill_outcomes, completed=False)}"
+            )
             self.journal.log(
                 "chat.turn_failed",
                 session_id=str(self._session_id),
                 turn_id=result.turn_id,
                 reason=result.error,
+                tools=len(result.skill_calls),
             )
 
     def _make_sink(self) -> Any:

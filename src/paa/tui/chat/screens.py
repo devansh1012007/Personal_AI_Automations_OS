@@ -1597,3 +1597,52 @@ class ConsoleScreen(Screen[None]):
             f"activated {activation.skill_name} v{activation.version} "
             f"({activation.provider}){pipeline_note} — EXTENSION_ACTIVATED recorded"
         )
+
+
+class ToolConfirmModal(ModalScreen[bool]):
+    """One ASK: a chat work tool wants to run — the operator decides here.
+
+    The coder policy routes every mutating (or rule-flagged) call through
+    its ASK outcome; the chat door holds no UI of its own, so the surface
+    binds this modal as the door's confirm callback
+    (``ChatWorkTools.bind_confirm``). The modal shows the tool, the
+    policy's reason, and the ledger's own redacted args preview — never
+    the raw values, the same rule the ``TOOL_CALL_*`` rows follow — and
+    answers with the keyboard: ``y`` allows, ``n``/Escape refuses.
+    Dismissal is the typed answer, so ``push_screen_wait`` resolves to
+    exactly one bool.
+    """
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("y", "approve", "allow", priority=True),
+        Binding("n", "refuse", "deny", priority=True),
+        Binding("escape", "refuse", "deny", priority=True),
+    ]
+
+    def __init__(self, *, tool: str, reason: str, args_preview: str) -> None:
+        super().__init__()
+        self._tool = tool
+        self._reason = reason
+        self._args_preview = args_preview
+
+    def compose(self) -> ComposeResult:
+        yield VerticalScroll(
+            Static(Text("TOOL CONFIRMATION", style="bold"), id="tool-confirm-title"),
+            Static(Text(self._tool, style="bold"), id="tool-confirm-tool"),
+            Static(
+                Text(self._reason or "the session's policy asks for confirmation"),
+                id="tool-confirm-reason",
+            ),
+            Static(Text(self._args_preview), id="tool-confirm-args"),
+            Static(
+                Text("y — allow   n / Esc — deny", style="dim"),
+                id="tool-confirm-keys",
+            ),
+            id="tool-confirm-body",
+        )
+
+    def action_approve(self) -> None:
+        self.dismiss(True)
+
+    def action_refuse(self) -> None:
+        self.dismiss(False)

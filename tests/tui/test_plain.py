@@ -235,6 +235,8 @@ class _HealedByNewService:
             tokens_consumed=1,
             bundle_tokens=0,
             token_ceiling=0,
+            skill_calls=(),
+            skill_outcomes=(),
         )
 
 
@@ -390,6 +392,8 @@ class _StreamShapeService:
             tokens_consumed=1,
             bundle_tokens=0,
             token_ceiling=0,
+            skill_calls=(),
+            skill_outcomes=(),
         )
 
 
@@ -623,7 +627,9 @@ def _turn_result(fact_id: str) -> SimpleNamespace:
         recalled_fact_ids=(fact_id,),
         signal_ids=(),
         bundle_tokens=0,
-        token_ceiling=0,
+        skill_calls=(),
+            skill_outcomes=(),
+            token_ceiling=0,
     )
 
 
@@ -875,6 +881,58 @@ def test_conversation_logging_is_quieted_unless_debugging(
 
 
 # ---------------------------------------------------------------------------
+# Issue #64, M1: /details names the tools the last turn ran — with
+# per-call status on ``full`` — and the failed-turn note names the attempted
+# call. Same helper as the TUI's system line (render.tools_note), so the
+# two surfaces cannot disagree about what a tool-using turn looks like.
+# ---------------------------------------------------------------------------
+
+
+class _ToolUsingService:
+    """A service whose completed turn ran two tools, one of which failed."""
+
+    async def create_session(self) -> uuid.UUID:
+        return uuid.uuid4()
+
+    async def send(self, session_id: Any, text: str, on_delta: Any = None) -> Any:
+        return SimpleNamespace(
+            turn_id="turn-tools",
+            status=PipelineStatus.COMPLETED.value,
+            reply="done",
+            error=None,
+            recalled_fact_ids=(),
+            signal_ids=(),
+            tokens_consumed=1,
+            bundle_tokens=0,
+            token_ceiling=0,
+            skill_calls=("greeter", "echo"),
+            skill_outcomes=(("greeter", "completed"), ("echo", "failed")),
+        )
+
+
+class _ToolRefusingService:
+    """A service whose turn died mid-dispatch on the first tool call."""
+
+    async def create_session(self) -> uuid.UUID:
+        return uuid.uuid4()
+
+    async def send(self, session_id: Any, text: str, on_delta: Any = None) -> Any:
+        return SimpleNamespace(
+            turn_id="turn-refused",
+            status=PipelineStatus.FAILED.value,
+            reply="",
+            error="PermissionDeniedError: missing ['PERM_SANDBOX_RUN']",
+            recalled_fact_ids=(),
+            signal_ids=(),
+            tokens_consumed=1,
+            bundle_tokens=0,
+            token_ceiling=0,
+            skill_calls=("greeter",),
+            skill_outcomes=(),
+        )
+
+
+# ---------------------------------------------------------------------------
 # Session naming (#62): /rename, /naming, /new <name>, the boot --name, the
 # named /sessions listing, and the auto-naming note — the plain surface's
 # half of the feature the TUI carries.
@@ -921,9 +979,115 @@ class _NamingService:
             signal_ids=(),
             tokens_consumed=1,
             bundle_tokens=0,
+            skill_calls=(),
+            skill_outcomes=(),
             token_ceiling=0,
             session_name=named_this_turn,
         )
+
+
+class _ToolRefusingService:
+    """A service whose turn died mid-dispatch on the first tool call."""
+
+    async def create_session(self) -> uuid.UUID:
+        return uuid.uuid4()
+
+    async def send(self, session_id: Any, text: str, on_delta: Any = None) -> Any:
+        return SimpleNamespace(
+            turn_id="turn-refused",
+            status=PipelineStatus.FAILED.value,
+            reply="",
+            error="PermissionDeniedError: missing ['PERM_SANDBOX_RUN']",
+            recalled_fact_ids=(),
+            signal_ids=(),
+            tokens_consumed=1,
+            bundle_tokens=0,
+            token_ceiling=0,
+            skill_calls=("greeter",),
+            skill_outcomes=(),
+        )
+
+
+def test_details_names_the_turns_tool_calls_with_status(
+    loop_thread: Any,
+) -> None:
+    """/details carries the tools segment; ``full`` lists per-call status."""
+    chat, out = _chat_with_output(loop_thread, _ToolUsingService())
+    chat._session_id = uuid.uuid4()
+
+    chat._run_turn("use the tools")
+
+    chat._dispatch_slash("/details")
+    rendered = out.getvalue()
+    assert "tools 2 (greeter, echo: failed)" in rendered
+
+    chat._dispatch_slash("/details full")
+    rendered = out.getvalue()
+    assert "▸ tool greeter — completed" in rendered
+    assert "▸ tool echo — failed" in rendered
+    # One journal row per dispatched call, with its outcome.
+    tool_rows = [row for row in chat._journal.ring if row.get("event") == "chat.tool_call"]
+    assert [(row.get("skill"), row.get("outcome")) for row in tool_rows] == [
+        ("greeter", "completed"),
+        ("echo", "failed"),
+    ]
+    assert any(
+        row.get("event") == "chat.turn_completed" and row.get("tools") == 2
+        for row in chat._journal.ring
+    )
+
+
+def test_a_failed_turn_names_the_attempted_tool(loop_thread: Any) -> None:
+    """A refusal raises out of the dispatch: the failure note names the call."""
+    chat, out = _chat_with_output(loop_thread, _ToolRefusingService())
+    chat._session_id = uuid.uuid4()
+
+    chat._run_turn("use the tools")
+
+    rendered = out.getvalue()
+    assert "✗ turn failed — PermissionDeniedError" in rendered
+    assert "tools 1 attempted (greeter)" in rendered
+
+    chat._dispatch_slash("/details full")
+    rendered = out.getvalue()
+    assert "▸ tool greeter — attempted (turn failed)" in rendered
+
+
+class _FakeDoor:
+    """The work door surface run() touches: the late-bound confirm."""
+
+    def __init__(self) -> None:
+        self.confirm: Any = None
+
+    def bind_confirm(self, confirm: Any) -> None:
+        self.confirm = confirm
+
+
+class _DoorAwareService:
+    """create_session works; the service exposes a work-tools door."""
+
+    def __init__(self) -> None:
+        self.work_tools = _FakeDoor()
+
+    async def create_session(self) -> uuid.UUID:
+        return uuid.uuid4()
+
+    async def list_sessions(self) -> list[Any]:
+        return []
+
+
+def test_run_binds_the_plain_consent_to_the_work_door(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A workspace-bound wiring means the plain loop owns the ASK half:
+    run() binds its y/N read as the door's confirm before serving turns."""
+    service = _DoorAwareService()
+    chat = _chat(loop_thread, service)
+    _feed(monkeypatch, ["/quit"])
+
+    chat.run()
+
+    assert service.work_tools.confirm == chat._confirm_tool_call
 
 
 def _out(chat: PlainChat) -> str:
@@ -987,6 +1151,34 @@ def test_plain_boot_name_is_spent_on_the_session(
     chat.run()
 
     assert service.created_with == "boot name"
+
+
+def test_the_plain_consent_reads_y_and_n(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bound read answers the ASK: y/yes allow, anything else (and an
+    unreadable prompt) refuses — a prompt that cannot be answered must
+    not silently approve."""
+    chat = _chat(loop_thread, _DoorAwareService())
+
+    async def ask(answer: str | None) -> bool:
+        if answer is None:
+            monkeypatch.setattr(
+                "builtins.input",
+                lambda *_a, **_k: (_ for _ in ()).throw(EOFError),
+            )
+        else:
+            _feed(monkeypatch, [answer])
+        return await chat._confirm_tool_call("bash", {"command": "ls"}, "ask mode")
+
+    assert asyncio.run_coroutine_threadsafe(ask("y"), loop_thread).result(10)
+    assert asyncio.run_coroutine_threadsafe(ask("yes"), loop_thread).result(10)
+    assert not asyncio.run_coroutine_threadsafe(ask("n"), loop_thread).result(10)
+    assert not asyncio.run_coroutine_threadsafe(ask(""), loop_thread).result(10)
+    assert not asyncio.run_coroutine_threadsafe(ask(None), loop_thread).result(10)
+    out = chat._console.file.getvalue()
+    assert "bash wants to run" in out
+    assert "allow? [y/N]" in out
 
 
 def test_plain_naming_shows_and_switches_the_mode(
