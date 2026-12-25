@@ -111,7 +111,7 @@ subprocess backend (`sandbox/base.py:26`).
   `diagnose()` probes the daemon and reports whether the requested runtime is
   actually registered, whether the daemon is reachable, and whether the image
   the sandbox would run is present. Refuses `open`
-  (`docker_backend.py:1037`): the plumbing is known but would ship untested
+  (`docker_backend.py:1048`): the plumbing is known but would ship untested
   (no daemon on the dev machine; the suite exercises the backend behind the
   `_exec` seam). `--user` is derived from the workspace's
   owner, and the workspace path is translated through
@@ -267,7 +267,7 @@ enforcement (ADR-0009); heartbeat liveness with miss tolerance
 
 - Duplex sessions are subprocess-only for now: Docker, WSL and dry-run refuse
   `open` loudly (unbuildable/untestable on the hosts this repo can run —
-  `docker_backend.py:1037`, `wsl_backend.py:272`, `dryrun_backend.py:127`);
+  `docker_backend.py:1048`, `wsl_backend.py:272`, `dryrun_backend.py:127`);
   the base `run_within` refuses for them accordingly.
 - Subprocess sandbox cannot enforce `allow_network` or filesystem confinement
   beyond the cwd jail (`sandbox/base.py:72`, `sandbox/base.py:629`).

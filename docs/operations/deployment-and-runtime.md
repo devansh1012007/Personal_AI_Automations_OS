@@ -43,8 +43,8 @@ Programmatic: `Runtime.build()` (`src/paa/runtime.py:1395`):
    (`runtime.py:1354`).
 
 CLI one-shot commands build a `Runtime`, do one thing, print, and close
-(`cli/main.py:118`). `paa serve` builds one `Runtime`, starts the `Daemon` and
-FastAPI app over it (`cli/main.py:794`).
+(`cli/main.py:127`). `paa serve` builds one `Runtime`, starts the `Daemon` and
+FastAPI app over it (`cli/main.py:803`).
 
 ## Daemon loops
 
@@ -141,7 +141,7 @@ All state under `PAA_HOME` (default `~/.paa`, outside the repo):
 ## Health / observability
 
 - `paa doctor` reports live backends and sandbox isolation level
-  (`cli/main.py:316`).
+  (`cli/main.py:325`).
 - `GET /health` returns backend type names and open task count
   (`api/app.py:71`).
 - `src/paa/observability/` (logging, metrics, tracing, runs) is wired into

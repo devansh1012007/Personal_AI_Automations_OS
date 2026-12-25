@@ -94,7 +94,7 @@ Everything else in this document is plumbing around those two.
    "build the *host boundary* MCP needs, then wire it".
 2. **The `Sandbox` ABC cannot express a conversation.** `run()` returns a *total* outcome
    (`SandboxResult`) and closes stdin (`stdin=asyncio.subprocess.DEVNULL` in the Docker
-   backend, `src/paa/sandbox/docker_backend.py:1404`). An MCP stdio server is a duplex pipe held open for the
+   backend, `src/paa/sandbox/docker_backend.py:1415`). An MCP stdio server is a duplex pipe held open for the
    life of a session. **This is the single hardest blocker and the reason the plan leads
    with a sandbox refactor rather than with a tool registry.**
 3. **gVisor is not actually deployed here.** `runsc` is installed but not
@@ -154,8 +154,8 @@ Requires: `runsc` installed **and registered with the Docker daemon**
 
 `DockerSandbox` already does exactly this and already reports honestly: the runtime it
 requests comes from the configuration
-(`src/paa/sandbox/docker_backend.py:270-276`), and the isolation level it reports is
-`VM` only when that runtime is confirmed present (`src/paa/sandbox/docker_backend.py:382-393`).
+(`src/paa/sandbox/docker_backend.py:274-280`), and the isolation level it reports is
+`VM` only when that runtime is confirmed present (`src/paa/sandbox/docker_backend.py:386-397`).
 **No code change needed for L1** — it needs a host that is actually configured.
 
 ### L2 — Namespace + cgroup hardening (already in `DockerSandbox._build_args`)
