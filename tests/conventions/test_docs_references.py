@@ -158,17 +158,17 @@ PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
     ("docs/modules/observability.md", "runtime.py:1132", "async def _persist_run_telemetry("),
     # The extensibility re-audit's own evidence.
     (
-        "docs/plans and audits/flexability-audit.md",
+        "docs/plans-and-audits/flexability-audit.md",
         "src/paa/runtime.py:703",
         "async def submit(",
     ),
     (
-        "docs/plans and audits/flexability-audit.md",
+        "docs/plans-and-audits/flexability-audit.md",
         "src/paa/runtime.py:813",
         "async def run(",
     ),
     (
-        "docs/plans and audits/flexability-audit.md",
+        "docs/plans-and-audits/flexability-audit.md",
         "src/paa/marketplace/installer.py:272",
         "_gate_smoke_test",
     ),

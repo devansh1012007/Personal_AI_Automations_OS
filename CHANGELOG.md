@@ -14,6 +14,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
 - `paa tui`: command errors are shown in the error colour without literal `[red]` tags, and a failed
   `drive` now shows its error (#118).
 
+### Changed
+
+- Docs deduplication: `docs/plans and audits/` is renamed to `docs/plans-and-audits/` (no spaces);
+  the stale `MCP_AND_PLUGINS.md` snapshot in it is replaced by a redirect note to the maintained
+  `docs/MCP_AND_PLUGINS.md`; `docs/plans/archive/w6-w7-w9-legacy-copy.md` is deleted in favour of
+  `docs/plans/archive/w6-w7-w9.md`; the frozen `audit/consolidated.csv` snapshot is deleted in
+  favour of the live `docs/Audit/remediation/findings-ledger.csv` (#99).
+
 ### Fixed
 
 - `paa record run` looks a bare harness name up on your `PATH` when the sandbox cannot find it
