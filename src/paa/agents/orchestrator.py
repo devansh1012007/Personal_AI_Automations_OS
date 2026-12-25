@@ -1217,6 +1217,15 @@ class ChiefOrchestrator:
         ``EXECUTING``. That is the release path agreeing with the phase map
         in ``ledger/replay.py`` instead of asserting a phase the task had
         not reached.
+
+        A release that leaves the task open also re-admits it (#206): the
+        lineage is re-queued onto the ``orchestrator:core`` stream through
+        the same guarded primitive the boot sweep uses, so a queue-driven
+        daemon resumes the task without a human running ``paa run`` or
+        restarting the process. A rejection ends the lineage (``BLOCKED``
+        is terminal) and re-queues nothing; with no queue wired the release
+        is an event and nothing more — the explicit run doors remain the
+        only resume path. See :meth:`_readmit_lineage`.
         """
         asserted: dict[str, str] | None = None
         if approver is not None:
@@ -1265,7 +1274,100 @@ class ChiefOrchestrator:
             attempt=state.attempts,
             discriminator=question.discriminator,
         )
-        return await project(self._ledger, correlation_id)
+        released = await project(self._ledger, correlation_id)
+        # The release is the ledger's truth; the re-queue below is derived
+        # state, and the order is the invariant (event first, side effect
+        # second). Only an open lineage has work left to re-admit: a refusal
+        # — or a caller-pinned terminal resume phase — ends it here.
+        if not released.is_terminal:
+            await self._readmit_lineage(released, gate=question.discriminator)
+        return released
+
+    async def _readmit_lineage(self, released: TaskProjection, *, gate: str | None) -> None:
+        """Re-queue a gate-released lineage so an ambient daemon resumes it.
+
+        #206's defect was this method's absence: the daemon's only work
+        intake is the ``orchestrator:core`` stream (``daemon.py``'s claim
+        loop), and the message that carried a task in is acked the moment
+        the run parks — a run that parks on ``AWAITING_HUMAN`` returns
+        *normally*, so the ack always fires. ``HUMAN_GATE_CLEARED`` recorded
+        the human's ruling but nothing turned the release back into work,
+        and a gate-cleared task sat at its resume phase until a human ran
+        ``paa run`` or the daemon restarted (the boot sweep re-queues open
+        lineages).
+
+        This is the second half of the release contract, and it mirrors the
+        boot sweep's own re-queue (``ledger/recovery.py``'s ``_requeue``):
+        the payload is the same shape minus ``recovered`` — a gate release
+        is a human's decision, not a crash — plus the ``gate`` discriminator
+        naming the question that was answered, so an operator reading the
+        queue knows which ruling re-admitted the lineage.
+
+        The primitive is ``requeue_if_absent`` (T-306, both shipped
+        backends): a lineage a *still-live* message already drives is not
+        given a second one, which is what keeps a release that races a
+        redelivery from driving the task twice. A requeuer without the
+        guarded method — a test double; the ``Requeuer`` protocol only
+        promises ``enqueue`` — keeps the raw enqueue contract, the same
+        fallback the boot sweep keeps. Failure is logged and non-fatal: the
+        ledger already holds the release, and the next boot sweep re-derives
+        the message (``recovery.py``'s own documented safety net).
+
+        A queue-less orchestrator — no backend wired, most unit-test and
+        hand-wired constructions — reads nothing here: the release is a
+        no-op beyond the event, and the explicit run doors (``paa run``,
+        API ``run:true``) remain the only resume path.
+        """
+        if self._queue is None:
+            return
+        from paa.storage.queue.base import StreamName
+
+        payload: dict[str, Any] = {
+            "correlation_id": released.correlation_id,
+            "resume_phase": released.phase.value,
+            "resume_step_index": released.current_step_index,
+            "gate": gate,
+        }
+        if released.session_id:
+            payload["session_id"] = released.session_id
+        # ``Any`` on purpose: the queue is injected untyped, and the guarded
+        # form is an optional capability resolved structurally — the same
+        # probe the boot sweep uses (``ledger/recovery.py``), so an
+        # enqueue-only test double falls back to the raw contract instead of
+        # an isinstance against a queue class this module stays decoupled
+        # from.
+        queue: Any = self._queue
+        requeue_if_absent: Any = getattr(queue, "requeue_if_absent", None)
+        try:
+            if requeue_if_absent is not None:
+                message = await requeue_if_absent(
+                    StreamName.ORCHESTRATOR_CORE, payload,
+                    correlation_id=released.correlation_id,
+                )
+                if message is None:
+                    log.info(
+                        "orchestrator.gate_requeue_suppressed",
+                        correlation_id=released.correlation_id,
+                        reason="a live queue message already drives this lineage",
+                    )
+                    return
+            else:
+                await queue.enqueue(
+                    StreamName.ORCHESTRATOR_CORE, payload,
+                    correlation_id=released.correlation_id,
+                )
+        except Exception as exc:
+            log.error(
+                "orchestrator.gate_requeue_failed",
+                correlation_id=released.correlation_id,
+                error=str(exc),
+            )
+            return
+        log.info(
+            "orchestrator.gate_requeued",
+            correlation_id=released.correlation_id,
+            gate=gate,
+        )
 
     async def record_correction(
         self, correlation_id: CorrelationId | uuid.UUID, correction: str

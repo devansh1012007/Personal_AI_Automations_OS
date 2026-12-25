@@ -99,7 +99,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Root cause: the "known-stale references" note was written before the 0036+ ADRs landed and was never updated; the note now itself contains stale references.
 - Trigger: another audit agent (W5) reported "ADR-0001/0003 missing" — the report is explained by docs/adr/README.md:74-81 (deliberate index-only rows, decisions recorded in README + source `SPEC DEVIATION` citations; ROADMAP cross-cutting Docs item tracks the debt).
 - Expected: one consistent statement of which ADR bodies exist.
-- Actual: adr/README current; AGENTS.md + docs/README.md stale; 15 broken relative links from the index table; ADR numbers 0048/0049 have no file, no index row, and no reservation note (unlike 0027, reserved at docs/adr/README.md:84-90).
+- Actual: adr/README current; AGENTS.md + docs/README.md stale; 15 broken relative links from the index table; ADR numbers 0048/0049 have no file, no index row, and no reservation note (unlike 0027, reserved at docs/adr/README.md:85-91).
 - Impact: minor navigation breakage; audit noise; the stale lists erode trust in the "known-stale" section's purpose.
 - Recommended fix: update AGENTS.md:323-325 and docs/README.md:144; render index-only rows as plain text (not links) or write the bodies; add a reservation note for 0048/0049 or reuse them.
 - Missing test: none needed for the disclosed state (the link checker below covers it); a test asserting the three "existence list" statements agree with `ls docs/adr` would have caught the stale copies.
