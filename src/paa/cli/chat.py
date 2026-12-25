@@ -21,7 +21,8 @@ and this module is the seam that picks the front-end:
 * ``--model`` names a registry row for the turn model; ``echo`` (the default)
   is offline and deterministic, so a chat demo needs no network and no key.
 * ``--theme`` names a palette the chat app renders through (W9B-4, polish
-  roadmap §2): one of the builtins (``default``, ``high-contrast``, ``light``)
+  roadmap §2): one of the builtins (``default``, ``high-contrast``, ``light``,
+  ``dracula``, ``paper``, ``solarized-dark``)
   or a ``PAA_HOME/themes/<name>.toml`` override. The name is resolved to
   :class:`paa.tui.theme.Theme` **before the runtime is built** — a theme typo
   costs a lookup, not a boot (the ``--session`` rule) — and the loaded theme
@@ -222,9 +223,10 @@ def _check_model(settings: Settings) -> None:
 def resolve_theme_option(name: str | None) -> Theme:
     """The ``--theme`` door lookup, shared by ``paa chat`` and ``paa tui``.
 
-    ``None`` (the flag absent) is the shipped default palette — visually
-    identical to the pre-theme literals, which the regression pin in
-    ``tests/tui/test_theme.py`` holds. A name resolves through
+    ``None`` (the flag absent) falls back to the persisted palette
+    ``PAA_CHAT__THEME`` (issue #61's ``/theme save`` key) before the shipped
+    default — the ``--model`` precedence shape: the flag wins over the key,
+    the key wins over the default. A name resolves through
     :func:`paa.tui.theme.resolve_theme` against ``PAA_HOME`` (a per-user
     ``themes/<name>.toml`` wins over a builtin, loudly: the loaded theme's
     ``source`` names the file). A name that does not resolve — unknown, or a
@@ -239,10 +241,16 @@ def resolve_theme_option(name: str | None) -> Theme:
     from paa.config import get_settings
     from paa.tui.theme import DEFAULT_THEME, ThemeError, resolve_theme
 
+    settings = get_settings()
+    if name is None:
+        # The persisted key is read through the same settings shape every
+        # other PAA_CHAT__* key uses — a blank value is "not persisted",
+        # same as ``None``.
+        name = settings.chat.theme or None
     if name is None:
         return DEFAULT_THEME
     try:
-        return resolve_theme(name, home=get_settings().home)
+        return resolve_theme(name, home=settings.home)
     except ThemeError as exc:
         # The loader's message embeds the raw --theme value; escaped so the
         # refusal prints it literally instead of interpreting (or crashing
@@ -355,7 +363,9 @@ def chat(
         None,
         "--theme",
         help="Palette the chat app renders through — a builtin (default, "
-        "high-contrast, light) or a PAA_HOME/themes/<name>.toml override. "
+        "high-contrast, light, dracula, paper, solarized-dark) or a "
+        "PAA_HOME/themes/<name>.toml override. /theme switches it live; "
+        "PAA_CHAT__THEME persists a choice. "
         "F2 still toggles the high-contrast escape hatch.",
     ),
 ) -> None:

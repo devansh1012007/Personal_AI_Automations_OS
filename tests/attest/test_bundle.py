@@ -236,7 +236,9 @@ class TestTwoPhaseWrite:
         manifest still says ``started`` — nothing silently upgrades it."""
         from paa.attest import bundle as attest_bundle
 
-        def _explode(workspace: Path, since: str | None) -> dict[str, object]:
+        def _explode(
+            workspace: Path, since: str | None, redactor: object = None
+        ) -> dict[str, object]:
             raise RuntimeError("the producer died")
 
         monkeypatch.setattr(attest_bundle, "_git_facts", _explode)
@@ -582,7 +584,9 @@ class TestRebuildGuard:
         leaves ``started``, and rebuilding over it is the recovery."""
         from paa.attest import bundle as attest_bundle
 
-        def _explode(workspace: Path, since: str | None) -> dict[str, object]:
+        def _explode(
+            workspace: Path, since: str | None, redactor: object = None
+        ) -> dict[str, object]:
             raise RuntimeError("the producer died")
 
         out = tmp_path / "bundle"
