@@ -135,11 +135,12 @@ it — a report that overstates recovery is worse than none (ADR-0054's rule).
 | multi-file `apply_patch` | one optional `effect` key cannot carry a spec per touched file, so a multi-file patch mints no effect (in-session `PatchJournal` undo unaffected) | `src/paa/coder/fs_write_tools.py:271` |
 | external effects (API calls, MCP tools, messages, migrations) | scope-out by design (A-002): the report names the effect and its owner; a correction is a new, separately authorized action | `src/paa/effects/rollback.py:104` (the `irreversible` status word) |
 
-### Deferred, tracked: the facade door
+### Deferred, tracked: the doors without capture seams
 
 | Surface | Why zero effects | Follow-up |
 |---|---|---|
 | the `coder.tool-loop` path (`paa pipeline run coder.tool-loop`) | the facade builds its tool journal ctx **without the capture seam** (`_journal_ctx_for` constructs `ToolCtx` with no effect and no manifest fields, `src/paa/coder/pipeline.py:657`), so the same tools classified above mint nothing on this path — undo claims hold on the direct loop, not here | W1-IMPL-01 D7 follow-up 1 (the Wave-2 wiring ticket); classified `deferred` in `DEFERRED_CLASSIFICATIONS` (`src/paa/effect_classification.py:324`); the guard refuses a deferred row keyed by a tool name, so `deferred` cannot silence the guard |
+| the chat work-tools door (`paa chat --workspace`, issue #64) | the door journals `TOOL_CALL_*` rows and runs the coder gate order (deny-wins, PLAN-refuses-mutating, ASK confirm), but its dispatch builds `ToolCtx` without the capture seam (`src/paa/chat/work_tools.py`), so the same classified tools mint nothing on this path — undo claims hold on the direct loop, not the conversation | Wave-2 chat wiring ticket: route the door's ctx-build through the same capture seam as the direct loop; classified `deferred` in `DEFERRED_CLASSIFICATIONS` (`src/paa/effect_classification.py:345`) |
 
 ### The two-layer truth (door vs manifest layer)
 

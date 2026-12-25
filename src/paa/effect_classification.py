@@ -342,6 +342,26 @@ DEFERRED_CLASSIFICATIONS: Final[Mapping[str, DeferredClassification]] = (
                     "capture seam as the direct loop"
                 ),
             ),
+            # The chat work-tools door (issue #64): the same classified
+            # tools are reachable from a chat turn when the host binds a
+            # workspace, but the door's dispatch builds its ToolCtx
+            # without the capture seam (paa/chat/work_tools.py constructs
+            # ToolCtx with pre/post/patch intents only — no effect, no
+            # manifest fields), so nothing on this path mints a
+            # compensable effect and undo claims hold on the direct loop.
+            "chat work-tools door": DeferredClassification(
+                reason=(
+                    "the chat work-tools door (paa/chat/work_tools.py) "
+                    "journals TOOL_CALL_* rows and runs the coder gate "
+                    "order, but builds its ToolCtx without the capture "
+                    "seam — the same tools classified above mint nothing "
+                    "on this path, exactly the facade door's gap"
+                ),
+                follow_up=(
+                    "Wave-2 chat wiring ticket: route the door's ctx-build "
+                    "through the same capture seam as the direct loop"
+                ),
+            ),
         }
     )
 )
