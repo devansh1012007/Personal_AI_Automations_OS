@@ -66,3 +66,15 @@ existing open PRs by the owner are never modified by us.
 - ruff/mypy: as above (mypy full-src before push)
 - Status block: `PYTHONPATH=src .venv/bin/python scripts/status.py --write`
 - PR view checks: `$GH pr view <n> --json statusCheckRollup,mergeStateStatus`
+
+## Recovery record (2026-12-25, orchestrator)
+Sandbox recycled after wave-0 was pushed: local worktrees/venvs lost; ops branch + all 9
+investigation reports + 9 briefs were safe on origin (commit 8946c4b3). Recovery done:
+re-clone at /home/z/my-project/work/Personal_AI_Automations_OS (persistent location),
+9 worktrees at /home/z/my-project/work/wt/issue-NN on canonical fix/NN-slug branches cut
+from main @ cdf85402, per-worktree venv (uv, 3.12, .[dev]) rebuilt, identity
+devansh1012007 set per worktree, token remote configured, gh CLI now persistent at
+/home/z/my-project/tools/bin/gh. Implementation wave (wave 1) starts now in batches of 3.
+Main moved f06d8a7f -> cdf85402 between recycle (PRs #247-#251 merged: issues #93/#98/#99/#100/#88 closed).
+Baseline from pre-recycle session still valid for f06d8a7f; new baseline for cdf85402: ruff 0, mypy 0
+verified by each PR's CI (gate minimal job). Lesson applied: agents push every milestone immediately.
