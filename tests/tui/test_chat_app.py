@@ -19,11 +19,14 @@ import dataclasses
 import json
 import time
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from dotenv import dotenv_values
+from rich.cells import cell_len
 from rich.text import Text
 from textual.strip import Strip
 from textual.widgets import Static
@@ -1371,6 +1374,122 @@ async def test_utility_screen_refresh_failure_is_reported_without_killing_the_tu
             and row.get("operation") == operation
             for row in app.journal.ring
         )
+
+
+# ---------------------------------------------------------------------------
+# Issue #122, modal half: the /context provenance lines and the fact-detail
+# sibling lines preview statements through the shared truncate_cells — the
+# old ``statement[:60]`` measured codepoints, so a 40-codepoint CJK
+# statement (80 display cells) was "under the bound" and served whole,
+# and anything longer was hard-cut at 60 codepoints = 120 cells, with no
+# ellipsis marking the cut at all. The intended change is pinned here:
+# cut at 59 cells + "…", not by codepoints.
+# ---------------------------------------------------------------------------
+
+
+class _CJKFactRepository:
+    """FactRepository stand-in serving one CJK fact for every id.
+
+    ``show_context`` reads ``get_fact`` for the ids the last turn recalled;
+    the packer then carries the statement into the bundle the modal renders
+    from. The CJK statement is what the display-cell bound has to survive.
+    """
+
+    def __init__(self, db: Any) -> None:
+        self._db = db
+
+    async def get_fact(self, fact_id: str) -> Any:
+        return SimpleNamespace(
+            id=fact_id,
+            statement="界" * 40,
+            confidence=1.0,
+            importance=0.9,
+            domain="semantic",
+        )
+
+
+async def test_context_provenance_previews_cjk_statements_by_display_cells(
+    paa_home: Path,
+    db: Database,
+    ledger: LedgerStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The /context modal's provenance line is ≤ 60 cells, not 60 codepoints."""
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        monkeypatch.setattr("paa.tui.chat.app.FactRepository", _CJKFactRepository)
+        app._last_result = SimpleNamespace(
+            # A real turn's ceiling — a 0 budget would evict every fact from
+            # the reconstructed bundle before the modal ever rendered it.
+            recalled_fact_ids=("fact-cjk",), turn_id="turn-1", token_ceiling=4096
+        )
+        await app.show_context()
+        await pilot.pause()
+
+        provenance = _static_text(app.screen.query_one("#context-provenance", Static))
+        line = next(text for text in provenance.splitlines() if "▸" in text)
+        statement = line.rsplit("  ", 1)[1]
+        assert cell_len(statement) <= 60
+        assert statement.endswith("…")
+        # 29 CJK glyphs + the ellipsis — never all 40 the codepoint slice kept.
+        assert statement.count("界") <= 30
+
+
+class _SiblingFactRepository:
+    """FactRepository stand-in serving one CJK sibling for the one signal."""
+
+    def __init__(self, db: Any) -> None:
+        self._db = db
+
+    async def supersession_chain(self, fact_id: str) -> list[str]:
+        return []
+
+    async def facts_by_source_signal(self, signal_id: str) -> list[Any]:
+        return [SimpleNamespace(id="sib-" + "0" * 20, statement="界" * 40)]
+
+
+async def test_fact_detail_sibling_lines_preview_cjk_statements_by_display_cells(
+    paa_home: Path,
+    db: Database,
+    ledger: LedgerStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fact-detail modal's sibling line is ≤ 60 cells, not 60 codepoints."""
+    stamp = datetime(2026, 1, 1, tzinfo=UTC)
+    fact = SimpleNamespace(
+        id="fact-1",
+        statement="a short fact",
+        confidence=1.0,
+        initial_confidence=1.0,
+        importance=0.9,
+        domain="semantic",
+        use_count=3,
+        created_at=stamp,
+        last_queried_at=stamp,
+        source_signal_id="signal-1",
+    )
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        monkeypatch.setattr("paa.tui.chat.app.FactRepository", _SiblingFactRepository)
+        await app.open_fact_detail(fact)
+        await pilot.pause()
+
+        lineage = _static_text(app.screen.query_one("#fact-lineage", Static))
+        line = next(text for text in lineage.splitlines() if "sib-" in text)
+        statement = line.rsplit("  ", 1)[1]
+        assert cell_len(statement) <= 60
+        assert statement.endswith("…")
+        assert statement.count("界") <= 30
+
+
+# ---------------------------------------------------------------------------
+# Main (post-divergence): draft crash-safety (#126) and transcript export
+# tests, kept verbatim from the merge — same file, same append point.
+# ---------------------------------------------------------------------------
 
 
 def _draft_path(home: Path) -> Path:
