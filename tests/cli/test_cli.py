@@ -1922,3 +1922,51 @@ class TestRunRollupVisibility:
         assert result.exit_code == 0
         assert "phase: COMMITTED" in result.stdout
         assert "phase: COMMITTED (" not in result.stdout
+
+
+class TestTaskRollupDryRun:
+    """#87, the task door: a dry-run-backend run says so beside the phase.
+
+    The offline plan's step normally runs on the subprocess backend and
+    prints the patch; on the dry-run backend nothing executes and the
+    canned success carries the same patch text, so the run reaches
+    COMMITTED through the same validation — and the rollup word
+    ``dry-run`` beside the phase is the only thing distinguishing it from
+    real execution. That is exactly the silent failure #87 names.
+    """
+
+    def test_a_dry_run_backend_task_commits_with_the_rollup_word(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from paa.sandbox.dryrun_backend import DryRunSandbox
+
+        _patch_offline_plan(monkeypatch)
+        monkeypatch.setenv("PAA_SANDBOX__BACKEND", "dryrun")
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+        # The canned stdout is what the real step would print, so the
+        # validator sees the same artifact the subprocess run produces.
+        canned = (
+            "--- /dev/null\n"
+            "+++ b/summary.txt\n"
+            "@@ -0,0 +1 @@\n"
+            "+notes: three items\n"
+        )
+        original_init = DryRunSandbox.__init__
+
+        def _init(self: DryRunSandbox, **kwargs: Any) -> None:
+            kwargs.setdefault("stdout", canned)
+            original_init(self, **kwargs)
+
+        monkeypatch.setattr(DryRunSandbox, "__init__", _init)
+
+        submit = runner.invoke(
+            app,
+            ["submit", "do a thing", "--agent", "worker", "--modality", "standard"],
+        )
+        assert submit.exit_code == 0, submit.stdout
+        cid = _extract_cid(submit.stdout)
+        result = runner.invoke(app, ["run", cid])
+        assert result.exit_code == 0, result.stdout
+        assert "phase: COMMITTED (dry-run)" in result.stdout

@@ -619,7 +619,20 @@ class WorkerCell(Agent):
                 "workspace_path": workspace,
             },
             latency_ms=result.duration_ms,
-            telemetry={"peak_rss_mb": result.peak_rss_mb},
+            # #87: the backend fact rides the success path because the
+            # success path is exactly where a dry-run step is
+            # indistinguishable from real execution — the DryRunSandbox
+            # answers a canned ``exit_code=0`` and the run reads as
+            # committed work all the way to MUTATION_COMMITTED unless this
+            # fact survives the trip to the ledger's step rows.
+            telemetry={
+                "peak_rss_mb": result.peak_rss_mb,
+                "backend": result.backend,
+                # ``.name`` (``"NONE"``), not ``.value`` (an int enum):
+                # the observe bundle already records the level by name, and
+                # the ledger payload below keeps only string facts.
+                "isolation_level": result.isolation_level.name,
+            },
         )
 
     def _command_for(self, step: dict[str, Any]) -> list[str]:
