@@ -268,7 +268,7 @@ class EventType(str, enum.Enum):
     # -- chat sessions + memory consults (W4, ADR-0046 pattern) ------------
     # Chat-session events are the audit record of what the conversational
     # loop did (SPEC 2 §3.1 C4.2). They are *informational*, never
-    # lifecycle: all eight map to `_NO_PHASE_CHANGE` in ledger/replay.py
+    # lifecycle: all nine map to `_NO_PHASE_CHANGE` in ledger/replay.py
     # and none of them enters TERMINAL_EVENTS. A chat session is not a
     # task lineage — it moves no phase, closes nothing, and the boot
     # sweep skips a chat-only lineage the way it skips a coder-only one
@@ -290,7 +290,28 @@ class EventType(str, enum.Enum):
     # to hold raw input verbatim. No payload carries the exact key
     # `fact_id` (plural `fact_ids` only): `apply_tier_event` folds any
     # event naming a scalar `fact_id` into tier state.
+    #
+    # CHAT_SESSION_NAMED (#62) is the session *name*, not a turn and never
+    # message text: display metadata the way `scope`/`mandate_ref` are —
+    # bounded free text, capped by the chat journal's own name budget —
+    # plus a `source` of "user" (an operator set or renamed it) or
+    # "model" (the auto-title path named it). A session still has no
+    # table of its own (ADR-0064): the name is one more event on the
+    # session's own lineage, folded by the session fold, last name wins.
+    # Idempotency: attempt 0 and discriminator `session-named:<sha12>`, so
+    # re-setting the same name dedupes while distinct names are distinct
+    # rows — the lineage keeps the naming history, append-only.
     CHAT_SESSION_STARTED = "CHAT_SESSION_STARTED"
+    # Session naming (#62, ADR-0064): a session's display name is one more row
+    # on the session's own lineage, not a column on a second store. The row is
+    # informational like every other chat row (no phase moves, never terminal,
+    # the sweep still skips the lineage); its payload carries the bounded name
+    # and its source ("user" or "model"); the fold's last-wins read makes a
+    # rename the append it has to be. The discriminator names the rename
+    # (``named:<name_id>``), never the name's text — the caller mints the id
+    # the way the service mints a turn id, so two renames are two rows and a
+    # re-delivered append of one rename dedupes under the ADR-0008 key.
+    CHAT_SESSION_NAMED = "CHAT_SESSION_NAMED"
     CHAT_SESSION_ENDED = "CHAT_SESSION_ENDED"
     CHAT_TURN_PROPOSED = "CHAT_TURN_PROPOSED"
     CHAT_TURN_COMPLETED = "CHAT_TURN_COMPLETED"

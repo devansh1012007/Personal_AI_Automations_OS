@@ -168,6 +168,7 @@ TYPE_CHECKING_CLASSES: dict[str, str] = {
     "paa.agents.invocation": "E",
     "paa.agents.orchestrator": "C",
     "paa.chat.extensions": "E",
+    "paa.chat.naming": "E",
     "paa.chat.service": "C",
     "paa.cli.acp": "C",
     "paa.cli.attest": "E",
@@ -259,6 +260,10 @@ TYPE_CHECKING_NOTES: dict[str, str] = {
         "names paa.sandbox.base and paa.validation.ast_scanner for the "
         "constructor's annotation-only seams, both already on the module's "
         "import path by other routes: -5.1 ms"
+    ),
+    "paa.chat.naming": (
+        "names paa.chat.loop.ChatModel for the naming policy's model seam, "
+        "which paa.chat.service imports at runtime anyway: ~0 ms"
     ),
     "paa.pipelines.packages": (
         "names paa.sandbox.base and paa.validation.ast_scanner for the "

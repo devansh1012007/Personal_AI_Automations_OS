@@ -1110,6 +1110,10 @@ class MCPServer:
         sessions = [
             {
                 "session_id": str(record.session_id),
+                # The session's display name (#62): ``None`` for a session
+                # nobody named — the harness's one scannable handle on the
+                # lineage, folded from the newest CHAT_SESSION_NAMED row.
+                "name": record.name,
                 "created_at": (
                     record.created_at.isoformat() if record.created_at is not None else None
                 ),

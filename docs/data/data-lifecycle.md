@@ -53,7 +53,7 @@ append-only. The only "mutation" of the head row is the upsert in
   resets `completed_steps` to steps before `restored_step_index`
   (`ledger/replay.py:267`).
 - `TASK_ABANDONED` closes a lineage that exceeded `max_delivery_attempts`
-  (`recovery.py:1169`).
+  (`recovery.py:1167`).
 - There is no explicit "delete a task" operation; ledger rows are append-only.
 
 ### Failure halfway through
@@ -64,7 +64,7 @@ append-only. The only "mutation" of the head row is the upsert in
 - `RecoveryEngine.boot_sweep()` replays open lineages, reconciles the workspace
   against `hot_serving_recovery_marks`, restores drift (`STATE_ROLLBACK_
   TRIGGERED`), re-queues resumable phases, parks `AWAITING_HUMAN`
-  (`recovery.py:1032`).
+  (`recovery.py:1478`).
 
 ### Can a retry cause duplication?
 Idempotency keys (`SHA-256(correlation_id|event_type|attempt|discriminator)`)
@@ -239,7 +239,7 @@ provided by ledger idempotency, not the queue.
 
 `Settings` is built once (`get_settings()`, `lru_cache`d, `config.py:526`).
 `.env` is read from CWD at construction; provider API keys resolved via
-`dotenv_value` without touching `os.environ` (`config.py:1578`). `PAA_HOME`
+`dotenv_value` without touching `os.environ` (`config.py:1604`). `PAA_HOME`
 changes require `reset_settings_cache()`. `ensure_directories()` creates all
 state directories (`config.py:1525-1529`).
 

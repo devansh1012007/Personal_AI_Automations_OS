@@ -50,7 +50,7 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
   (`tests/thread/test_crash_truth.py:102`). What remains: no test kills *inside* preparation —
   between `TASK_REQUESTED` and the queue enqueue, or mid-manifest-walk of the workspace
   checkpoint — so the fault itself is covered only indirectly through the sweep-level requeue
-  pins. The class-6 single-flight work (`src/paa/ledger/recovery.py:1296`) closed the
+  pins. The class-6 single-flight work (`src/paa/ledger/recovery.py:1297`) closed the
   double-drive leg of this window, not the preparation kill itself.
 - **Decision (documented):** **resume** — the boot sweep re-queues open lineages and the run
   continues from its checkpoint; on workspace drift the decision is **reconcile** by rollback
@@ -178,7 +178,7 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
 - **Fault (verbatim):** "concurrent recovery sweeps and sweep-lock behavior."
 - **Coverage: PINNED.** Wave 0 called this the clearest gap (no sweep lock existed); wave 3
   closed both legs: `boot_sweep` is single-flight under a TTL lease row `lock:sweep:boot`
-  (`src/paa/ledger/recovery.py:1296`), and the requeue is idempotent on every substrate —
+  (`src/paa/ledger/recovery.py:1297`), and the requeue is idempotent on every substrate —
   `recovery.py` `_requeue` calls the queue layer's `requeue_if_absent` through the guarded
   attribute read (`src/paa/ledger/recovery.py:2018`; the call site at
   `src/paa/ledger/recovery.py:2021`), so a live queue message for the lineage suppresses
