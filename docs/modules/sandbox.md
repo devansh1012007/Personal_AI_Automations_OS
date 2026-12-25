@@ -136,27 +136,57 @@ subprocess backend (`sandbox/base.py:26`).
   so there is no child to talk to — a fake session would be plausible-looking
   lies in both directions.
 
+### Windows isolation trade-offs — and the backend for untrusted skills (#88)
+
+gVisor cannot exist on Windows, so the honest question on a Windows host is
+*which of the three runnable backends an untrusted skill should get*. The
+answer, in one table — the same table the fallback warning points at
+(`sandbox/__init__.py:240`):
+
+| Backend (`backend=`) | Isolation level | Mechanism (what actually enforces) | Strength for untrusted skills | Requirements | Recommended? |
+|---|---|---|---|---|---|
+| `subprocess` — what `auto` degrades to when nothing stronger answers | PROCESS (`subprocess_backend.py:1120`) | Windows Job Object memory caps + kill-on-job-close (`subprocess_backend.py:130`), workspace cwd jail, env allowlist, mandatory AST pre-scan — **no filesystem, network or syscall boundary** | Weak: same kernel, same OS user, same network stack as the runtime — "a guard against a confused agent, not a hostile one" (`subprocess_backend.py:33`) | none — always healthy (`subprocess_backend.py:1123`) | No — the loud fallback, not a choice |
+| `wsl` | NAMESPACE (`wsl_backend.py:306`) | a real Linux kernel inside the WSL2 lightweight VM: `unshare` PID/mount/net namespaces, `ulimit` caps, host filesystem reachable only through `/mnt/c` (`wsl_backend.py:10`) | Strong: a *different kernel* and real namespaces; a kernel exploit inside the distro still defeats it — not gVisor | `wsl.exe` on PATH and a distro that answers the probe (`wsl_backend.py:385`) | **Yes — when WSL2 is installed** |
+| `docker` | NAMESPACE; VM when `runsc` is registered (`docker_backend.py:449`) | container: cap-drop ALL, no-new-privileges, read-only rootfs, pids-limit, cgroups; under `runsc`, gVisor intercepts the syscall boundary | Strongest: namespaces + cgroups + seccomp; under `runsc` the only syscall-interception containment on any host (`sandbox/base.py:91`) | docker CLI + an answering daemon + the image (`docker_backend.py:652`) | **Yes — when a daemon is present; `runsc` is the strongest option anywhere** |
+
+**For untrusted skills, configure `backend="wsl"` or `backend="docker"`**
+(`config.py:553`): WSL2 is the Windows-native answer — nothing to run but a
+distro — Docker is the deployment answer, and Docker with
+`container_runtime="runsc"` is the strongest of the three wherever a `runsc`
+runtime is registered. Job objects are what `auto` falls back to when neither
+stronger backend answers its healthcheck, and that fallback is loud —
+`sandbox.weak_isolation_selected` names the caps that landed, states they are
+weaker than the WSL2/Docker backends and points here (`sandbox/__init__.py:240`) —
+but a warning is not a boundary, and nothing proves containment for a *hostile*
+workload: the policy layer should require
+`sandbox.isolation_level.is_real_containment` (`sandbox/base.py:99`) before
+routing high-risk skills.
+
 ### `sandbox/__init__.py` — factory
 `get_sandbox(settings)`: explicit backend returned without healthcheck
 (operator wants loud failure); `"auto"` walks order (docker, wsl, subprocess)
 and takes first healthy; unreachable fallback raises `RuntimeError`
-(subprocess always healthy) (`:100`).
+(subprocess always healthy) (`:260`).
 
 The `auto` walk, as measured (it is the laptop default, which makes its
 rules the containment posture most runs actually get):
 
 - the preference order is the module constant `_AUTO_ORDER`
-  `("docker", "wsl", "subprocess")` (`:74`) — strongest containment first:
+  `("docker", "wsl", "subprocess")` (`:78`) — strongest containment first:
   Docker (possibly gVisor) before WSL2 namespaces before a bare host process,
   a constant rather than a comment so the walk and the ranking it implies
   cannot drift apart;
 - auto **prefers the container backend where the probe says healthy** —
-  each candidate is probed in order (`:136`) and the first healthy one is
+  each candidate is probed in order (`:220`) and the first healthy one is
   taken, so a stopped Docker daemon is skipped by evidence, not assumed
   away;
 - auto **never fails, it degrades — loudly**: landing on PROCESS-level
-  isolation emits `sandbox.weak_isolation_selected` naming the backend, the
-  isolation level and ADR-0006 (`:143`), because a caller that requires real
+  isolation emits `sandbox.weak_isolation_selected`
+  (`sandbox/__init__.py:240`) naming the backend, the isolation level, the caps
+  that actually landed (Job Objects on Windows, the sampled watchdog
+  elsewhere) and the remediation — the impact field states the caps are
+  weaker than the WSL2/Docker backends and points at the Windows trade-off
+  table above (#88) — because a caller that requires real
   containment must check `sandbox.isolation_level.is_real_containment`
   (`sandbox/base.py:99`) rather than assume the factory would have refused —
   the factory's contract is a warning, never an exception, and a silent
@@ -260,8 +290,9 @@ enforcement (ADR-0009); heartbeat liveness with miss tolerance
   `is_real_containment`.
 - Tests: `tests/sandbox/` (207 tests; `test_session.py` holds the duplex
   contract's 21, including the three C5.2 acceptance tests;
-  `test_auto_selection.py` holds the `auto` walk's six pins — the order, the
-  loud degradation, the explicit no-probe contract).
+  `test_auto_selection.py` holds the `auto` walk's pins — the order, the
+  loud degradation and its Windows job-objects caps naming (#88), the
+  explicit no-probe and no-warning contracts).
 
 ## Known gaps
 
