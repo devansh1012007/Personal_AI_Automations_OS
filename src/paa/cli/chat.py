@@ -8,7 +8,11 @@ and this module is the seam that picks the front-end:
 * The TUI lives behind a lazy import **and** an installed-module probe, because
   Textual is the ``[tui]`` extra, not a core dependency: without it the command
   says what to install (or to run ``--plain``) instead of dying with an
-  ``ImportError`` traceback.
+  ``ImportError`` traceback. The refusal's bracketed literals are escaped
+  before they reach the console — rich would otherwise read ``[tui]`` as a
+  markup tag and swallow it, rendering the hint as ``pip install 'paa'``
+  (issue #58) — and the hint names the container fix (rebuild the image; the
+  project's images carry the extra) because a pip install there is ephemeral.
 * ``--plain`` never imports :mod:`paa.tui.chat.app` at all
   (:mod:`paa.tui.chat.plain` is deliberately Textual-free), so the fallback
   works on a bare ``pip install paa``.
@@ -434,10 +438,21 @@ def chat(
     selected_theme = resolve_theme_option(theme)
 
     if importlib.util.find_spec("textual") is None:
+        # The extra's name is data, not markup: rich reads ``[tui]`` as a tag
+        # and swallows it, which rendered this hint as ``pip install 'paa'``
+        # — a command that installs nothing the hint promised (issue #58).
+        # The doctor's Textual row escapes the same literal
+        # (``src/paa/cli/main.py:1083-1100``). The hint also has to be honest
+        # in a container, where a pip install is ephemeral: the project's
+        # images carry the extra, so the fix there is a rebuild, and
+        # ``--plain`` needs no extra at all.
+        install = "pip install 'paa[tui]'"
         console.print(
-            "[red]the chat TUI needs Textual[/red] — install the [tui] extra: "
-            "pip install 'paa[tui]'. Or run [bold]paa chat --plain[/bold] for "
-            "the terminal-only surface, which needs nothing extra."
+            f"[red]the chat TUI needs Textual[/red] — install the {escape('[tui]')} extra: "
+            f"{escape(install)} on a host. In a container, rebuild the image (the "
+            "project's images carry the extra) or run "
+            "[bold]paa chat --plain[/bold] for the terminal-only surface, which "
+            "needs nothing extra."
         )
         raise typer.Exit(1)
 
