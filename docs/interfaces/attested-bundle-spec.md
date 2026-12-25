@@ -73,7 +73,13 @@ should be inspectable with `sha256sum` and a text editor.
     "value_b64": "…",
     "signed_over": "sha256 of the exact signed bytes"
   },
-  "notes": { "workspace": "/abs/path", "diff_since": null, "signing_secure": true }
+  "notes": { "workspace": "/abs/path", "diff_since": null, "signing_secure": true },
+  "redaction": {
+    "v": 1,
+    "schema": "paa-redaction-rules/1",
+    "rules": [ { "id": "aws-keys", "target": "transcript", "reason": "…" } ],
+    "omissions": [ { "rule": "aws-keys", "target": "transcript", "where": "run-1:stdout", "matches": 2 } ]
+  }
 }
 ```
 
@@ -81,12 +87,17 @@ The **chain** walks the six sections in the fixed order above. Step *i* is
 `sha256(canonical_json({prev, section, sha256}))` folding from `"genesis"`; the
 root is the last step. The **signature** is over the canonical JSON of the
 signed header: `schema`, `bundle_id`, `created_at`, `tool_version`, `sections`,
-`chain_root`, `blobs`, `notes` and `signature_claims`. `signed_over` is the
+`chain_root`, `blobs`, `notes`, `signature_claims` — plus `redaction` when the
+manifest carries one (see
+[“Explicit redaction before signing”](#explicit-redaction-before-signing-111)).
+`signed_over` is the
 SHA-256 of those exact bytes, and the stateless helpers in
 `paa.attest.format` dispatch strictly on the *signed* algorithm claim — an
 HMAC tag relabelled `ed25519` is never sent to the symmetric branch. The
 outer `algorithm`, `key_id` and `public_key_b64` copies are conveniences;
-`signature.claims` is the signed authority and the two must agree.
+`signature.claims` is the signed authority and the two must agree. The
+`redaction` block appears **only** when the operator supplied rules — a
+rule-less bundle keeps the pre-#111 signed shape, byte for byte.
 
 ## The sections
 
@@ -145,6 +156,7 @@ power-loss durability guarantee.
 | `signature` | The claim fields agree with the signed copies, `signed_over` reproduces the signed bytes, and the signature verifies under the declared algorithm with the embedded public key. | Any manifest edit after signing, including an algorithm downgrade. |
 | `key` | With `--trust <key>`: the embedded key **is** the pinned one. Without: reported `self-asserted`, never `trusted`. | A re-signed bundle from a different key. |
 | `expected-head` (P4-1, optional) | With `--expect-head <sha>`: the signed diff section's `git.head` **is** exactly the expected 40/64-hex commit sha — *a valid bundle for the wrong run is refused by name*. | A bundle from a different commit, a bundle whose git was absent, a non-sha expectation. |
+| `redaction` (#111, conditional) | Runs only when the manifest carries a signed `redaction` block: the version, schema tag, closed target vocabulary and omission ledger are all interpretable — every omission cites a declared rule. | An omission citing an undeclared rule, a target outside the vocabulary, a foreign schema tag. |
 
 **Integrity and origin are separate facts, on purpose.** A bundle re-signed by
 an attacker's key is *intact* (the signature covers exactly what was signed)
@@ -181,7 +193,7 @@ checks and warnings at read time; it is never a bundle field.
 | `0` | `VERIFIED` | Every door held and no caveat applies — no missing optional evidence, not T1-only. |
 | `1` | `INVALID` | A signature, schema, chain, digest or consistency check fails — including the hostile-input refusals: a malformed artifact gets a structured verdict, never a traceback. |
 | `2` | — (not a §6.3 state) | Usage/refusal exit at the attest and verify doors (`paa attest` sub-doors and the standalone `paa verify`): a malformed command line, an `attest build` refusal (the signing key cannot load, or the build refuses the material — secrets, an unreadable or hostile workspace, unusable evidence — printed as `attest refused`), and `paa attest pr` refusing to render a bundle that does not verify. |
-| `3` | `VERIFIED_WITH_WARNINGS` | Integrity holds but a caveat applies: a T1-only run, tests that are all asserted, a forgeable dev-fallback signature, or a signed git honesty caveat. Non-zero on purpose — a T1-only capture must never read as a plain green success. |
+| `3` | `VERIFIED_WITH_WARNINGS` | Integrity holds but a caveat applies: a T1-only run, tests that are all asserted, a forgeable dev-fallback signature, a signed git honesty caveat, or a signed redaction summary with omissions (#111). Non-zero on purpose — a T1-only capture or a redacted bundle must never read as a plain green success. |
 | `4` | `POLICY_REJECTED` | The bundle is intact and a recorded approval decision is `rejected` — the format records rejections, never refuses them, and the state grades them. |
 | `5` | `INCOMPLETE` | Required evidence is missing: the signed diff section says the workspace manifest was truncated. |
 | `6` | `UNKNOWN_OUTCOME` | An embedded observe bundle classifies the run as `signalled`/`timed_out`/`resource_killed` with the workspace changed — a side effect that may have occurred and cannot be reconciled. |
@@ -208,16 +220,88 @@ is **refused** unless `--insecure-fallback-signing` is passed; the fallback is
 labelled `hmac-dev-fallback` in the signed claims and `paa verify` refuses it
 by default — anyone who can verify that bundle can forge it.
 
-## Secrets are refused, not redacted into history
+## Secrets are refused — or redacted by explicit rule (#111)
 
 A bundle is portable and publishable, so high-confidence secret shapes
 (provider API keys, GitHub/Slack tokens, private-key blocks and named
 `*_SECRET`/`*_TOKEN`/`*_PASSWORD` assignments) in the goal, argv, approval
 notes, git status/diff or an embedded observe bundle **refuse the build**.
 The refusals name the *kind* found and never echo the value — error text is
-itself a place secrets get copied into tickets. The producer must remove or
-redact the material at source; silently rewriting a section or an embedded T1
-bundle would break the very hash chain the artifact exists to prove.
+itself a place secrets get copied into tickets. That fail-closed default is
+**unchanged**: without a rule that actually covers the secret, the build
+refuses exactly as it always has.
+
+## Explicit redaction before signing (#111)
+
+The product spec's privacy requirements (NEW_PRODUCT_SPEC.md §8.4) call for
+the middle path between leaking and abandoning the bundle: the operator
+supplies a **versioned rule document** (`paa-redaction-rules/1`, JSON, via
+`paa attest build --redact <file>`) and the builder redacts *the copies going
+into the bundle* — before blob creation, hashing and signing — recording every
+omission in the signed manifest.
+
+```json
+{
+  "schema": "paa-redaction-rules/1",
+  "rules": [
+    {
+      "id": "aws-keys",
+      "target": "transcript",
+      "pattern": "AKIA[0-9A-Z]{16}",
+      "replacement": "[REDACTED]",
+      "reason": "operator scrubbed provider keys from transcripts"
+    }
+  ]
+}
+```
+
+`target` is a **closed vocabulary** — the only fields redaction may touch:
+`transcript` (observe-bundle transcript stdout/stderr text), `diff` (the
+working-tree diff text), `git_status` (the porcelain status text),
+`evidence_file` (bytes of an extra evidence file) and `argv` (command argv in
+asserted and observed rows and embedded observe bundles). The request fields
+(goal, requester, approvals) are **never redactable**: an operator-supplied
+secret there is still a refusal. Rules are validated at the door — a bad
+regex, an unknown target, a duplicate or missing id, or a rule whose id,
+reason or replacement *is itself* secret-shaped is refused before anything is
+written. The rule **patterns are never recorded in the artifact**: a pattern
+can be written against a literal secret value, so echoing it would put the
+secret inside the signature.
+
+The design rules the implementation holds:
+
+- **The source is never rewritten.** Redaction transforms only the bytes on
+  their way into the bundle; the workspace, the observe-bundle files and the
+  evidence files on disk keep their original content and hashes. A redacted
+  observe bundle is stored as a *copy* whose transcript hashes are recomputed
+  over the redacted text and which carries its own `redaction` marker saying
+  it is not the observer's original file.
+- **Redaction runs before hashing and signing**, consistently across the
+  supported evidence — the same rules apply to transcripts, command output
+  (transcript streams), diffs, git status, extra evidence files and argv. The
+  secret doors then scan the *redacted* text: a rule that covers the secret
+  lets the build proceed (the omission is disclosed); a rule that does not
+  still refuses. When redaction changes an evidence blob's digest, observed
+  command rows cite the bytes the bundle actually carries, and the omission
+  ledger records the change.
+- **Omissions are accounted for.** The signed `redaction` block in the
+  manifest lists the rule set (ids, targets, reasons) and an omission ledger —
+  one entry per application: rule id, target, where (run id / stream / row /
+  path) and match count. A non-UTF-8 evidence file a rule would have to
+  rewrite is refused by name rather than mangled.
+- **Absence is not proof of no activity.** Both the builder's output and the
+  verifier's verdict carry the warning that evidence was redacted under rule
+  and that the redacted material is *omitted by rule*, not evidence that no
+  activity occurred. A redacted bundle is a caveat-bearing bundle: the
+  verifier emits the warning (from signed facts only, so it cannot be stripped
+  without breaking the signature) and grades the bundle
+  `VERIFIED_WITH_WARNINGS` — exit 3, never a plain green.
+- **The verifier checks the ledger.** A `redaction` door runs when (and only
+  when) the manifest carries the block: it validates the version, schema tag,
+  the closed target vocabulary, and that every omission cites a declared
+  rule. A producer-side inconsistency that was signed as-is — an omission
+  naming an undeclared rule — refuses by name. Any edit of the block after
+  signing breaks the signature, because the block is inside the signed bytes.
 
 ## `paa attest pr`
 
