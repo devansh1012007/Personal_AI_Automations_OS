@@ -260,6 +260,50 @@ class ChatWiring:
             model_source="in-session",
         )
 
+    def with_naming(self, mode: str) -> ChatWiring:
+        """The same substrate, a new naming mode (``/naming``, #62).
+
+        The ``/model`` switch's shape with one difference: the model seam
+        does not move, so the resilient wrapper — breaker state included —
+        is handed to the rebuilt service as-is. A naming switch must not
+        reset the breaker a model's failures earned, and must not rebuild
+        a provider a ``/model`` choice just resolved.
+
+        ``model_copy(update=...)`` skips pydantic validation, so the mode
+        is checked here — the switch refuses anything the setting itself
+        would refuse, rather than growing a settings object no constructor
+        would accept.
+        """
+        if mode not in ("manual", "auto"):
+            raise ValueError(f"unknown naming mode {mode!r} — manual or auto")
+        resolved = self.settings.model_copy(update={"session_naming": mode})
+        service = ChatService(
+            ledger=self.ledger,
+            db=self.db,
+            creator=self.creator,
+            settings=resolved,
+            permission_mode=self.permission_mode,
+            context_settings=self.context_settings,
+            model=self.resilient,
+            signals=self.signals,
+            extensions=self.extensions,
+        )
+        return ChatWiring(
+            service=service,
+            ledger=self.ledger,
+            db=self.db,
+            settings=resolved,
+            creator=self.creator,
+            signals=self.signals,
+            home=self.home,
+            permission_mode=self.permission_mode,
+            resilient=self.resilient,
+            sandbox=self.sandbox,
+            extensions=self.extensions,
+            context_settings=self.context_settings,
+            model_source=self.model_source,
+        )
+
     # -- read-only substrate views --------------------------------------------
 
     async def memory_snapshot(self) -> tuple[str, str, str, list[Fact]]:
