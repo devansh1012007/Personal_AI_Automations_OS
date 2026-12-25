@@ -7,7 +7,9 @@ implementation whose absence would be silent.
 
 Read :mod:`paa.sandbox.subprocess_backend` before deploying on Windows. Its
 isolation is materially weaker than gVisor's and the docstring says exactly
-where the gaps are.
+where the gaps are. The comparison of the three backends that *can* run on
+Windows — and the one to point untrusted skills at — is the table in
+``docs/modules/sandbox.md`` (#88).
 
 SPEC DEVIATION (docs/adr/0006, docs/adr/0009).
 """
@@ -17,6 +19,7 @@ from __future__ import annotations
 import structlog
 
 from paa.config import SandboxSettings
+from paa.sandbox._win32 import IS_WINDOWS
 from paa.sandbox.base import (
     IsolationLevel,
     Sandbox,
@@ -73,6 +76,36 @@ log = structlog.get_logger(__name__)
 #: Preference order for ``backend="auto"``, strongest containment first.
 #: Docker (possibly gVisor) beats WSL2 namespaces beats a bare host process.
 _AUTO_ORDER = ("docker", "wsl", "subprocess")
+
+#: The resource caps the process backend actually enforces on this host, as
+#: the fallback warning names them (#88). ``PROCESS`` is one isolation level
+#: with two different mechanisms under it — the Windows Job Object is a
+#: kernel-enforced ceiling, the sampled watchdog is best-effort between
+#: samples — and an operator reading that the walk degraded to ``PROCESS``
+#: is deciding whether to install WSL2 or Docker, so the warning must say
+#: *which* caps landed, not just the level. A function, not a module-level
+#: constant, so it reads the platform constant at warning time and the
+#: suite's Windows contract tests (which flip the constant) see the Windows
+#: answer.
+_JOB_OBJECT_CAPS = "Windows Job Object caps (kernel-enforced memory, kill-on-job-close)"
+_WATCHDOG_CAPS = "sampled-RSS watchdog caps (best-effort memory only)"
+
+#: What the fallback warning tells the operator to do about it: the remediation
+#: is a *configured* backend, and the table in the module doc is the one place
+#: that says which. Pointing the warning at ``docs/adr/0006`` pointed at a file
+#: that does not exist in this tree — a remediation the reader cannot open.
+_WEAK_ISOLATION_IMPACT = (
+    "weaker than the WSL2 or Docker backends: the workload runs on the host "
+    "kernel as the host user with the host network stack — safe against a "
+    "confused agent, not a hostile one. For untrusted skills configure "
+    "backend=wsl or backend=docker; see the Windows backend comparison "
+    "table in docs/modules/sandbox.md"
+)
+
+
+def _process_caps() -> str:
+    """The caps string for the fallback warning on *this* platform."""
+    return _JOB_OBJECT_CAPS if IS_WINDOWS else _WATCHDOG_CAPS
 
 
 class ProcessSandboxRefused(Exception):
@@ -151,7 +184,11 @@ async def get_sandbox(
     ``sandbox.isolation_level.is_real_containment`` rather than assume the
     factory would have refused. The factory logs a warning when it lands on
     PROCESS-level isolation precisely because that silence would otherwise be
-    the dangerous part.
+    the dangerous part. The warning is specific enough to act on (#88): it
+    names the caps that actually landed — Job Objects on Windows, the sampled
+    watchdog elsewhere — states they are weaker than the WSL2/Docker
+    backends, and points at the Windows backend comparison table in
+    ``docs/modules/sandbox.md``.
 
     **Unattended doors do not get the silent degrade (P2-1).** When
     ``unattended=True`` — the ``paa serve`` daemon, a CI-shaped
@@ -203,11 +240,12 @@ async def get_sandbox(
                 "sandbox.weak_isolation_selected",
                 backend=backend.name,
                 isolation=backend.isolation_level.name,
+                caps=_process_caps(),
                 detail=(
                     "no namespace-or-better backend is available; containment is "
-                    "a workspace jail, resource caps and an AST pre-scan only. "
-                    "See docs/adr/0006."
+                    "a workspace jail, the caps above and an AST pre-scan only"
                 ),
+                impact=_WEAK_ISOLATION_IMPACT,
             )
         else:
             log.info(

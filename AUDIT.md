@@ -71,8 +71,11 @@ Automated multi-agent audit of the full source tree (`src/paa`, tests, deploy/co
 - `src/paa/observe/observer.py:294` — git_after ignores every git exit code; a failed `git status`/`git diff` is reported as a "clean worktree"
 - `src/paa/pipelines/packages.py:1319` — installed-package staging traverses paths via an unvalidated declaration name/version
 
-The complete machine-readable ledger of all 673 deduplicated findings is in `audit/consolidated.csv`
-(columns: severity, path, line, title, reporting agents, cluster size).
+The complete machine-readable ledger of all 673 deduplicated findings is in
+`docs/Audit/remediation/findings-ledger.csv`
+(columns: severity, path, line, line_after_pull, title, agents, cluster_count, status, fix_commits).
+The former `audit/consolidated.csv` snapshot was removed as a stale duplicate of that live
+ledger (issue #99).
 
 ## Fixes applied
 
@@ -80,4 +83,4 @@ The complete machine-readable ledger of all 673 deduplicated findings is in `aud
   suites (`pytest` green on agents/models/validation/memory/pipelines/improve/recorder/mcp/observe/
   thread/storage/coder; one pre-existing, unrelated failure remains in `tests/cli/test_pipeline_new_cli.py`).
 - 8 commits add regression tests alongside the source fix.
-- Remaining MEDIUM/LOW findings are listed in `audit/consolidated.csv` for follow-up work.
+- Remaining MEDIUM/LOW findings are listed in `docs/Audit/remediation/findings-ledger.csv` for follow-up work.

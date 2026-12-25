@@ -1,7 +1,10 @@
 # Audit Remediation Plan - Personal_AI_Automations_OS
 
-Companion workspace for the full document `PAA_Audit_Remediation_Plan.docx` (also committed
-here). Generated 2026-12-08 against `main @ bb0be34` after the post-pull re-validation.
+Companion workspace for the audit remediation plan. Generated 2026-12-08 against `main @
+bb0be34` after the post-pull re-validation. The plan's content lives in the markdown files in
+this directory; the generated `PAA_Audit_Remediation_Plan.docx` / `.pdf` binaries were removed
+from the repository for clone-size reasons (#100) — regenerate a rendered copy from
+`plan-data.json` when one is needed.
 
 ## Status at a glance
 
@@ -77,7 +80,8 @@ here). Generated 2026-12-08 against `main @ bb0be34` after the post-pull re-vali
 - `progress.md` - weekly fixed/remaining snapshot
 - `findings-ledger.csv` - all 673 findings with post-pull coordinates, status and fix commits
 - `plan-data.json` - machine-readable mapping used to generate the plan document
-- `PAA_Audit_Remediation_Plan.docx` / `.pdf` - the full plan document
+- `PAA_Audit_Remediation_Plan.docx` / `.pdf` - the generated full plan document, removed from
+  the repository for clone-size reasons (#100); the markdown files above are the source of record
 
 ## Definition of done (every finding)
 
