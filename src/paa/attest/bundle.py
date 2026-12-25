@@ -53,7 +53,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -76,6 +75,7 @@ from paa.attest.format import (
 from paa.attest.format import (
     sha256_bytes as _sha256_bytes,
 )
+from paa.attest.redaction import REDACTION_V, RedactionRules, Redactor, _secret_findings
 from paa.core.errors import PaaError
 from paa.ledger.events import canonical_json
 from paa.marketplace.signing import KeyPair, generate_keypair, signing_is_secure
@@ -98,43 +98,23 @@ __all__ = [
 
 log = structlog.get_logger(__name__)
 
-#: High-confidence secret shapes only. The bundle is a portable, publishable
-#: artifact: a token in its diff, argv or transcript is a leak with a long
-#: half-life. We name the *kind* in the refusal and never echo the value —
-#: an error message is itself a place secrets get copied into tickets.
-_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-    ("OpenAI-style API key", re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b")),
-    ("GitHub token", re.compile(r"\b(?:ghp|gho|ghs|ghu)_[A-Za-z0-9]{20,}\b")),
-    ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
-    ("private key block", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
-    (
-        "secret assignment",
-        re.compile(
-            r"(?im)^[+\-\s]*(?:export\s+)?[A-Z0-9_]*"
-            r"(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)\s*=\s*\S+"
-        ),
-    ),
-)
-
-
-def _secret_findings(text: str) -> tuple[str, ...]:
-    """The kinds of secret-looking material in one piece of text."""
-    return tuple(
-        dict.fromkeys(
-            name for name, pattern in _SECRET_PATTERNS if pattern.search(text)
-        )
-    )
-
 
 def _refuse_secrets(where: str, *texts: str) -> None:
-    """Refuse to put secret-looking material into a portable bundle."""
+    """Refuse to put secret-looking material into a portable bundle.
+
+    With no redaction rules in force this stays the whole story: fail
+    closed, named kind, value never echoed. When a :class:`Redactor` is
+    in play the caller redacts *first* and calls this on the redacted
+    text — so a rule that covers the secret lets the build through
+    (disclosed), and one that does not still refuses here.
+    """
     findings = tuple(dict.fromkeys(f for text in texts for f in _secret_findings(text)))
     if findings:
         raise PaaError(
             f"{where} carries secret-looking material ({', '.join(findings)}); "
-            "remove or redact it before attesting — this bundle is portable "
-            "and the secret's value is deliberately not repeated here"
+            "remove it or redact it under an explicit --redact rule before "
+            "attesting — this bundle is portable and the secret's value is "
+            "deliberately not repeated here"
         )
 
 
@@ -350,7 +330,9 @@ def _git(workspace: Path, *args: str, timeout_s: int = 60) -> str | None:
     return proc.stdout
 
 
-def _git_facts(workspace: Path, since: str | None) -> dict[str, Any]:
+def _git_facts(
+    workspace: Path, since: str | None, redactor: Redactor | None = None
+) -> dict[str, Any]:
     """The diff section's git block: status, diff, head, commits since.
 
     Every operator-supplied revision is resolved to an object id before it
@@ -359,6 +341,12 @@ def _git_facts(workspace: Path, since: str | None) -> dict[str, Any]:
     the producer's host while the bundle recorded "no commits". Resolving
     through ``rev-parse --end-of-options`` turns any remaining input into
     a revision lookup, so the argv handed to ``log`` is hex + ``..HEAD``.
+
+    Redaction (issue #111): when a redactor is in force, its ``diff`` and
+    ``git_status`` rules are applied to the *texts on their way into the
+    bundle* — the working tree itself is never touched — and the secret
+    door below then scans the redacted texts, so a rule that covers the
+    secret builds (disclosed), and one that does not still refuses.
     """
     head = _git(workspace, "rev-parse", "HEAD")
     if head is None:
@@ -384,6 +372,9 @@ def _git_facts(workspace: Path, since: str | None) -> dict[str, Any]:
             f"git {failed} failed for this workspace after HEAD resolved; "
             "refusing to attest an empty diff as a clean one"
         )
+    if redactor is not None:
+        status = redactor.redact_text("git_status", "git.status", status)
+        diff = redactor.redact_text("diff", "git.diff", diff)
     _refuse_secrets("the git working-tree state", status, diff, since or "")
 
     warnings: list[str] = []
@@ -441,7 +432,12 @@ def _git_facts(workspace: Path, since: str | None) -> dict[str, Any]:
 
 @dataclass(frozen=True, slots=True)
 class BuildResult:
-    """What the builder hands back: where, what identity, what content."""
+    """What the builder hands back: where, what identity, what content.
+
+    ``redaction`` is the signed summary block when rules were in force —
+    the rule set and the omission ledger — and ``None`` when no rules
+    were supplied (the pre-#111 builder's shape, unchanged).
+    """
 
     bundle_dir: Path
     bundle_id: str
@@ -453,6 +449,7 @@ class BuildResult:
     observed_tests: int
     asserted_tests: int
     warnings: tuple[str, ...]
+    redaction: dict[str, Any] | None = None
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -481,13 +478,152 @@ class _OneReadFile:
         return self.raw.decode(encoding)
 
 
-def _observe_evidence(path: Path) -> tuple[dict[str, Any], bytes]:
+def _redact_observe_copy(
+    document: dict[str, Any], run_id: str, redactor: Redactor
+) -> tuple[bytes, list[str]]:
+    """Redact one embedded observe bundle's *copy*; the file is never touched.
+
+    The same rule vocabulary that applies to the attest bundle's own
+    sections applies to the copy's corresponding fields: ``transcript``
+    rules to the transcript streams, ``argv`` rules to the run's command,
+    ``git_status``/``diff`` rules to the copy's git texts and the file
+    paths its manifest names (a secret-shaped filename must not ride the
+    copy's own manifest any more than the status text). The copy's own
+    transcript hashes are recomputed over the redacted text so its
+    internal claims stay true for the bytes it actually carries, and each
+    redacted stream carries a marker naming the rules and the replacement
+    count. The whole copy carries a ``redaction`` block saying it was
+    redacted — a reviewer opening the blob reads *omitted by rule*, not a
+    silently truncated transcript.
+
+    Returns the serialized redacted bytes and the redacted argv (the
+    summary's ``command`` must match the copy the bundle carries).
+    """
+    copy: dict[str, Any] = json.loads(json.dumps(document))
+    command: list[str] = []
+    modified = False
+    run = copy.get("run")
+    if isinstance(run, dict):
+        raw_command = run.get("command")
+        if isinstance(raw_command, list) and raw_command:
+            command = [str(part) for part in raw_command]
+            command = redactor.redact_argv(f"{run_id}:command", command)
+            if command != [str(part) for part in raw_command]:
+                run["command"] = command
+                modified = True
+    transcript = copy.get("transcript")
+    if isinstance(transcript, dict):
+        for stream_name in ("stdout", "stderr"):
+            stream = transcript.get(stream_name)
+            if not isinstance(stream, dict) or not isinstance(stream.get("text"), str):
+                continue
+            before = len(redactor.omissions)
+            new_text = redactor.redact_text(
+                "transcript", f"{run_id}:{stream_name}", str(stream["text"])
+            )
+            if new_text == stream["text"]:
+                continue
+            # ``bytes`` stays the child's original output length — the
+            # same honesty shape as the observer's own ``truncated`` cap:
+            # the stream says how much was produced, the text shows what
+            # was kept after the rule.
+            stream["text"] = new_text
+            stream["sha256"] = hashlib.sha256(new_text.encode("utf-8")).hexdigest()
+            added = redactor.omissions[before:]
+            stream["redacted"] = {
+                "v": REDACTION_V,
+                "rules": list(dict.fromkeys(entry.rule for entry in added)),
+                "replacements": sum(entry.matches for entry in added),
+            }
+            modified = True
+    git_block = copy.get("git")
+    if isinstance(git_block, dict):
+        for git_field, target, where in (
+            ("status", "git_status", "status"),
+            ("diff", "diff", "diff"),
+        ):
+            text = git_block.get(git_field)
+            if not isinstance(text, str):
+                continue
+            git_block[git_field] = redactor.redact_text(
+                target, f"{run_id}:{where}", text
+            )
+            if git_block[git_field] != text:
+                modified = True
+    _redact_manifest_paths(copy.get("manifest"), run_id, redactor)
+    if copy != document:
+        modified = True
+    if modified:
+        copy["redaction"] = {
+            "v": REDACTION_V,
+            "note": (
+                "evidence redacted before signing under explicit rules; the "
+                "omissions are accounted for in the bundle's signed "
+                "redaction summary — this copy is not the observer's "
+                "original file"
+            ),
+        }
+    payload = json.dumps(copy, indent=2, sort_keys=True)
+    return payload.encode("utf-8"), command
+
+
+def _redact_manifest_paths(
+    manifest_block: Any, where_prefix: str, redactor: Redactor
+) -> None:
+    """Redact the file *paths* a manifest block names, under git_status rules.
+
+    The porcelain status text and the content manifest both name files;
+    a secret-shaped filename must not ride the manifest's path list any
+    more than the status text — the digests and sizes are untouched, so
+    the copy's content identity for every kept path still holds. The
+    omission ledger names paths by index, never by their (possibly
+    secret-shaped) text.
+    """
+    if not isinstance(manifest_block, dict):
+        return
+
+    def _facts_list(entries: Any) -> None:
+        if not isinstance(entries, list):
+            return
+        for index, entry in enumerate(entries):
+            if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+                entry["path"] = redactor.redact_text(
+                    "git_status", f"{where_prefix}[{index}]", entry["path"]
+                )
+
+    _facts_list(manifest_block.get("files"))
+    _facts_list(manifest_block.get("created"))
+    _facts_list(manifest_block.get("deleted"))
+    modified_pairs = manifest_block.get("modified")
+    if isinstance(modified_pairs, list):
+        for index, pair in enumerate(modified_pairs):
+            if not isinstance(pair, dict):
+                continue
+            for half in ("before", "after"):
+                entry = pair.get(half)
+                if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+                    entry["path"] = redactor.redact_text(
+                        "git_status",
+                        f"{where_prefix}:modified[{index}]",
+                        entry["path"],
+                    )
+
+
+def _observe_evidence(
+    path: Path, redactor: Redactor | None = None
+) -> tuple[dict[str, Any], bytes]:
     """Read one observe bundle as evidence: (summary, raw file bytes).
 
     Refuses a bundle that is not ``final`` — a manifest stuck at
     ``started`` is the observer's own crash marker (C7.1's rule), and
     embedding it as evidence of a *completed* run would borrow a crash's
     shape to imply an outcome nobody saw.
+
+    Redaction (issue #111): with a redactor in force, the bytes that ride
+    the bundle are the *redacted copy's* bytes, and the secret door scans
+    those — a rule that covers the secret lets the evidence through
+    (disclosed in the signed summary), a rule that does not still refuses
+    exactly as before. The file on disk keeps its original bytes.
     """
     pinned = _OneReadFile(path)
     try:
@@ -530,11 +666,23 @@ def _observe_evidence(path: Path) -> tuple[dict[str, Any], bytes]:
             "cannot be cited by the bundle verifier — re-run paa observe"
         )
     raw = pinned.raw
+    command = list(bundle.command)
+    if redactor is not None:
+        # ``read_bundle`` parsed the same single read with a strict UTF-8
+        # decode, so this parse cannot see different bytes than the
+        # validation above did.
+        document = json.loads(raw.decode("utf-8"))
+        if not isinstance(document, dict):
+            raise PaaError(
+                f"{path} is not a JSON object; its redacted copy cannot be "
+                "built from a different shape than the observer wrote"
+            )
+        raw, command = _redact_observe_copy(document, str(bundle.run_id), redactor)
     _refuse_secrets(f"{path}", raw.decode("utf-8", errors="replace"))
     summary = {
         "kind": OBSERVE_SCHEMA,
         "run_id": bundle.run_id,
-        "command": list(bundle.command),
+        "command": command,
         "evidence_tier": bundle.evidence_tier,
         "resume": bundle.resume,
         "exit_code": bundle.child.get("exit_code"),
@@ -610,6 +758,7 @@ def build_bundle(
     isolation: Mapping[str, Any] | None = None,
     repo_policy: Mapping[str, Any] | None = None,
     manifest_exclude: Callable[[str], bool] | None = None,
+    redaction: RedactionRules | None = None,
     key: KeyFile,
 ) -> BuildResult:
     """Build one attested change bundle at ``out_dir``.
@@ -646,6 +795,18 @@ def build_bundle(
     predicate the run's observe bundle applied, so the two manifests a
     reviewer cross-checks stay like-for-like. Both absent by default;
     the standalone ``paa attest`` path never widens its golden shape.
+    Issue #111 adds ``redaction``: an explicit, validated rule document
+    (``paa-redaction-rules/1``). When passed, redaction runs on the copies
+    going into the bundle — asserted and observed argv, the git diff and
+    status texts, embedded observe-bundle transcripts and extra evidence
+    files — *before* blob creation, hashing and signing, and never on
+    the source workspace or the source evidence files. The secret doors
+    then scan the *redacted* text: a rule that covers the secret lets
+    the build proceed with the omission disclosed in the signed
+    ``redaction`` summary; without a rule (or with one that does not
+    cover the secret) the build refuses exactly as it always has. The
+    request fields (goal, requester, approvals) are never redactable —
+    an operator-supplied secret there is still a refusal.
     """
     from paa.config import get_settings
     from paa.ledger.mandate import explicit_mandate
@@ -659,6 +820,20 @@ def build_bundle(
         )
     requested_commands = [list(cmd) for cmd in asserted_commands]
     requested_tests = [list(cmd) for cmd in asserted_tests]
+    # The redactor is born here and lives for the whole build: every
+    # replacement it makes lands in one omission ledger, which becomes
+    # the signed redaction summary. No rules, no redactor — the no-rule
+    # path stays byte-identical to the pre-#111 builder.
+    redactor = Redactor(rules=redaction) if redaction is not None else None
+    if redactor is not None:
+        for index, cmd in enumerate(requested_commands):
+            requested_commands[index] = redactor.redact_argv(
+                f"commands:asserted[{index}]", cmd
+            )
+        for index, cmd in enumerate(requested_tests):
+            requested_tests[index] = redactor.redact_argv(
+                f"tests:asserted[{index}]", cmd
+            )
     # Every approval is rebuilt through the ``Approval`` constructor, so
     # the closed decision vocabulary and the non-empty-identity rule are
     # re-checked on whatever arrives: a duck-typed producer cannot sign a
@@ -750,9 +925,16 @@ def build_bundle(
     test_rows: list[dict[str, Any]] = []
     command_rows: list[dict[str, Any]] = []
     evidence_rows: list[dict[str, Any]] = []
+    # Redaction can change a stored evidence blob's digest; observed
+    # command rows cite the digest their caller computed over the
+    # original file, so the citations follow the redacted bytes here.
+    # Deterministic (the remap is a pure function of the redacted bytes)
+    # and disclosed: the signed omission ledger records the evidence
+    # file's redaction, so the citation change is not silent.
+    digest_remap: dict[str, str] = {}
 
     for path in test_bundles:
-        summary, raw = _observe_evidence(path)
+        summary, raw = _observe_evidence(path, redactor)
         ref = store.put(raw, compress=False)
         _index_blob(ref, f"evidence:observe:{summary['run_id']}")
         evidence_rows.append(
@@ -770,7 +952,7 @@ def build_bundle(
         test_rows.append(_observed_row(summary, ref.sha256))
 
     for path in evidence_bundles:
-        summary, raw = _observe_evidence(path)
+        summary, raw = _observe_evidence(path, redactor)
         ref = store.put(raw, compress=False)
         _index_blob(ref, f"evidence:observe:{summary['run_id']}")
         evidence_rows.append(
@@ -796,6 +978,11 @@ def build_bundle(
     # does not actually carry.
     for role, path, row_fields in extra_evidence:
         raw = path.read_bytes()
+        if redactor is not None:
+            redacted = redactor.redact_file_bytes(str(path), raw)
+            if redacted != raw:
+                digest_remap[_sha256_bytes(raw)] = _sha256_bytes(redacted)
+                raw = redacted
         _refuse_secrets(f"extra evidence {path}", raw.decode("utf-8", errors="replace"))
         ref = store.put(raw, compress=False)
         kind = str(row_fields.get("kind") or "")
@@ -835,7 +1022,7 @@ def build_bundle(
     # quietly-false citation the observed/asserted split exists to
     # prevent, so it is refused, loudly.
     backed_digests = {b["sha256"] for b in blob_entries}
-    for raw_row in observed_command_rows:
+    for row_index, raw_row in enumerate(observed_command_rows):
         row = dict(raw_row)
         command = row.get("command")
         if (
@@ -847,7 +1034,17 @@ def build_bundle(
                 f"an observed command row needs a non-empty 'command' list "
                 f"of strings; got {command!r}"
             )
+        if redactor is not None:
+            command = redactor.redact_argv(
+                f"commands:observed[{row_index}]", command
+            )
         cited = row.get("evidence_sha256")
+        # A citation of an evidence file that redaction changed follows the
+        # bytes the bundle now carries — the row must cite the blob as
+        # stored, and the redaction that changed it is in the signed
+        # omission ledger, so this is disclosure, not a quiet swap.
+        if isinstance(cited, str):
+            cited = digest_remap.get(cited, cited)
         if not isinstance(cited, str) or cited not in backed_digests:
             raise PaaError(
                 "an observed command row cites evidence "
@@ -884,7 +1081,14 @@ def build_bundle(
     # applied, so the two manifests the consistency door cross-checks
     # count the same tree.
     snapshot = snapshot_manifest(workspace, exclude=manifest_exclude)
-    git_facts = _git_facts(workspace, diff_since)
+    git_facts = _git_facts(workspace, diff_since, redactor)
+    # The workspace manifest's file paths are git-status material: a
+    # secret-shaped filename must not ride the manifest's path list any
+    # more than the porcelain status itself, so the git_status rules
+    # apply here too — on the signed copy, never on the tree.
+    manifest_files = [f.to_json() for f in snapshot.files]
+    if redactor is not None:
+        _redact_manifest_paths({"files": manifest_files}, "git.manifest", redactor)
 
     mandate_section: dict[str, Any] = {
         "v": 1,
@@ -916,7 +1120,7 @@ def build_bundle(
             "git": git_facts,
             "manifest": {
                 "count": snapshot.count,
-                "files": [f.to_json() for f in snapshot.files],
+                "files": manifest_files,
                 "truncated": False,
             },
         },
@@ -987,7 +1191,21 @@ def build_bundle(
         "key_id": key.key_id,
         "public_key_b64": key.public_b64,
     }
-    signed_header = {
+    # The redaction summary is part of what is signed — a reviewer must be
+    # able to trust the omission ledger's accounting, and a swapped ledger
+    # has to break the signature. The rule *patterns* are deliberately
+    # absent: a pattern can be written against a literal secret, so echoing
+    # it would put the secret inside the signature. The block appears only
+    # when rules were supplied — a golden shape is never widened with a
+    # null, and rule-less bundles stay byte-identical to pre-#111 ones.
+    redaction_block: dict[str, Any] | None = None
+    if redactor is not None:
+        redaction_block = redactor.signed_block()
+        _refuse_secrets(
+            "the redaction summary",
+            json.dumps(redaction_block, sort_keys=True),
+        )
+    signed_header: dict[str, Any] = {
         "schema": ATTEST_SCHEMA,
         "bundle_id": bundle_id,
         "created_at": created_at,
@@ -1003,6 +1221,8 @@ def build_bundle(
         # ``signed_over`` below is the verifier's recomputation check.
         "signature_claims": signature_claims,
     }
+    if redaction_block is not None:
+        signed_header["redaction"] = redaction_block
     signed_bytes = canonical_json(signed_header).encode("utf-8")
     signature_value = sign_attestation(signed_bytes, key.private_b64, key.algorithm)
 
@@ -1018,6 +1238,17 @@ def build_bundle(
         warnings.append(
             "every test row is asserted: no observe bundle witnessed a test "
             "run, so the bundle records claims, not evidence"
+        )
+    if redaction_block is not None and redaction_block["omissions"]:
+        rule_ids = [str(rule["id"]) for rule in redaction_block["rules"]]
+        shown = ", ".join(rule_ids[:5]) + (
+            f" (+{len(rule_ids) - 5} more)" if len(rule_ids) > 5 else ""
+        )
+        warnings.append(
+            f"{len(redaction_block['omissions'])} evidence omission(s) "
+            f"redacted before signing under {len(rule_ids)} rule(s) ({shown}); "
+            "the redacted material is omitted by rule — its absence is not "
+            "proof that no activity occurred"
         )
 
     manifest: dict[str, Any] = {
@@ -1048,6 +1279,7 @@ def build_bundle(
         observed_tests=observed_tests,
         asserted_tests=asserted_test_count,
         warnings=tuple(warnings),
+        redaction=redaction_block,
     )
 
 

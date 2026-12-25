@@ -159,6 +159,13 @@ def attest_build(
         help="A sign-off, kind:id:decision[:note] (repeatable; decision is "
         "approved, rejected or changes_requested).",
     ),
+    redact: Path | None = typer.Option(
+        None,
+        "--redact",
+        help="A redaction rule document (paa-redaction-rules/1, JSON): explicit "
+        "rules that redact evidence content before hashing and signing, with "
+        "the omissions recorded in the signed manifest.",
+    ),
     key_path: Path | None = typer.Option(
         None, "--key", help="The signing key file (default: $PAA_HOME/attest/attest-key.json)."
     ),
@@ -176,6 +183,7 @@ def attest_build(
     """Build one attested change bundle: mandate, diff, commands, tests,
     approvals, hash chain, signature."""
     from paa.attest.bundle import build_bundle, load_or_generate_key
+    from paa.attest.redaction import rules_from_file
     from paa.config import get_settings
     from paa.core.errors import PaaError
 
@@ -207,6 +215,23 @@ def attest_build(
 
     from datetime import UTC, datetime
 
+    # The redaction rule document is validated before anything is written:
+    # a malformed rule set is a refusal at the door, exactly like an
+    # unusable key — never a traceback, and never a half-built bundle.
+    redaction_rules = None
+    if redact is not None:
+        try:
+            redaction_rules = rules_from_file(redact)
+        except (PaaError, OSError) as exc:
+            message = exc.message if isinstance(exc, PaaError) else str(exc)
+            console.print(
+                f"attest refused: {message}",
+                style="red",
+                markup=False,
+                highlight=False,
+            )
+            raise typer.Exit(2) from exc
+
     # Microseconds in the stamp: build_bundle writes into the directory it
     # is given with no collision check, so two same-second default-path
     # builds would silently clobber the first bundle's signed manifest.
@@ -225,6 +250,7 @@ def attest_build(
             asserted_tests=(_shlex_command(c) for c in test_command or []),
             evidence_bundles=evidence_bundle or [],
             approvals=[_parse_approval(a) for a in approval or []],
+            redaction=redaction_rules,
             key=key,
         )
     except (PaaError, OSError) as exc:
@@ -242,22 +268,23 @@ def attest_build(
         raise typer.Exit(2) from exc
 
     if as_json:
-        console.print_json(
-            json.dumps(
-                {
-                    "bundle_dir": str(result.bundle_dir),
-                    "bundle_id": result.bundle_id,
-                    "chain_root": result.chain_root,
-                    "key_id": result.key_id,
-                    "algorithm": result.algorithm,
-                    "sections": result.section_sizes,
-                    "evidence_count": result.evidence_count,
-                    "observed_tests": result.observed_tests,
-                    "asserted_tests": result.asserted_tests,
-                    "warnings": list(result.warnings),
-                }
-            )
-        )
+        payload: dict[str, Any] = {
+            "bundle_dir": str(result.bundle_dir),
+            "bundle_id": result.bundle_id,
+            "chain_root": result.chain_root,
+            "key_id": result.key_id,
+            "algorithm": result.algorithm,
+            "sections": result.section_sizes,
+            "evidence_count": result.evidence_count,
+            "observed_tests": result.observed_tests,
+            "asserted_tests": result.asserted_tests,
+            "warnings": list(result.warnings),
+        }
+        if result.redaction is not None:
+            # Additive and only when rules were in force: the same "never a
+            # null-widened golden" discipline the bundle manifest holds.
+            payload["redaction"] = result.redaction
+        console.print_json(json.dumps(payload))
         return
 
     console.print(
@@ -271,6 +298,17 @@ def attest_build(
         f"evidence bundles: {result.evidence_count}; "
         f"tests observed/asserted: {result.observed_tests}/{result.asserted_tests}"
     )
+    if result.redaction is not None:
+        omissions = result.redaction.get("omissions") or []
+        rule_count = len(result.redaction.get("rules") or [])
+        console.print(
+            f"redaction: {len(omissions)} omission(s) under {rule_count} "
+            "rule(s), recorded in the signed manifest; the redacted "
+            "material is omitted by rule — its absence is not proof that "
+            "no activity occurred",
+            markup=False,
+            highlight=False,
+        )
     console.print(f"verify with: paa verify {_safe_markup(result.bundle_dir)}")
     from paa.report.escape import _console_text
 
