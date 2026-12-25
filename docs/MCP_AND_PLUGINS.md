@@ -99,7 +99,7 @@ Everything else in this document is plumbing around those two.
    "build the *host boundary* MCP needs, then wire it".
 2. **The `Sandbox` ABC could not express a conversation.** `run()` returns a *total* outcome
    (`SandboxResult`) and closes stdin (`stdin=asyncio.subprocess.DEVNULL` in the Docker
-   backend, `src/paa/sandbox/docker_backend.py:1404`). An MCP stdio server is a duplex pipe held open for the
+   backend, `src/paa/sandbox/docker_backend.py:1415`). An MCP stdio server is a duplex pipe held open for the
    life of a session. This was the single hardest blocker and the reason the plan led
    with a sandbox refactor rather than with a tool registry; `open()` now supplies the
    duplex contract in the ABC (implemented today only by `SubprocessSandbox`, with Docker
@@ -161,8 +161,8 @@ Requires: `runsc` installed **and registered with the Docker daemon**
 
 `DockerSandbox` already does exactly this and already reports honestly: the runtime it
 requests comes from the configuration
-(`src/paa/sandbox/docker_backend.py:270-273`), and the isolation level it reports is
-`VM` only when that runtime is confirmed present (`src/paa/sandbox/docker_backend.py:382-393`).
+(`src/paa/sandbox/docker_backend.py:274-277`), and the isolation level it reports is
+`VM` only when that runtime is confirmed present (`src/paa/sandbox/docker_backend.py:386-397`).
 **No code change needed for L1 of the one-shot `run()` path** — it needs a host that is
 actually configured. The duplex `open()` path is the remaining gap: `DockerSandbox.open()`
 refuses until it can be tested against a daemon.
