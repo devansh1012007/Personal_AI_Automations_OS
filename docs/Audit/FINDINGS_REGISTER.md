@@ -27,7 +27,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-15-01 | High | consistency / honesty | pipelines.compose / cli / runtime | src/paa/pipelines/compose.py:832-859 (stub runner); src/paa/cli/pipeline.py:749  | confirmed | CONFIRMED (agent-27; code comment acknowledges interim state) | OPEN |
 | F-15-02 | High | correctness / replay-integrity | pipelines.rpc_host | src/paa/pipelines/rpc_host.py:270 (`"ctx.use_skill": _WireMethod("use_skill", Ca | confirmed | CONFIRMED, dormant (agent-27; downgrade proposed to Medium) | OPEN |
 | F-15-03 | High | consistency / audit-integrity | pipelines.builtin | src/paa/pipelines/builtin.py:855-861 (emission has `discriminator=f"step-{index} | confirmed | CONFIRMED (agent-27) | OPEN |
-| F-15-04 | High | correctness / recovery | pipelines.builtin + ledger.replay/recove | src/paa/pipelines/builtin.py:782-791 (`for attempt in range(self._max_step_retri | confirmed | CONFIRMED, refined (agent-27) | OPEN |
+| F-15-04 | High | correctness / recovery | pipelines.builtin + ledger.replay/recove | src/paa/pipelines/builtin.py:1014-1024 (`for attempt in range(self._max_step_retri | confirmed | CONFIRMED, refined (agent-27) | OPEN |
 | F-16-01 | High | consistency / audit-trail | coder pipeline door (cli/pipeline.py) +  | src/paa/cli/pipeline.py:581-588; src/paa/coder/pipeline.py:174-179, 451–464; con | confirmed | CONFIRMED (agent-27) | OPEN |
 | F-16-02 (merged alias — see canonical) | High | security / policy | coder pipeline door (cli/pipeline.py) +  | src/paa/cli/pipeline.py:587 (`ToolPermissionPolicy(mode=resolved_mode)`); src/pa | confirmed | CONFIRMED (agent-27) | OPEN |
 | F-17-01 (merged alias — see canonical) | High | correctness / docs | cli (doctor) + models wiring (cross-ref  | src/paa/cli/main.py:670-688 (doctor key check `os.environ.get(name) or dotenv_va | confirmed | CONFIRMED (agent-27) | OPEN |
@@ -56,11 +56,11 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-01-02 | Medium | consistency / architecture | src/paa/config.py, src/paa/ledger/replay | src/paa/config.py:367-372 (function-local import; comment: "a module-level impor | confirmed | not individually verified | OPEN |
 | F-01-04 | Medium | docs | docs/architecture/ | docs/architecture/overview.md:6 ("roughly 28,000 lines with ~755 tests" — actual | confirmed | not individually verified | OPEN |
 | F-02-02 (merged alias — see canonical) | Medium | consistency | pipelines/builtin + ledger/replay | src/paa/pipelines/builtin.py:853-861 (CRITIQUE_CONCLUDED emitted without `attempt`) | confirmed | not individually verified | OPEN |
-| F-02-03 | Medium | correctness (idempotency) | pipelines/builtin `_execute_steps` + rec | src/paa/pipelines/builtin.py:782-828 (`for attempt in range(self._max_step_retries + 1)`) | likely | not individually verified | OPEN |
+| F-02-03 | Medium | correctness (idempotency) | pipelines/builtin `_execute_steps` + rec | src/paa/pipelines/builtin.py:1014-1088 (`for attempt in range(self._max_step_retries + 1)`) | likely | not individually verified | OPEN |
 | F-02-07 | Medium | consistency | thread/engine | src/paa/thread/engine.py:212-219 (docstring: "Stateless between calls… so two pr | confirmed | not individually verified | OPEN |
 | F-03-02 | Medium | security / consistency | paa.ledger.events, paa.ledger.store | src/paa/ledger/events.py:119-128 (digest material: only `prev`, `correlation_id` | confirmed | not individually verified | OPEN |
 | F-03-03 | Medium | correctness / reliability | paa.ledger.replay | src/paa/ledger/replay.py:265 (`TaskPhase(payload.get("resume_phase", ...))` — Va | confirmed | not individually verified | OPEN |
-| F-03-04 (merged alias — see canonical) | Medium | consistency / reliability | paa.pipelines.builtin ↔ paa.ledger.store | src/paa/pipelines/builtin.py:782-792 (`for attempt in range(self._max_step_retri | likely | not individually verified | OPEN |
+| F-03-04 (merged alias — see canonical) | Medium | consistency / reliability | paa.pipelines.builtin ↔ paa.ledger.store | src/paa/pipelines/builtin.py:1014-1024 (`for attempt in range(self._max_step_retri | likely | not individually verified | OPEN |
 | F-03-05 | Medium | consistency | paa.ledger.store, paa.ledger.events | src/paa/ledger/events.py:266-271 (`BLOB_THRESHOLD_BYTES` stated as the payload r | confirmed | not individually verified | OPEN |
 | F-04-03 (merged alias — see canonical) | Medium | performance | ledger.recovery, ledger.store, ledger.re | `src/paa/ledger/recovery.py:1368-1374` (`verify_all_chains()` on every sweep; `v | confirmed | not individually verified | OPEN |
 | F-04-04 | Medium | correctness / robustness | ledger.store | `src/paa/ledger/store.py:92` (`self.latest_event_type = EventType(row["latest_ev | confirmed | not individually verified | OPEN |
@@ -117,7 +117,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-14-07 | Medium | docs / consistency | skills/secrets vs skills/adapters/mcp | src/paa/skills/secrets.py:18-23 ("The sandbox is never given the secret … never  | confirmed | not individually verified | OPEN |
 | F-15-05 | Medium | security / policy | pipelines.compose / runtime | src/paa/runtime.py:825-831 (`run_composition(...)` without `allowed=`); contrast | confirmed | not individually verified | OPEN |
 | F-15-06 | Medium | reliability | pipelines.packages + registry | src/paa/pipelines/packages.py:1308-1327 (`_stage`: `shutil.rmtree(target)` → `mk | confirmed | not individually verified | OPEN |
-| F-15-07 | Medium | security / policy | pipelines.builtin / rpc_host | src/paa/pipelines/builtin.py:494-521 (commit = grant check + MUTATION_COMMITTED  | confirmed | not individually verified | OPEN |
+| F-15-07 | Medium | security / policy | pipelines.builtin / rpc_host | src/paa/pipelines/builtin.py:712-731 (commit = grant check + MUTATION_COMMITTED  | confirmed | not individually verified | OPEN |
 | F-15-08 | Medium | correctness / resource-limits | pipelines.base / builtin / compose | src/paa/pipelines/base.py:328-343 (`RunLimits` docstring claims "the facade's bu | confirmed | not individually verified | OPEN |
 | F-16-03 | Medium | correctness / reliability | coder/session.py | src/paa/coder/session.py:215-221 (`Session.resume` → `Turn.from_json`), :54–81 ( | confirmed | CONFIRMED (agent-27) | OPEN |
 | F-16-04 | Medium | correctness / honesty (verification evid | coder/loop.py, coder/pipeline.py, coder/ | src/paa/coder/loop.py:184-198 (`is_final` ⇒ `model_finished`); src/paa/coder/pip | confirmed | CONFIRMED (agent-27) | OPEN |
@@ -174,7 +174,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-25-06 | Medium | correctness / security | validation/schema_validator + core/json_ | src/paa/core/json_schema.py:269-271 (`_KIND_TYPE` accepts **any** string); | confirmed | not individually verified | OPEN |
 | F-25-07 | Medium | correctness | validation/patch | src/paa/validation/patch.py:392-409 (the `line.startswith("--- ")` check runs | confirmed | not individually verified | OPEN |
 | F-25-08 | Medium | consistency | validation/engine + runtime | src/paa/runtime.py:118-124 (adapter builds `ValidationArtifact` from five keys | confirmed | not individually verified | OPEN |
-| F-25-09 | Medium | correctness | validation/engine + coder/fs_write_tools | src/paa/pipelines/builtin.py:782-834 (retry loop re-executes against the mutated | confirmed | not individually verified | OPEN |
+| F-25-09 | Medium | correctness | validation/engine + coder/fs_write_tools | src/paa/pipelines/builtin.py:1014-1088 (retry loop re-executes against the mutated | confirmed | not individually verified | OPEN |
 | F-25-10 | Medium | security / correctness | agents/policy (ADR-0035 enforcement) | src/paa/agents/policy.py:52 (pattern), :85-98 + :374-393 (`_flatten` | confirmed | not individually verified | OPEN |
 | F-26-03 | Medium | consistency / roadmap gap | memory + storage/graph | src/paa/storage/graph/base.py:328 / kuzu_backend.py:326 / src/paa/storage/graph/sqlite_backend.py:185  | confirmed | not individually verified | OPEN |
 | F-26-05 | Medium | audit truthfulness | storage/vector + agents/context_agents | `src/paa/storage/vector/__init__.py:133-152` (`vector.fallback_to_numpy` log only) | confirmed | not individually verified | OPEN |
@@ -335,7 +335,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-26-19 | Low | roadmap gap / security | ledger/mandate | src/paa/ledger/mandate.py:161-162 (`Scope`: workspace/permission_mode/budget/pip | confirmed | not individually verified | OPEN |
 | F-26-20 | Low | correctness | ledger/store + ledger/recovery | src/paa/ledger/store.py:379-391 (`open_correlations(limit=1000)` default), src/p | confirmed | not individually verified | OPEN |
 | F-27-03 | Low | audit-process | agent reports | F-04-03 (Medium) vs F-20-03 (High) — same boot-sweep root cause; F-13-05 (Medium | confirmed | not individually verified | OPEN |
-| F-01-10 | Nit | ux | src/paa/cli | src/paa/cli/main.py:876 (`import uvicorn` inside `_do()`, unguarded) | confirmed | not individually verified | OPEN |
+| F-01-10 | Nit | ux | src/paa/cli | src/paa/cli/main.py:1273 (`import uvicorn` inside `_do()`, unguarded) | confirmed | not individually verified | OPEN |
 | F-03-10 | Nit | correctness | paa.ledger.store | src/paa/ledger/store.py:292-307 (`now = to_iso(event.recorded_at)` used for both | confirmed | not individually verified | OPEN |
 | F-04-13 | Nit | correctness (cosmetic) | ledger.recovery | `src/paa/ledger/recovery.py:1157, 1197, 1213, 1229` (chat/thread/extension/packa | confirmed | not individually verified | OPEN |
 | F-05-14 | Nit | consistency | coder/permissions.py | src/paa/coder/permissions.py:140 (`fnmatch.fnmatch(tool_name, self.tool)` — case | confirmed | not individually verified | OPEN |
@@ -389,7 +389,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-20-11 | Improvement | performance / configuration | storage.relational.postgres / runtime wi | `src/paa/storage/relational/postgres.py:410-415` (`min_size: int = 1, max_size:  | confirmed | not individually verified | OPEN |
 | F-21-12 | Improvement | testing | ledger/effects/memory/observe | see per-item | confirmed | not individually verified | OPEN |
 | F-23-17 | Improvement | testing (docs tooling) | tests/conventions/, scripts | docs/plans/archive/2026-11-09-next-spec-revised.md:102 (N0.1: "add `test_markdown_links. | confirmed | not individually verified | OPEN |
-| F-05-15 | Roadmap gap | consistency | pipelines/builtin.py | src/paa/pipelines/builtin.py:494-501 (`commit` docstring: the ADR-0051 "commit r | confirmed | not individually verified | OPEN |
+| F-05-15 | Roadmap gap | consistency | pipelines/builtin.py | src/paa/pipelines/builtin.py:713-719 (`commit` docstring: the ADR-0051 "commit r | confirmed | not individually verified | OPEN |
 | F-08-15 | Roadmap gap | roadmap gap | src/paa/agents/orchestrator.py, src/paa/ | src/paa/ledger/replay.py:65-66 (AWAITING_HUMAN excluded from resumable — parks p | confirmed | not individually verified | OPEN |
 | F-11-02 | Roadmap gap | roadmap/correctness | `paa.memory.creator` / `paa.storage.graph` | `src/paa/runtime.py:1867,793-801,907-918` (creator built without `graph_store`; s | confirmed | not individually verified | OPEN |
 | F-24-05 | Roadmap gap | testing / roadmap | src/paa/evals | `src/paa/evals/harnesses.py:22-26` ("the two adapters shipped here are **scripte | confirmed | not individually verified | OPEN |

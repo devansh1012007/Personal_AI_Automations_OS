@@ -99,7 +99,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Confidence: confirmed (mechanism code-traced end-to-end; trigger requires a deterministic pre-critique failure)
 - Category: correctness / recovery
 - Component: pipelines.builtin + ledger.replay/recovery interplay
-- Location: src/paa/pipelines/builtin.py:782-791 (`for attempt in range(self._max_step_retries + 1)` — restarts at 0 every drive); src/paa/ledger/replay.py:220 (`attempts` increments only on *new* EXECUTION_STARTED rows); src/paa/ledger/recovery.py:1431-1437 (abandon ceiling reads `projection.attempts`); src/paa/ledger/store.py:119-142 (deduped append adds no row)
+- Location: src/paa/pipelines/builtin.py:1014-1024 (`for attempt in range(self._max_step_retries + 1)` — restarts at 0 every drive); src/paa/ledger/replay.py:220 (`attempts` increments only on *new* EXECUTION_STARTED rows); src/paa/ledger/recovery.py:1431-1437 (abandon ceiling reads `projection.attempts`); src/paa/ledger/store.py:119-142 (deduped append adds no row)
 - Root cause: the retry counter is per-drive, not run-history-aware. If the original run crashed after `EXECUTION_STARTED(attempt=0, step-N)` but before `VALIDATION_FAILED(attempt=0, step-N)` (e.g. a deterministic exception inside the worker call), the resume's `EXECUTION_STARTED(0)` and the follow-on `EXECUTION_FAILED(attempt=1)` collide with existing keys and are suppressed — `attempts` never grows past 1, so `attempts >= max_attempts` (3) never fires; every sweep requeues the task, which re-executes the failing step (real worker calls, real tokens/effects) and fails identically, forever.
 - Trigger: a task whose step N fails deterministically before any critique/VALIDATION row lands, plus repeated recovery sweeps requeueing it.
 - Expected: either the resume continues the attempt numbering (the projection knows how many attempts were consumed), or recovery counts fully-deduped failed drives toward the ceiling so the task is abandoned.
@@ -141,7 +141,7 @@ Targeted-depth supporting reads (cross-module evidence for findings/cross-checks
 - Confidence: confirmed
 - Category: security / policy
 - Component: pipelines.builtin / rpc_host
-- Location: src/paa/pipelines/builtin.py:494-521 (commit = grant check + MUTATION_COMMITTED emission only; docstring at :496-500 defers clearance enforcement "once the journal lands (P2/P3)"); src/paa/pipelines/rpc_host.py:1725-1731 (unknown method → -32601) vs :801 (`ctx.commit` servable); `_serve_call` performs no clearance correlation for commit
+- Location: src/paa/pipelines/builtin.py:712-731 (commit = grant check + MUTATION_COMMITTED emission only; docstring at :715-718 defers clearance enforcement "once the journal lands (P2/P3)"); src/paa/pipelines/rpc_host.py:1725-1731 (unknown method → -32601) vs :801 (`ctx.commit` servable); `_serve_call` performs no clearance correlation for commit
 - Root cause: ADR-0051's "commit requires a POLICY_CLEARED covering the plan hash" is enforced nowhere in the platform: the in-process facade trusts first-party code, and the wire transport serves commit while the only operations that mint clearance are unservable — a wire child's commit can never be backed by a clearance, yet lands as `MUTATION_COMMITTED`.
 - Trigger: an out-of-process pipeline calls `ctx.commit` (with its granted token) without any policy interaction; or an in-process pipeline commits before `check_policy`.
 - Expected: commit refused (or degraded to a recorded no-op) unless the lineage carries a clearance matching the submitted plan.

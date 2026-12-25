@@ -76,7 +76,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
    (`src/paa/coder/fs_write_tools.py:723-774 _execute`: dry_run → jail → apply); the critic validates the
    output dict **after** those bytes landed; `VALIDATION_FAILED` (builtin.py:850-863) triggers
    a retry whose attempts run against the already-mutated tree; `MUTATION_COMMITTED`
-   (builtin.py:494-513) closes the loop. `FsWriteSession.rollback_all`
+   (builtin.py:712-731) closes the loop. `FsWriteSession.rollback_all`
    (`src/paa/coder/fs_write_tools.py:140-147`) has no caller in `src/`.
 4. **Patch lifecycle**: `parse` (patch.py:338-463) → `dry_run`/`_plan_file` (467-622) →
    `_apply_hunks`/`_locate` (624-678) → `PatchApplier.apply` (693-759, TOCTOU re-verify via
@@ -365,8 +365,8 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Confidence: confirmed
 - Category: correctness
 - Component: validation/engine + coder/fs_write_tools + pipelines/builtin
-- Location: src/paa/pipelines/builtin.py:782-834 (retry loop re-executes against the mutated
-  tree; `VALIDATION_FAILED` at :810-823 carries no revert), src/paa/coder/fs_write_tools.py:723-774
+- Location: src/paa/pipelines/builtin.py:1014-1088 (retry loop re-executes against the mutated
+  tree; `VALIDATION_FAILED` at :1057-1082 carries no revert), src/paa/coder/fs_write_tools.py:723-774
   (tools apply immediately), :138-145 (`FsWriteSession.rollback_all` — no caller in `src/`)
 - Root cause: the coder write tools commit bytes to the workspace during execution, but the
   deterministic gate that would refuse the artifact runs afterwards (on the output dict); a

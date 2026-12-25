@@ -282,7 +282,7 @@ Tool table enumerated myself: `READ_ONLY_TOOLS` (runtime_tools.py:86-97) = check
 - Confidence: confirmed
 - Category: consistency
 - Component: pipelines/builtin.py
-- Location: src/paa/pipelines/builtin.py:494-501 (`commit` docstring: the ADR-0051 "commit requires a POLICY_CLEARED covering the plan hash" gating "is enforceable against code the host did not write only once the journal lands (P2/P3); for the built-in, the policy stage having run is the same fact the old code relied on"); plan hash appears nowhere in `POLICY_CLEARED` (481-491) or in the gate payload (474-479).
+- Location: src/paa/pipelines/builtin.py:713-719 (`commit` docstring: the ADR-0051 "commit requires a POLICY_CLEARED covering the plan hash" gating "is enforceable against code the host did not write only once the journal lands (P2/P3); for the built-in, the policy stage having run is the same fact the old code relied on"); plan hash appears nowhere in `POLICY_CLEARED` (481-491) or in the gate payload (474-479).
 - Root cause: explicitly recorded deferral, not an oversight — hence Roadmap gap, not a defect. Today a `POLICY_CLEARED` proves the stage ran on the lineage, not that the plan it cleared is the plan that executed (plan mutation between clearance and execution is currently impossible on the built-in because `_plan` skips when `plan_steps` exist, but the ledger record itself does not bind them).
 - Trigger: future pipelines/host code that can emit `MUTATION_COMMITTED` without a clearance covering the executing plan hash.
 - Expected (when P2/P3 land): commit-time verification that a `POLICY_CLEARED` names the plan hash being committed.

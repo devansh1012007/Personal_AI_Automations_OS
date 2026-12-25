@@ -94,7 +94,7 @@ A developer can add tools/skills or build a separate application around the code
 At audit time, `ChiefOrchestrator.run()` directly invoked every stage and
 there was no dispatch boundary. P1.2 closed exactly this: the stages moved to
 `BuiltinPlanExecuteCritique` (`src/paa/pipelines/builtin.py:792-1097`) behind the
-frozen `CapabilityFacade` (`src/paa/pipelines/builtin.py:344-790`), and the
+frozen `CapabilityFacade` (`src/paa/pipelines/builtin.py:354-800`), and the
 orchestrator became the host (submission, backpressure, recovery, gates,
 failure recording). Replacing the strategy is now a pipeline swap, not a
 source change.

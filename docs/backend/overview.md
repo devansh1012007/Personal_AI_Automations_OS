@@ -12,7 +12,7 @@ the CLI and API are both thin edges over the same `Runtime` object
 |---|---|---|
 | `paa submit "goal"` | `cli/main.py:160` | Builds a `Runtime`, submits a task, optionally runs it to completion, then closes |
 | `paa run <id>` | `cli/main.py:274` | Drives an already-submitted task to a terminal state |
-| `paa status <id>` | `cli/main.py:203` | Shows the replayed projection of a task |
+| `paa status <id>` | `cli/main.py:392` | Shows the replayed projection of a task |
 | `paa ledger <id>` | `cli/main.py:229` | Walks a task's event chain (explainability) |
 | `paa gate <id> --approve/--reject` | `cli/main.py:280` | Clears a task parked on a human gate |
 | `paa recover` | `cli/main.py:309` | Runs the post-crash boot sweep |

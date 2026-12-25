@@ -103,7 +103,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: likely
 - Category: correctness (idempotency)
 - Component: pipelines/builtin `_execute_steps` + recovery/daemon
-- Location: src/paa/pipelines/builtin.py:782-828 (`for attempt in range(self._max_step_retries + 1)` with `attempt=attempt` and `discriminator=f"step-{index}"`); re-entry via src/paa/daemon.py:150-166 → src/paa/agents/orchestrator.py:462-520
+- Location: src/paa/pipelines/builtin.py:1014-1088 (`for attempt in range(self._max_step_retries + 1)` with `attempt=attempt` and `discriminator=f"step-{index}"`); re-entry via src/paa/daemon.py:150-166 → src/paa/agents/orchestrator.py:462-520
 - Root cause: `attempt` is the loop-local retry index, not a continuation of the lineage's attempt count (`TaskProjection.attempts` exists but is ignored here). After a crash mid-step (EXECUTION_STARTED rows already written), the boot sweep re-queues the resumable lineage and `_execute_steps` re-emits EXECUTION_STARTED/VALIDATION_FAILED with attempt 0… for the same `step-<index>` discriminator — the same idempotency keys the crashed run already used. The store suppresses them; the worker still re-executes.
 - Trigger: crash (or daemon restart) while a step is mid-retry; recovery re-queue re-runs the pipeline.
 - Expected: re-execution rows are distinguishable (fresh keys), so the audit trail shows every real execution.
@@ -269,7 +269,7 @@ The task state machine, human-gate machinery and effects registry are in notably
 (for the orchestrator / other agents)
 
 1. **Submit idempotency across the door**: `ChiefOrchestrator.submit` mints a fresh correlation per call (orchestrator.py:316-396); a client retry at the HTTP/API or queue layer creates a duplicate task lineage. Whether `api/app.py` or the queue dedupes by request key is outside my scope — needs the API/queue owner to confirm.
-2. **Payload discipline asymmetry**: thread titles are hashed/previewed into the ledger (thread/journal.py:122-131), while `TASK_REQUESTED` carries the raw operator goal verbatim (orchestrator.py:338-345) and `_execute_steps` journals full step payloads (builtin.py:778-787). If the thread rule reflects a real threat model, the task side may owe the same treatment — payload-discipline owner to rule.
+2. **Payload discipline asymmetry**: thread titles are hashed/previewed into the ledger (thread/journal.py:122-131), while `TASK_REQUESTED` carries the raw operator goal verbatim (orchestrator.py:338-345) and `_execute_steps` journals full step payloads (builtin.py:1015-1024). If the thread rule reflects a real threat model, the task side may owe the same treatment — payload-discipline owner to rule.
 3. **Queue claim exclusivity**: two daemon processes claiming from `orchestrator_core` concurrently — double-execution semantics live in `storage/queue` (another agent's scope); F-02-03 assumes the sweep/claim re-queues a crashed lineage exactly once.
 4. **Backpressure modality ordering**: `_apply_backpressure` degrades after `TASK_REQUESTED` (whose `execution_mode` keeps the original modality) and before `TASK_QUEUED`; the fold's `modality` follows the last event so the projection is consistent, but any consumer reading the *first* event's execution_mode would see the pre-degradation value.
 5. **Inventory note**: `REPOSITORY_INVENTORY.md` lists `tests/tasks/` as an existing test directory without a src mapping; no such directory exists in this checkout — likely a stale inventory line, harmless.

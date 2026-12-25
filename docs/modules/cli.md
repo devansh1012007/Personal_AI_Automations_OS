@@ -7,7 +7,7 @@
 - **Main responsibility:** The `paa` Typer command line — the primary human entry point; every command except `serve` is one-shot (build Runtime, do one thing, print, close).
 - **Architectural layer:** Edge
 - **Entrypoints:** `cli/main.py:app` (Typer), `cli/coder.py:register_agent` (`paa agent`), `cli/chat.py:app` (`paa chat`), `cli/mcp.py:app` (`paa mcp`)
-- **Public interfaces:** `app` (`cli/main.py:60`), `register_agent` (`cli/coder.py:107`), `observe` (`cli/observe.py:136`), `record_app` (`cli/record.py:39`)
+- **Public interfaces:** `app` (`cli/main.py:61`), `register_agent` (`cli/coder.py:107`), `observe` (`cli/observe.py:136`), `record_app` (`cli/record.py:39`)
 - **Other modules that depend on it:** `runtime.py` (all commands build `Runtime`), `coder/agent.py` (`paa agent`)
 
 ## Purpose and responsibilities
@@ -80,7 +80,7 @@ the asking half of the boundary (`typer.prompt`/`typer.confirm`); the default
 run is non-interactive and idempotent — a re-run reports what is already set
 and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 1 a step refused (named), 2 usage. The door is registered at the end of
-`cli/main.py:2380` with a lazy import, so no cited line above it moves.
+`cli/main.py:2497` with a lazy import, so no cited line above it moves.
 
 ## Runtime behavior
 

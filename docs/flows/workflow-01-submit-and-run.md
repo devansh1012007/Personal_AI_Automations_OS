@@ -68,7 +68,7 @@ is durable before any work (`orchestrator.py` docstring).
    - `_normalise()` preserves passthrough keys (`command`, `required_permissions`,
      `path`, `risk_profile`, ...) — security requirement (`:156`).
    - Validate `len(steps) <= max_plan_nodes()`; else `RecursionGuardError`
-     (`src/paa/pipelines/builtin.py:503-508`).
+     (`src/paa/pipelines/builtin.py:513-518`).
 4. Emit `PLAN_COMPILED` with `execution_steps` + `step_requirements` (`src/paa/pipelines/builtin.py:518-525`).
 
 ### 5. Policy — deterministic risk gate
@@ -81,7 +81,7 @@ is durable before any work (`orchestrator.py` docstring).
      anti-goals (cosine ≥ 0.82 or phrase match, `:270`).
    - Risk score [0,1]; `_needs_gate()` decides human-gate need by mode (`:318`).
 3. Blocked → `POLICY_BLOCKED` (or `SECURITY_VIOLATION` on anti-goal) → phase
-   `BLOCKED` (terminal) (`src/paa/pipelines/builtin.py:620-627`).
+   `BLOCKED` (terminal) (`src/paa/pipelines/builtin.py:630-637`).
 4. Human gate required → `AWAITING_HUMAN_ATTESTATION` → phase parks (`src/paa/pipelines/builtin.py:652-671`).
 5. Cleared → `POLICY_CLEARED` + `risk_score` → phase `EXECUTING` (`src/paa/pipelines/builtin.py:693`).
 
@@ -113,7 +113,7 @@ until all steps done (`ledger/replay.py:240`, ADR-0010). Re-project after each s
 
 ### 7. Commit — terminal
 
-`_commit()` (`src/paa/pipelines/builtin.py:494`): emit `MUTATION_COMMITTED`
+`_commit()` (`src/paa/pipelines/builtin.py:712`): emit `MUTATION_COMMITTED`
 {steps_completed, tokens_consumed}; phase `COMMITTED` (terminal).
 
 ## Sequence diagram
