@@ -10,12 +10,18 @@ scroll line to block line is only correct because counts and strips come
 from the same wrap — the two never disagree.
 
 Input robustness (spec §3.2 "input fuzz: unicode, CJK, ANSI injection on the
-renderer"): every text that enters a block passes through :func:`sanitize`,
-which strips ANSI escape sequences and control characters. Textual renders
-Segments rather than passthrough bytes, but user text is hostile input and is
-neutralised at the door anyway. Wrapping goes through Rich's ``Text.wrap``,
-which measures display cells — CJK text wraps correctly instead of
-overflowing.
+renderer"): every *full-text* entry point (:meth:`~MessageStream.append_message`,
+:meth:`~MessageStream.update_streaming`, :meth:`~MessageStream.finalize_streaming`,
+:meth:`~MessageStream.system_line`, :meth:`~MessageStream.load_history`) passes its
+text through :func:`sanitize`, which strips ANSI escape sequences and control
+characters. Textual renders Segments rather than passthrough bytes, but user
+text is hostile input and is neutralised at the door anyway. The one
+append-only entry point, :meth:`MessageStream.append_streaming`, receives
+suffixes the *app* has already neutralised through its per-turn
+:class:`~paa.tui.chat.render.TerminalSanitizer` (issue #125) — the same door,
+one layer up, exactly as the plain loop's own sink does. Wrapping goes through
+Rich's ``Text.wrap``, which measures display cells — CJK text wraps correctly
+instead of overflowing.
 
 Colour rule: widgets never hardcode a semantic hex. Colours resolve from the
 app's theme variables at render time (:func:`_var_style`) or from TCSS
@@ -199,6 +205,14 @@ class _Block:
     transcript cheap to load and to scroll. A ``streaming`` block starts
     ``waiting`` (sent to the model, no delta yet) and stays waiting until
     the first delta or a terminal outcome clears it.
+
+    ``wrapped`` is the plain block's wrapped body lines at ``width`` — the
+    one wrap cache :meth:`_plain_count` (counts) and :meth:`_render_plain`
+    (strips) both read, so the counts==strips invariant keeps a single
+    source. ``settled_upto``/``settled_count`` record how much of it is
+    *frozen*: lines fully before the last newline can never change under
+    appends, so :meth:`append_streaming` re-wraps only the un-settled tail
+    instead of the whole reply (issue #125).
     """
 
     role: str
@@ -208,6 +222,12 @@ class _Block:
     waiting: bool = False
     markdown: bool = False
     strips: list[Strip] | None = None
+    wrapped: list[str] | None = None
+    #: Character offset covered by the frozen ``wrapped[:settled_count]``;
+    #: zero, or just after a newline (the merge rule in _extend_wrap).
+    settled_upto: int = 0
+    #: Frozen leading wrapped lines — the prefix re-wrap never touches.
+    settled_count: int = 0
 
     @property
     def is_plain(self) -> bool:
@@ -236,6 +256,11 @@ class MessageStream(ScrollView):
         self._widest: int = 0
         self._compact: bool = compact
         self._following: bool = True
+        # O(1) live-block lookup (issue #125): the index is recorded where a
+        # streaming block is created and cleared where it settles, so a
+        # flush never walks the block list (the old linear scan was O(B) per
+        # flush, twice — see _active_block).
+        self._active_index: int | None = None
 
     # -- public surface ------------------------------------------------------
 
@@ -265,6 +290,10 @@ class MessageStream(ScrollView):
             # Stream as plain text; parse Markdown once when the turn completes.
             markdown=role == ROLE_ASSISTANT and not streaming,
         )
+        if streaming:
+            # Record where the live block lives the moment it is created —
+            # the O(1) half of issue #125's active-block fix.
+            self._active_index = len(self._blocks)
         self._append_block(block)
 
     def load_history(self, messages: list[tuple[str, str]]) -> None:
@@ -278,17 +307,56 @@ class MessageStream(ScrollView):
         self._rebuild()
 
     def update_streaming(self, text: str) -> None:
-        """Replace the live block's text with the accumulated stream so far."""
+        """Replace the live block's text with the accumulated stream so far.
+
+        The full-text replace path (compat callers, tests, and any consumer
+        without per-turn sanitize state). The app's live stream uses
+        :meth:`append_streaming` instead — this method re-sanitizes and
+        re-wraps the whole text, which is exactly the per-flush O(n) work
+        issue #125 exists to remove.
+        """
         block = self._active_block()
         if block is None:
             return
         block.text = sanitize(text)
         # The first delta landed: the waiting line gives way to the text.
         block.waiting = False
+        self._drop_wrap(block)
+        self._refresh_block(block)
+
+    def append_streaming(self, suffix: str) -> None:
+        """Append one already-sanitized suffix to the live block (issue #125).
+
+        The streaming path's incremental half: the app's sink owns the
+        per-turn :class:`~paa.tui.chat.render.TerminalSanitizer` and feeds it
+        each provider delta, so the suffixes arriving here are clean
+        printable text and the turn's whole sanitize cost is O(delta), not
+        O(accumulated reply) per flush. This method does **not** re-sanitize
+        — the caller owns that door (the same rule the plain loop's sink
+        holds), and a second sanitizer here would both re-walk every
+        character the sink just walked and split escape sequences across
+        flush boundaries the sink's state machine already joined.
+
+        Only the un-settled tail is re-wrapped (see :meth:`_extend_wrap`);
+        an empty suffix is a no-op, and the waiting line (issue #53) survives
+        a flush that produced no clean output.
+        """
+        block = self._active_block()
+        if block is None or not suffix:
+            return
+        block.text += suffix
+        block.waiting = False
+        self._extend_wrap(block, self._content_width())
         self._refresh_block(block)
 
     def finalize_streaming(self, text: str) -> None:
-        """Complete the live block: full text, markdown render, caret off."""
+        """Complete the live block: full text, markdown render, caret off.
+
+        The ledger's reply is authoritative, so this replaces whatever the
+        incremental appends accumulated — any drift between the streamed
+        suffixes and the recorded reply is corrected here, once, at turn
+        end (the safety property the incremental path leans on).
+        """
         block = self._active_block()
         if block is None:
             return
@@ -296,7 +364,9 @@ class MessageStream(ScrollView):
         block.streaming = False
         block.waiting = False
         block.markdown = block.role == ROLE_ASSISTANT
+        self._drop_wrap(block)
         self._refresh_block(block)
+        self._active_index = None
 
     def mark_cancelled(self) -> None:
         """Stop the live block without replacing its text (Esc mid-stream)."""
@@ -306,6 +376,7 @@ class MessageStream(ScrollView):
         block.streaming = False
         block.waiting = False
         self._refresh_block(block)
+        self._active_index = None
 
     def system_line(self, text: str) -> None:
         """One dim system note (recalls, denials, journal notes).
@@ -326,6 +397,9 @@ class MessageStream(ScrollView):
     def clear(self) -> None:
         """Session switch: drop every block."""
         self._blocks.clear()
+        # The tracked live block died with the list; a stale index here would
+        # point into the empty (or reloaded) list and mis-resolve lookups.
+        self._active_index = None
         self._rebuild()
 
     def scroll_to_end(self) -> None:
@@ -349,10 +423,47 @@ class MessageStream(ScrollView):
     # -- internals -------------------------------------------------------------
 
     def _active_block(self) -> _Block | None:
-        for block in self._blocks:
+        """The live block — O(1) through the tracked index (issue #125).
+
+        The index is recorded where a ``streaming`` block is created
+        (:meth:`append_message`) and cleared where it settles, so the flush
+        hot path never walks the block list. The linear scan survives only
+        as the repair half: a tracked index that no longer names a
+        streaming block (a stale index after ``clear``/a second live block
+        appended out from under the tracker) falls back to the scan once,
+        repairs the tracker, and is never taken on the flush path — which
+        is what the counting-list test pins at zero iterations.
+        """
+        index = self._active_index
+        if index is not None and index < len(self._blocks):
+            block = self._blocks[index]
             if block.streaming:
                 return block
+        for candidate, block in enumerate(self._blocks):
+            if block.streaming:
+                self._active_index = candidate
+                return block
+        self._active_index = None
         return None
+
+    def _index_of(self, block: _Block) -> int:
+        """The block's position — O(1) for the tracked live block (issue #125).
+
+        ``list.index`` is the second per-flush O(B) scan the issue filed
+        (once via ``_active_block``, once via ``_refresh_block``); the
+        identity check against the tracked index answers it without a
+        walk, and the fallback stays for blocks the tracker never named.
+        """
+        index = self._active_index
+        if index is not None and index < len(self._blocks) and self._blocks[index] is block:
+            return index
+        return self._blocks.index(block)
+
+    def _drop_wrap(self, block: _Block) -> None:
+        """Invalidate the wrap cache wholesale (replace, finalize, resize)."""
+        block.wrapped = None
+        block.settled_upto = 0
+        block.settled_count = 0
 
     def _content_width(self) -> int:
         region = self.scrollable_content_region
@@ -370,14 +481,99 @@ class MessageStream(ScrollView):
         """Display-cell wrap (CJK-correct); the shared count/render source."""
         if not text.strip():
             return [""]
+        return self._rich_wrap(text, width)
+
+    def _rich_wrap(self, text: str, width: int) -> list[str]:
+        """Raw Rich wrap, no whitespace special case — the merge pieces.
+
+        :meth:`_wrap_lines` collapses whitespace-only text to one line
+        (its count contract); the merge algebra in :meth:`_extend_wrap`
+        needs Rich's own behaviour on its *pieces* — a lone newline wraps to
+        two lines, a lone blank to one — so the pieces go through this
+        faithful form instead.
+        """
         return [line.plain for line in Text(text).wrap(_WRAP_CONSOLE, width=width)]
+
+    def _wrapped_lines(self, block: _Block, width: int) -> list[str]:
+        """The plain block's wrapped body lines — one cache, one source.
+
+        On a miss the cache is filled by the *identical* ``_wrap_lines``
+        call at the identical width the count and the strips both need, so
+        the counts==strips invariant the prefix-sum table rests on keeps a
+        single wrap per block per width (issue #125: a re-render no longer
+        re-wraps what the count already wrapped). The append path extends
+        the cache instead of missing (``_extend_wrap``).
+        """
+        if block.wrapped is not None and block.width == width:
+            return block.wrapped
+        block.wrapped = self._wrap_lines(block.text, self._wrap_width(width))
+        # A full recompute re-settles nothing: the markers are advanced
+        # lazily by the next append's merge, which is correct because a
+        # fresh wrap already describes the whole current text.
+        block.settled_upto = 0
+        block.settled_count = 0
+        return block.wrapped
+
+    def _extend_wrap(self, block: _Block, width: int) -> None:
+        """Advance the wrap cache over text appended since the last settle.
+
+        Rich's ``Text.wrap`` (15.0.0, measured, not assumed) ends a wrapped
+        line at every newline and yields one trailing empty line for a
+        trailing newline — so for any split where the head ``x`` is empty or
+        ends with ``"\n"``:  ``wrap(x + y) == wrap(x)[:-1] + wrap(y)``.
+        Lines fully before the last newline are therefore *settled* —
+        appends cannot rewrite them — and this re-wraps only what the
+        suffix actually grew: the segment between the old and the new
+        last-newline boundary plus the un-settled final line. Per flush
+        that is O(new characters + old un-settled tail) instead of
+        O(accumulated reply) (issue #125).
+
+        The pieces go through :meth:`_rich_wrap` (Rich's own behaviour),
+        not :meth:`_wrap_lines` (which collapses whitespace-only text): the
+        algebra needs a lone ``"\n"`` to wrap to two lines so the trailing
+        empty line survives the merge. A whitespace-only accumulated text
+        (only newlines/tabs so far) is the one state the algebra cannot
+        represent — it resets to the one-line form ``_wrap_lines`` itself
+        would return, and the first non-whitespace suffix rebuilds through
+        the formula from a clean base. Whitespace-only streams are bounded
+        by ``MAX_TEXT_CHARS`` and cannot oscillate back once real text
+        lands, so that rebuild happens at most once per turn.
+        """
+        if block.wrapped is None or block.width != width:
+            return  # nothing valid to extend; _plain_count recomputes once
+        wrap_width = self._wrap_width(width)
+        text = block.text
+        if not text.strip():
+            # _wrap_lines' own contract for whitespace-only text: one line.
+            block.wrapped = [""]
+            block.settled_upto = 0
+            block.settled_count = 0
+            return
+        boundary = text.rfind("\n") + 1  # start of the final, un-settled line
+        if boundary < block.settled_upto:
+            # Unreachable through the API (a settle marker always sits just
+            # after a newline that appends cannot remove); treat as stale.
+            self._drop_wrap(block)
+            return
+        segment_lines = self._rich_wrap(text[block.settled_upto : boundary], wrap_width)
+        tail_lines = self._rich_wrap(text[boundary:], wrap_width)
+        # The segment ends with the newline that just settled, so its own
+        # wrap carries one trailing empty line — drop it: the tail's first
+        # line is the line that newline's empty slot becomes.
+        block.wrapped = (
+            block.wrapped[: block.settled_count]
+            + segment_lines[:-1]
+            + tail_lines
+        )
+        block.settled_upto = boundary
+        block.settled_count += len(segment_lines) - 1
 
     def _plain_count(self, block: _Block, width: int) -> int:
         # The wrap is computed before the role split because system blocks
         # ride the same shared count/render source as every plain block
         # (issue #113): counts and strips must come from the same wrap, or
         # the prefix-sum bisect maps rows to the wrong block.
-        lines = self._wrap_lines(block.text, self._wrap_width(width))
+        lines = self._wrapped_lines(block, width)
         if block.role == ROLE_SYSTEM:
             return len(lines)  # dense: no gap follows a system block
         return len(lines) + self._gap()
@@ -397,6 +593,7 @@ class MessageStream(ScrollView):
             return len(block.strips)
         if block.width != width:
             block.strips = None  # lazily rebuilt at the new width
+            self._drop_wrap(block)  # the wrap cache is width-bound too
             block.width = width
         return self._plain_count(block, width)
 
@@ -413,9 +610,11 @@ class MessageStream(ScrollView):
     def _refresh_block(self, block: _Block) -> None:
         """Re-render one block in place (streaming flush, finalize, density)."""
         width = self._content_width()
-        index = self._blocks.index(block)
+        index = self._index_of(block)
         old = self._starts[index + 1] - self._starts[index]
         block.strips = None  # text or caret changed: cached strips are stale
+        # (the wrapped-lines cache survives where the text is unchanged:
+        # cancelled blocks re-count from it without any re-wrap)
         count = self._measure(block, width)
         delta = count - old
         if delta:
@@ -522,7 +721,7 @@ class MessageStream(ScrollView):
             # continuation lines indent to the body column like every
             # other role.
             label = "┄ system:".ljust(LABEL_WIDTH)
-            wrapped = self._wrap_lines(block.text, wrap_width)
+            wrapped = self._wrapped_lines(block, width)
             strips = []
             for i, body in enumerate(wrapped):
                 head = label if i == 0 else " " * LABEL_WIDTH
@@ -558,10 +757,12 @@ class MessageStream(ScrollView):
                 strips.append(Strip.blank(width, _NO_STYLE))
             return strips
 
-        # THE wrap: the identical call _plain_count makes, with the identical
-        # width — so len(strips) here equals the count the prefix-sum table
-        # already recorded for this block, cell for cell.
-        wrapped = self._wrap_lines(block.text, wrap_width)
+        # THE wrap: the identical source _plain_count counts from — the
+        # shared wrapped-lines cache — so len(strips) here equals the count
+        # the prefix-sum table already recorded for this block, cell for
+        # cell, and a re-render after a count re-uses the wrap instead of
+        # paying for it a second time (issue #125).
+        wrapped = self._wrapped_lines(block, width)
         label = f"{block.role}:".ljust(LABEL_WIDTH)
         strips = []
         for i, body in enumerate(wrapped):
