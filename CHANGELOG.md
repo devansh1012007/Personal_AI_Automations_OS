@@ -20,6 +20,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
   (process-isolation backend only), and a command missing from the sandbox `PATH` now says so
   instead of only "failed to start sandboxed session process" (#133).
 
+### Removed
+
+- The working tree no longer carries the design-exploration assets (`docs/design-exploration/`,
+  ~10 MB of screenshots and exploration notes, 90 files) or the generated audit-plan binaries
+  (`docs/Audit/remediation/PAA_Audit_Remediation_Plan.docx` / `.pdf`); the markdown sources in
+  `docs/Audit/remediation/` remain the source of record. All removed paths are `.gitignore`-guarded
+  so they cannot be recommitted. Git history is unchanged (no rewrite), so existing clones stay
+  large until re-cloned; fresh checkouts of `main` get the smaller tree (#100).
+
 ## 4.2.0
 
 First version tagged as a release (`v4.2.0`). See the git history for earlier changes.
