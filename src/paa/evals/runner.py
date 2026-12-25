@@ -705,8 +705,11 @@ class EvalRunner:
             # establish, a missing harness script, …). The pair still
             # scores honestly against whatever the workspace holds, and
             # the refusal is a measured fact on the row, not a crash
-            # that costs the matrix its other rows.
-            refusal = exc.message
+            # that costs the matrix its other rows. The policy refusals
+            # collect every reason in one pass (issue #110); the row's
+            # refusal carries them all, named.
+            reasons = [str(r) for r in exc.details.get("reasons") or []]
+            refusal = "; ".join([exc.message, *reasons]) if reasons else exc.message
 
         # The scoring snapshot: taken before the suite runs (the suite is
         # an instrument, not part of the subject's diff).

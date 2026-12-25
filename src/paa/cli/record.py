@@ -361,6 +361,11 @@ def record_run(
         console.print(
             f"[red]record refused:[/red] {rich.markup.escape(exc.message)}"
         )
+        # The policy refusals collect every reason in one pass; the door
+        # prints them all — an operator fixes the file (or the run's flags)
+        # once, not once per retry.
+        for reason in exc.details.get("reasons") or []:
+            console.print(f"[red]-[/red] {rich.markup.escape(str(reason))}")
         raise typer.Exit(2) from None
 
     async def _run() -> RecordOutcome:
