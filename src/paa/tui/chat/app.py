@@ -79,7 +79,7 @@ from paa.tui.chat.errors import (
     microcopy,
 )
 from paa.tui.chat.journal import Journal, journal_for_home
-from paa.tui.chat.render import TerminalSanitizer
+from paa.tui.chat.render import TerminalSanitizer, truncate_cells
 from paa.tui.chat.screens import (
     ChatScreen,
     ConsoleScreen,
@@ -1303,7 +1303,8 @@ class ChatApp(App[None]):
         provenance_lines = [f"facts packed: {len(bundle.provenance)}"]
         for item in bundle.provenance:
             provenance_lines.append(
-                f" ▸ {item.fact_id[:12]}  conf {item.confidence:.2f}  {item.statement[:60]}"
+                f" ▸ {item.fact_id[:12]}  conf {item.confidence:.2f}  "
+                f"{truncate_cells(item.statement, 60)}"
             )
         provenance_lines.append(f"history lines packed: {len(bundle.turns)}")
         label = (
@@ -1582,7 +1583,8 @@ class ChatApp(App[None]):
                 if siblings:
                     lineage_lines.append("facts from the same signal:")
                     lineage_lines.extend(
-                        f" · {s.id[:12]}  {s.statement[:60]}" for s in siblings
+                        f" · {s.id[:12]}  {truncate_cells(s.statement, 60)}"
+                        for s in siblings
                     )
             except Exception as exc:
                 log.warning("chat_tui.sibling_facts_unavailable", error=str(exc))

@@ -36,7 +36,6 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
-from rich.cells import cell_len, set_cell_size
 from rich.console import Console, ConsoleDimensions, ConsoleOptions
 from rich.markdown import Markdown
 from rich.segment import Segment
@@ -51,7 +50,13 @@ from textual.style import Style as TextualStyle
 from textual.widget import Widget
 from textual.widgets import ListItem, Static
 
-from paa.tui.chat.render import MAX_TEXT_CHARS, fmt_tokens, sanitize
+from paa.tui.chat.render import (
+    MAX_TEXT_CHARS,
+    RAIL_STATEMENT_WIDTH,
+    fmt_tokens,
+    sanitize,
+    truncate_cells,
+)
 
 #: Textual's render filters (``textual.filter.monochrome_style`` and friends)
 #: dereference ``Segment.style`` unguarded, so a Segment may never carry
@@ -83,15 +88,6 @@ LABEL_WIDTH: Final = 11
 #: been called but no delta has landed (issue #53) — never the word
 #: "streaming": until a delta arrives, nothing is streaming.
 _WAITING_TEXT: Final = "waiting for the model"
-
-
-def _truncate_cells(value: str, width: int) -> str:
-    """Truncate at terminal-cell boundaries, reserving one cell for an ellipsis."""
-    if width <= 0:
-        return ""
-    if cell_len(value) <= width:
-        return value
-    return set_cell_size(value, width - 1).rstrip() + "…"
 
 
 #: Upper bound on any block's rendered line count, used for the Markdown
@@ -925,7 +921,7 @@ class MemoryRail(VerticalScroll):
         lines = ["consulted"]
         for fact in facts:
             statement = fact.statement.replace("\n", " ")
-            statement = _truncate_cells(statement, 34)
+            statement = truncate_cells(statement, RAIL_STATEMENT_WIDTH)
             line = f" ▸ {statement}  {fact.confidence:.2f}"
             if fact.cited:
                 line += f" · cited {fact.cited}\u00d7"
