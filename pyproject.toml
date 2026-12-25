@@ -138,6 +138,7 @@ markers = [
     "requires_postgres: needs the psycopg extra and a live PostgreSQL server",
     "requires_s3: needs the boto3 extra and a live S3 server (PAA_TEST_S3_ENDPOINT)",
     "requires_claude: needs a claude binary (PAA_EVAL_HARNESS_BIN or 'claude' on PATH) and ANTHROPIC_API_KEY",
+    "requires_opencode: needs an opencode binary (PAA_EVAL_HARNESS_BIN or 'opencode' on PATH) and a credentialed provider store (PAA_EVAL_OPENCODE_CREDENTIALS=1)",
     "requires_attest: needs the cryptography extra (paa[attest])",
     "chaos: crash-injection and recovery tests",
 ]
