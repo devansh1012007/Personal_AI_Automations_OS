@@ -29,7 +29,7 @@ from dotenv import dotenv_values
 from rich.cells import cell_len
 from rich.text import Text
 from textual.strip import Strip
-from textual.widgets import Static
+from textual.widgets import Footer, Static
 
 from paa.chat.loop import ChatReply, EchoChatModel
 from paa.chat.session import CHAT_CHANNEL, CHAT_EVENT_TYPES
@@ -1982,3 +1982,87 @@ async def test_export_fences_markdown_in_transcript_entries(
     assert f"**user:**\n{fence}text\n{hostile_text}\n{fence}" in exported
     assert "# forged heading" in exported
     assert "**bold injection**" in exported
+
+
+# ---------------------------------------------------------------------------
+# Issue #61: the typed input must be visible. The composer and the Footer
+# both docked bottom, and Textual 8.2.8 places same-edge docks at the *same*
+# row — the footer's opaque row painted over the composer, hiding the typed
+# text, the placeholder and the caret on every terminal and theme. These
+# pins hold the *rendered* row (the compositor's own strips); the state pins
+# elsewhere in this suite (``prompt.value``) never saw the bug.
+# ---------------------------------------------------------------------------
+
+
+async def test_typed_text_is_visible_in_the_prompt_row(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """Typing "hello" paints "hello" on the composited screen.
+
+    Two halves of the fix, both pinned: the prompt's row sits strictly
+    above the footer's row (no same-edge dock collision), and the
+    compositor's strip for the prompt row — what the terminal receives —
+    carries the typed text.
+    """
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        chat.prompt.focus()
+        await pilot.pause()
+        await pilot.press(*"hello")
+        await pilot.pause()
+
+        assert chat.prompt.region.y < app.screen.query_one(Footer).region.y
+        strips = app.screen._compositor.render_strips()
+        assert "hello" in strips[chat.prompt.region.y].text
+
+
+async def test_the_caret_paints_the_accent_not_the_row(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """The caret cell's background differs from the row around it.
+
+    Pre-fix, the theme set no ``input-cursor-*`` variables, so Textual
+    derived both from ``ansi_default`` foreground/background and the caret
+    rendered exactly like the row (default-on-default — invisible). The
+    seam now paints the memory accent as the block; the compositor's style
+    at the caret cell is the proof, read through its own accessor.
+    """
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        chat.prompt.focus()
+        await pilot.pause()
+        await pilot.press(*"hello")
+        await pilot.pause()
+
+        row = chat.prompt.region.y
+        caret_x = 1 + len("hello")  # the left padding, then the typed text
+        text_x = 1  # a cell the typed text occupies, not the caret
+        caret = app.screen._compositor.get_style_at(caret_x, row)
+        typed = app.screen._compositor.get_style_at(text_x, row)
+        assert caret.bgcolor is not None
+        assert caret.bgcolor != typed.bgcolor
+
+
+async def test_the_placeholder_is_visible_in_the_prompt_row(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """The empty prompt's placeholder reaches the composited screen.
+
+    Pre-fix the footer's row covered it; the state pins (``prompt.value ==
+    ""``) said nothing about the row the operator reads.
+    """
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        chat.prompt.focus()
+        await pilot.pause()
+        strips = app.screen._compositor.render_strips()
+        assert "message — or / for commands" in strips[chat.prompt.region.y].text

@@ -115,6 +115,14 @@ class TestChatSeam:
             "surface": "#c8c8c80f",
             "muted": "#8b8b94",
             "footer-key-foreground": "#31d0e0",
+            # The caret pair (issue #61): the derived default-on-default
+            # cursor was invisible; the seam pins the accent block and its
+            # near-black rider — a rendering decision, pinned like the rest
+            # of the derived row so it cannot silently regress to the
+            # Textual derivation.
+            "input-cursor-background": "#31d0e0",
+            "input-cursor-foreground": "#0b0b0b",
+            "input-cursor-text-style": "none",
         }
         assert theme.primary == "#31d0e0"
         assert theme.secondary == "#e0a458"

@@ -144,6 +144,20 @@ def _textual_theme(data: DataTheme, *, name: str) -> Theme:
             "surface": surface,
             "muted": muted,
             "footer-key-foreground": memory,
+            # The composer's block cursor (issue #61): without these, Textual
+            # derives them from the theme's foreground/background — both
+            # ``ansi_default`` here — and the caret cell renders
+            # default-on-default, invisible on every terminal. The accent
+            # carries the block (the ``$primary`` rule for the app's own
+            # chrome), near-black text rides it (the light-accent family
+            # every dark palette uses reads against it), and the no-style
+            # row is pinned explicitly so the pair describes itself.
+            # Textual's own nord/flexoki themes set the same three for the
+            # same reason. (``dark=False`` palettes never reach these — the
+            # TextArea's ``:light`` cursor rule draws its own colours.)
+            "input-cursor-background": memory,
+            "input-cursor-foreground": "#0b0b0b",
+            "input-cursor-text-style": "none",
         },
     )
 

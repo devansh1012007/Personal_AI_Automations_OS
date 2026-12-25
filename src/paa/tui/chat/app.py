@@ -391,11 +391,18 @@ class ChatApp(App[None]):
     #chat-body { height: 1fr; }
     #msg-stream { width: 1fr; }
     #rail { width: 36; }
+    /* No `dock: bottom` here (issue #61): the Footer docks bottom too, and
+       Textual 8.2.8 places every same-edge dock at the *same* row — the
+       footer's opaque row painted over the composer, hiding the typed text.
+       The prompt flows above the footer in the screen's vertical layout.
+       No `:focus` background wash either: compositing the translucent
+       $surface over the ansi_default base turns it opaque near-black under
+       ansi_default text — invisible on the light and high-contrast
+       palettes; focus indication rests on the (visible) block cursor. */
     #prompt {
-        dock: bottom; height: auto; min-height: 1; max-height: 8; border: none; padding: 0 1;
+        height: auto; min-height: 1; max-height: 8; border: none; padding: 0 1;
         background: transparent; color: $foreground;
     }
-    #prompt:focus { background: $surface; }
     .utility-title { dock: top; padding: 0 1; color: $trust; text-style: bold; }
     #chain-badge { dock: top; padding: 0 1; height: 1; color: $trust; }
     #ledger-filter { border: none; padding: 0 1; }
