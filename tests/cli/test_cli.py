@@ -1884,3 +1884,133 @@ class TestObserveReservedLoaderKeys:
         assert result.exit_code == 2
         assert "reserved child key" in result.output
         assert "/tmp/evil" not in result.output
+
+
+class TestRunRollupVisibility:
+    """#87: the run-level rollup rides the phase/status word on the task doors.
+
+    A plain COMMITTED run prints no suffix — ``COMMITTED (completed)`` would
+    be the phase vocabulary restated, not information. The dry-run caveat
+    (a task whose steps ran on the dry-run backend) is pinned in the same
+    suite by ``tests/cli/test_cli.py::TestTaskRollupDryRun`` once the
+    telemetry fact rides the step rows.
+    """
+
+    def test_a_plain_committed_run_prints_no_rollup_suffix(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_offline_plan(monkeypatch)
+        result = runner.invoke(
+            app,
+            ["submit", "write a greeting", "--agent", "worker", "--modality", "standard"],
+        )
+        assert result.exit_code == 0
+        assert "phase: COMMITTED" in result.stdout
+        assert "phase: COMMITTED (" not in result.stdout
+
+    def test_a_plain_run_door_prints_no_rollup_suffix(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_offline_plan(monkeypatch)
+        submit = runner.invoke(
+            app,
+            ["submit", "do a thing", "--agent", "worker", "--modality", "standard", "--run"],
+        )
+        assert submit.exit_code == 0
+        cid = _extract_cid(submit.stdout)
+        result = runner.invoke(app, ["run", cid])
+        assert result.exit_code == 0
+        assert "phase: COMMITTED" in result.stdout
+        assert "phase: COMMITTED (" not in result.stdout
+
+
+class TestTaskRollupDryRun:
+    """#87, the task door: a dry-run-backend run says so beside the phase.
+
+    The offline plan's step normally runs on the subprocess backend and
+    prints the patch; on the dry-run backend nothing executes and the
+    canned success carries the same patch text, so the run reaches
+    COMMITTED through the same validation — and the rollup word
+    ``dry-run`` beside the phase is the only thing distinguishing it from
+    real execution. That is exactly the silent failure #87 names.
+    """
+
+    def test_a_dry_run_backend_task_commits_with_the_rollup_word(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from paa.sandbox.dryrun_backend import DryRunSandbox
+
+        _patch_offline_plan(monkeypatch)
+        monkeypatch.setenv("PAA_SANDBOX__BACKEND", "dryrun")
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+        # The canned stdout is what the real step would print, so the
+        # validator sees the same artifact the subprocess run produces.
+        canned = (
+            "--- /dev/null\n"
+            "+++ b/summary.txt\n"
+            "@@ -0,0 +1 @@\n"
+            "+notes: three items\n"
+        )
+        original_init = DryRunSandbox.__init__
+
+        def _init(self: DryRunSandbox, **kwargs: Any) -> None:
+            kwargs.setdefault("stdout", canned)
+            original_init(self, **kwargs)
+
+        monkeypatch.setattr(DryRunSandbox, "__init__", _init)
+
+        submit = runner.invoke(
+            app,
+            ["submit", "do a thing", "--agent", "worker", "--modality", "standard"],
+        )
+        assert submit.exit_code == 0, submit.stdout
+        cid = _extract_cid(submit.stdout)
+        result = runner.invoke(app, ["run", cid])
+        assert result.exit_code == 0, result.stdout
+        assert "phase: COMMITTED (dry-run)" in result.stdout
+
+    def test_the_status_door_carries_the_same_rollup_word(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``paa status`` replays the run's state — the caveat rides there too.
+
+        The status door prints the phase word as its summary of the run, so
+        a dry-run-backend run must show ``COMMITTED (dry-run)`` there as
+        well: every surface that names a completed run names its caveat, or
+        the honest door becomes the place a silent failure hides.
+        """
+        from paa.sandbox.dryrun_backend import DryRunSandbox
+
+        _patch_offline_plan(monkeypatch)
+        monkeypatch.setenv("PAA_SANDBOX__BACKEND", "dryrun")
+        from paa.config import reset_settings_cache
+
+        reset_settings_cache()
+        canned = (
+            "--- /dev/null\n"
+            "+++ b/summary.txt\n"
+            "@@ -0,0 +1 @@\n"
+            "+notes: three items\n"
+        )
+        original_init = DryRunSandbox.__init__
+
+        def _init(self: DryRunSandbox, **kwargs: Any) -> None:
+            kwargs.setdefault("stdout", canned)
+            original_init(self, **kwargs)
+
+        monkeypatch.setattr(DryRunSandbox, "__init__", _init)
+
+        submit = runner.invoke(
+            app,
+            ["submit", "do a thing", "--agent", "worker", "--modality", "standard"],
+        )
+        assert submit.exit_code == 0, submit.stdout
+        cid = _extract_cid(submit.stdout)
+        result = runner.invoke(app, ["run", cid])
+        assert result.exit_code == 0, result.stdout
+        status = runner.invoke(app, ["status", cid])
+        assert status.exit_code == 0, status.stdout
+        assert "COMMITTED (dry-run)" in status.stdout
+        assert "COMMITTED (dry-run)" in result.stdout
