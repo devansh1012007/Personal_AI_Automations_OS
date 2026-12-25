@@ -440,38 +440,68 @@ def test_the_forwarded_model_settings_fall_back_to_the_code_default() -> None:
         )
 
 
-def test_paa_init_builds_exactly_what_paa_builds() -> None:
-    """``paa-init`` builds the same image as ``paa``, from the same section.
+def test_paa_init_builds_the_base_the_embed_image_derives_from() -> None:
+    """``paa-init`` builds the base image; ``paa`` builds the derived one.
 
-    ``paa-init`` used to declare an ``image:`` and no ``build:`` section, so
-    Compose's contract for it was "pull this" — from a registry that has
-    never heard of the image. It worked only by accident: the ``paa``
-    service's build produced the same tag in the same invocation, so the
-    image was in the local store by the time ``paa-init`` started. Starting
-    ``paa-init`` alone — which is exactly what an operator does to fix the
-    data directory's ownership — failed with a pull error.
+    The two services used to declare the *same* build section and image
+    tag, and this lock was an identity assertion. The default changed
+    (issue #58, ADR-0064): ``paa`` now builds the derived embeddings image
+    (``Dockerfile.embed``, tag ``paa/runtime:embed``) so a fresh ``docker
+    compose up -d --build`` serves real embeddings and a working TUI out
+    of the box, while ``paa-init`` stays on the base image. What survives
+    the change — and what this lock pins:
 
-    The two services therefore have to declare the **same** build section
-    and the **same** image name: a different Dockerfile would build a
-    different image under the same tag, and a different tag would build two
-    images where there is one.
+    * ``paa-init`` KEEPS its own ``build:`` section — the pull-accident
+      fix. Without it, ``image:`` alone means "pull this" from a registry
+      that has never heard of the image; starting ``paa-init`` alone
+      (exactly what an operator does to fix the data directory's
+      ownership) must work.
+    * ``paa-init``'s image is the base tag ``Dockerfile.embed`` FROMs —
+      the derived image is built *on top of* the tag this service
+      produces, so the two files cannot drift: re-pointing the base tag
+      re-points the derived image by construction (ADR-0042's pin rule).
+    * ``paa``'s build names ``Dockerfile.embed`` and its image is the tag
+      that build produces — the compose-default contract of issue #58.
+    * ``paa-init`` is declared BEFORE ``paa``: Compose builds services in
+      definition order, and the derived image's ``FROM`` consumes the tag
+      ``paa-init``'s build just produced — the declaration order is what
+      makes a cold whole-stack build work.
     """
     services = _services(COMPOSE)
     assert "paa-init" in services, "the compose file has no paa-init service"
     assert "paa" in services, "the compose file has no paa service"
     init = services["paa-init"]
     runtime = services["paa"]
+
     assert init.build, (
         "paa-init has no build: section — Compose reads that as 'pull this "
         "image', from a registry that has never heard of it"
     )
-    assert init.build == runtime.build, (
-        f"paa-init builds {init.build} and paa builds {runtime.build} — they "
-        "have to be the same build, or the same tag names two images"
+    assert init.build == {"context": ".", "dockerfile": "Dockerfile"}, (
+        f"paa-init builds {init.build} — it must build the base Dockerfile, "
+        "the image whose tag Dockerfile.embed derives from"
     )
-    assert init.image == runtime.image, (
-        f"paa-init builds {init.image!r} and paa builds {runtime.image!r} — "
-        "the same build has to produce the same tag"
+    assert runtime.build == {"context": ".", "dockerfile": "Dockerfile.embed"}, (
+        f"paa builds {runtime.build} — the compose default is the derived "
+        "embeddings image (issue #58, ADR-0064)"
+    )
+    assert runtime.image == "paa/runtime:embed", (
+        f"the paa service pins {runtime.image!r} — the derived image's tag, "
+        "the tag the Dockerfile.embed build produces"
+    )
+    assert list(services).index("paa-init") < list(services).index("paa"), (
+        "paa-init must be declared before paa: the derived image's FROM "
+        "consumes the base tag paa-init's build produces, and Compose "
+        "builds services in definition order"
+    )
+
+    # The coupling that replaces the old identity assertion: the derived
+    # image sits on exactly the tag the base service builds.
+    embed = (REPO_ROOT / "Dockerfile.embed").read_text(encoding="utf-8")
+    froms = [line for line in embed.splitlines() if line.startswith("FROM ")]
+    assert froms == [f"FROM {init.image}"], (
+        f"Dockerfile.embed pins {froms}; paa-init builds {init.image!r} — the "
+        "derived image must FROM the tag the base service builds"
     )
 
 
