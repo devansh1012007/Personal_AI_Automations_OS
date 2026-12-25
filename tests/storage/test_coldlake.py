@@ -961,7 +961,17 @@ async def test_recent_by_session_refuses_a_negative_limit(
 async def test_recent_by_session_uses_the_session_window_index(
     db: Database, signals: SignalRepository,
 ) -> None:
-    """The read seeks the composite index rather than scanning the channel."""
+    """The read seeks the composite index rather than scanning the channel.
+
+    The index must also carry the whole total order — the ``id DESC``
+    tiebreak included — or the plan grows a temp b-tree for the last
+    ORDER BY term and the engine reads the session's whole slice into
+    that sorter (a table-row fetch per examined row) whenever instants
+    tie, which is the #107 scaling the window exists to prevent, one
+    layer down inside the engine. Reversal-sensitive: dropping ``id DESC``
+    from the index key brings ``USE TEMP B-TREE FOR LAST TERM OF ORDER BY``
+    back into the plan and this assertion back into the failure list.
+    """
     await signals.record("chat.turn", {"session_id": "a", "text": "hi"}, "a-0")
 
     plan = await db.fetch_all(
@@ -974,6 +984,10 @@ async def test_recent_by_session_uses_the_session_window_index(
 
     assert "idx_cold_signals_session" in detail
     assert "SCAN" not in detail.upper()
+    assert "TEMP B-TREE" not in detail.upper(), (
+        "the session window index no longer carries the full total order; "
+        f"plan: {detail}"
+    )
 
 
 async def test_count_by_status(signals: SignalRepository) -> None:

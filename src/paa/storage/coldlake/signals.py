@@ -435,13 +435,17 @@ class SignalRepository:
 
         The session-scoped episodic window (#107, ADR-0063): the predicate
         and the cut both live in storage, under the composite index
-        ``(channel, session_id, received_at DESC)``, so the read touches
-        ``limit`` rows no matter how much unrelated traffic the channel
-        carries — where the channel walk parsed every row of every session
-        to find this one's. The order is total — ``received_at DESC`` with
-        the unique ``id`` as tiebreak — so the ``LIMIT`` cut is reproducible
-        (AGENTS.md's LIMIT-cut rule) and same-instant rows are served in a
-        stable order.
+        ``(channel, session_id, received_at DESC, id DESC)`` — all four
+        terms of the total order, so the engine serves the ``LIMIT`` cut
+        from the index alone and the read touches ``limit`` rows no matter
+        how much unrelated traffic the channel carries *or how many rows
+        this session has accumulated* — where the channel walk parsed
+        every row of every session to find this one's, and a tiebreak that
+        lives only in the query would leave the engine sorting the
+        session's whole slice whenever instants tie. The order is total —
+        ``received_at DESC`` with the unique ``id`` as tiebreak — so the
+        ``LIMIT`` cut is reproducible (AGENTS.md's LIMIT-cut rule) and
+        same-instant rows are served in a stable order.
 
         Rows whose ``session_id`` column is NULL never match: they were
         written before the column existed without a derivable session

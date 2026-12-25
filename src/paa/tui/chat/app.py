@@ -697,14 +697,14 @@ class ChatApp(App[None]):
 
         One session-filtered query bounded by ``max_matches`` (#107): the
         scan asks storage for this session's k newest rows on the channel,
-        under the composite ``(channel, session_id, received_at DESC)``
-        index. The channel walk this replaced read every row of every
-        session newer than this session's k-th-newest match, because
+        under the composite ``(channel, session_id, received_at DESC, id
+        DESC)`` index — all four terms, so the engine cuts at ``k`` from
+        the index alone. The channel walk this replaced read every row of
+        every session newer than this session's k-th-newest match, because
         session identity lived only inside the payload — the bounded
         newest-N row window this file once shipped (and F-18-16 removed)
         cut across sessions, so the walk was the workaround for having no
-        session predicate in storage. The k-newest-**matching** semantics
-        are unchanged: same filter, same order, same k-cut — bounded now.
+        session predicate in storage: same filter, same order, same k-cut — bounded now.
         """
         signals = self._wiring.signals
         if signals is None or self._session_id is None or max_matches <= 0:

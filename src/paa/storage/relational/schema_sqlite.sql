@@ -174,13 +174,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_cold_signals_external
     ON cold_lake_signals(channel, external_id) WHERE external_id IS NOT NULL;
 -- The session-scoped episodic window (#107, ADR-0063): channel + session
 -- narrows to one session's rows, and received_at DESC serves the newest-k
--- cut. The id tiebreak lives in the query, not the index — an index entry
--- per (channel, session, received_at) is what the seek needs. Declared
--- last, as every migration-added index is: a database carried forward by
--- migration v9 creates it after the base indexes, and a fresh one must
--- agree on the order the engine reports them in.
+-- cut. The id tiebreak is a key column too: without it the engine sorts
+-- the session's rows for the last ORDER BY term (a table-row fetch per
+-- examined row; the whole slice whenever instants tie), so the LIMIT cut
+-- comes from the index alone only with all four terms. Declared last, as
+-- every migration-added index is: fresh and migrated orders agree.
 CREATE INDEX IF NOT EXISTS idx_cold_signals_session
-    ON cold_lake_signals(channel, session_id, received_at DESC);
+    ON cold_lake_signals(channel, session_id, received_at DESC, id DESC);
 
 -- Fill arrival_seq on insert.
 --

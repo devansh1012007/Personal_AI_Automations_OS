@@ -2006,12 +2006,12 @@ def _signal_session_index_step(table: str, column: str) -> MigrationStep:
 
     The guard asks the catalog for the index by name — on SQLite through
     ``sqlite_master``, on PostgreSQL through ``pg_class`` joined to
-    ``pg_namespace`` (the SQL standard has no ``information_schema`` view
-    for indexes; they are implementation detail, and the catalog tables are
-    where an index's name lives). Separate from the add-column guard for
-    the same reason every backfill is separate: a crash between the two
-    statements leaves the column there and the index not, and a guard
-    satisfied by the column would skip the index forever.
+    ``pg_namespace`` (information_schema has no view for indexes), and is
+    separate from the add-column guard because a crash between the two
+    statements leaves the column there and the index not. The key carries
+    all four terms of the total order — the ``id DESC`` tiebreak included:
+    with the tiebreak only in the query the engine sorts the session's
+    rows for the last term, and the read reverts to O(session rows) on ties.
     """
     index = SESSION_WINDOW_INDEX
     return MigrationStep(
@@ -2030,7 +2030,7 @@ def _signal_session_index_step(table: str, column: str) -> MigrationStep:
                     guard_params=(index,),
                     statements=(
                         f"CREATE INDEX IF NOT EXISTS {index} "
-                        f"ON {table}(channel, {column}, received_at DESC)",
+                        f"ON {table}(channel, {column}, received_at DESC, id DESC)",
                     ),
                 ),
             )
@@ -2051,7 +2051,7 @@ def _signal_session_index_step(table: str, column: str) -> MigrationStep:
                     statements=(
                         f"CREATE INDEX IF NOT EXISTS {index} "
                         f"ON {SCHEMA_PLACEHOLDER}.{table}"
-                        f"(channel, {column}, received_at DESC)",
+                        f"(channel, {column}, received_at DESC, id DESC)",
                     ),
                 ),
             )
