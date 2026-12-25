@@ -35,8 +35,11 @@ from paa.tui.theme import (
     BUILTIN_THEME_NAMES,
     BUILTIN_THEMES,
     DEFAULT_THEME,
+    DRACULA_THEME,
     HIGH_CONTRAST_THEME,
     LIGHT_THEME,
+    PAPER_THEME,
+    SOLARIZED_DARK_THEME,
     TOKEN_KINDS,
     Theme,
     ThemeError,
@@ -141,21 +144,45 @@ class TestCompletenessPin:
 
     @pytest.mark.parametrize(
         "theme",
-        [DEFAULT_THEME, HIGH_CONTRAST_THEME, LIGHT_THEME],
-        ids=["default", "high-contrast", "light"],
+        [
+            DEFAULT_THEME,
+            HIGH_CONTRAST_THEME,
+            LIGHT_THEME,
+            DRACULA_THEME,
+            PAPER_THEME,
+            SOLARIZED_DARK_THEME,
+        ],
+        ids=["default", "high-contrast", "light", "dracula", "paper", "solarized-dark"],
     )
     def test_builtin_sets_exactly_the_inventory(self, theme: Theme) -> None:
         assert set(theme.colours) == set(TOKEN_KINDS)
         assert theme.source == "builtin"
 
-    def test_builtin_names_are_the_documented_three(self) -> None:
-        assert BUILTIN_THEME_NAMES == ("default", "high-contrast", "light")
+    def test_builtin_names_are_the_documented_set(self) -> None:
+        # The three the roadmap shipped, then the #61 additions in their
+        # documented (alphabetical) order; the refusal messages read this
+        # tuple, so the order is pinned too.
+        assert BUILTIN_THEME_NAMES == (
+            "default",
+            "high-contrast",
+            "light",
+            "dracula",
+            "paper",
+            "solarized-dark",
+        )
         assert set(BUILTIN_THEMES) == set(BUILTIN_THEME_NAMES)
 
     @pytest.mark.parametrize(
         "theme",
-        [DEFAULT_THEME, HIGH_CONTRAST_THEME, LIGHT_THEME],
-        ids=["default", "high-contrast", "light"],
+        [
+            DEFAULT_THEME,
+            HIGH_CONTRAST_THEME,
+            LIGHT_THEME,
+            DRACULA_THEME,
+            PAPER_THEME,
+            SOLARIZED_DARK_THEME,
+        ],
+        ids=["default", "high-contrast", "light", "dracula", "paper", "solarized-dark"],
     )
     def test_every_builtin_value_is_renderable_by_its_renderer(
         self, theme: Theme
@@ -228,7 +255,10 @@ class TestHuesHoldAcrossBuiltins:
     switch — "how it renders" changes, "what it means" does not.
     """
 
-    @pytest.mark.parametrize("theme", [HIGH_CONTRAST_THEME, LIGHT_THEME])
+    @pytest.mark.parametrize(
+        "theme",
+        [HIGH_CONTRAST_THEME, LIGHT_THEME, DRACULA_THEME, PAPER_THEME, SOLARIZED_DARK_THEME],
+    )
     def test_denial_stays_red_family(self, theme: Theme) -> None:
         # The one token where the family matters most: a denial that
         # rendered green would be a lie in colour form.
@@ -236,4 +266,7 @@ class TestHuesHoldAcrossBuiltins:
             "bright_red",
             "bold bright_red",
             "#b91c1c",
+            "#9f1239",
+            "#dc322f",
+            "#ff5555",
         }

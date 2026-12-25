@@ -106,9 +106,12 @@ from paa.tui.chat.widgets import (
 )
 from paa.tui.chat.wiring import ChatWiring
 from paa.tui.theme import (
+    BUILTIN_THEME_NAMES,
     DEFAULT_THEME,
     HIGH_CONTRAST_THEME,
     Theme,
+    ThemeError,
+    resolve_theme,
 )
 
 if TYPE_CHECKING:
@@ -170,6 +173,30 @@ def _palette_model(chat: ChatApp) -> Callable[[], Any]:
 
     def run() -> None:
         chat.run_worker(chat.model_command(""), exclusive=True)
+        chat.back_to_chat()
+
+    return run
+
+
+def _theme_entry_action(chat: ChatApp, name: str) -> Callable[[], Any]:
+    """One palette theme-picker entry: switch the palette, then hand the
+    prompt back (the palette closes on its own; the pop is the same
+    recovery ``_palette_model`` performs)."""
+
+    def run() -> None:
+        chat.theme_command(name)
+        chat.back_to_chat()
+
+    return run
+
+
+def _palette_theme(chat: ChatApp) -> Callable[[], Any]:
+    """Ctrl+P's /theme: the bare form with the prompt focused, so the
+    operator types ``/theme <name>`` right there (the picker entries in
+    :func:`_palette_actions` are the same switch without the typing)."""
+
+    def run() -> None:
+        chat.theme_command("")
         chat.back_to_chat()
 
     return run
@@ -264,6 +291,13 @@ _COMMANDS: Final[tuple[_CommandSpec, ...]] = (
         palette=_palette_model,
     ),
     _CommandSpec(
+        name="/theme",
+        help_text="show, set, or save the palette; save persists it (opt-in)",
+        display="theme — show, set, or save the palette",
+        slash=lambda chat, argument: chat.theme_command(argument),
+        palette=_palette_theme,
+    ),
+    _CommandSpec(
         name="/doctor",
         help_text="chat-surface checks",
         display="doctor — surface checks",
@@ -339,14 +373,21 @@ def _context_query(
 def _palette_actions(chat: ChatApp) -> list[tuple[str, str, Callable[[], Any]]]:
     """(display, help, callable) triples — the palette's whole surface.
 
-    Every slash command in the table plus the two function keys; because
-    both surfaces derive from :data:`_COMMANDS`, they cannot drift apart
-    (issue #124). The palette invokes entries through ``call_later``,
-    which awaits coroutine callables, so ``/quit`` may be the app's async
-    ``action_quit`` directly. The turn-driving entries stay synchronous
-    closures and hand their async work to :meth:`run_worker` from inside.
+    Every slash command in the table, one picker entry per builtin theme
+    (issue #61 — the entry's help column spells ``/theme`` so the palette's
+    slash surface stays exactly :data:`SLASH_COMMANDS`), and the two
+    function keys; because the slash surface derives from
+    :data:`_COMMANDS`, the two surfaces cannot drift apart (issue #124).
+    The palette invokes entries through ``call_later``, which awaits
+    coroutine callables, so ``/quit`` may be the app's async ``action_quit``
+    directly. The turn-driving entries stay synchronous closures and hand
+    their async work to :meth:`run_worker` from inside.
     """
     triples = [(spec.display, spec.name, spec.palette(chat)) for spec in _COMMANDS]
+    triples.extend(
+        (f"theme: {name}", "/theme", _theme_entry_action(chat, name))
+        for name in BUILTIN_THEME_NAMES
+    )
     triples.append(("toggle high-contrast theme", "F2", chat.action_toggle_theme))
     triples.append(("log drawer", "F12", chat.show_log_drawer))
     return triples
@@ -391,11 +432,18 @@ class ChatApp(App[None]):
     #chat-body { height: 1fr; }
     #msg-stream { width: 1fr; }
     #rail { width: 36; }
+    /* No `dock: bottom` here (issue #61): the Footer docks bottom too, and
+       Textual 8.2.8 places every same-edge dock at the *same* row — the
+       footer's opaque row painted over the composer, hiding the typed text.
+       The prompt flows above the footer in the screen's vertical layout.
+       No `:focus` background wash either: compositing the translucent
+       $surface over the ansi_default base turns it opaque near-black under
+       ansi_default text — invisible on the light and high-contrast
+       palettes; focus indication rests on the (visible) block cursor. */
     #prompt {
-        dock: bottom; height: auto; min-height: 1; max-height: 8; border: none; padding: 0 1;
+        height: auto; min-height: 1; max-height: 8; border: none; padding: 0 1;
         background: transparent; color: $foreground;
     }
-    #prompt:focus { background: $surface; }
     .utility-title { dock: top; padding: 0 1; color: $trust; text-style: bold; }
     #chain-badge { dock: top; padding: 0 1; height: 1; color: $trust; }
     #ledger-filter { border: none; padding: 0 1; }
@@ -1529,6 +1577,112 @@ class ChatApp(App[None]):
         self.journal.log(
             "ui.model_saved",
             model=self._wiring.settings.model,
+            path=str(path),
+        )
+
+    def theme_command(self, argument: str) -> None:
+        """/theme — show the palette in use, switch to a named one, or save.
+
+        The bare form names the current palette and where it came from
+        (builtin or the file that won the name). ``/theme <name>``
+        resolves through the loader's own door —
+        :func:`paa.tui.theme.resolve_theme` against the wiring's home, so
+        a per-user ``themes/<name>.toml`` wins over a builtin exactly as
+        the ``--theme`` flag's boot-time lookup does — and a name that
+        does not resolve is the loader's own refusal, which lists every
+        selectable name. The switch is live: the new palette is registered
+        under the primary id, F2's pair member is re-registered for it,
+        and the next frame renders through it. ``/theme save`` persists
+        the choice as ``PAA_CHAT__THEME`` behind the same opt-in gate as
+        ``/model save`` (issue #61's persistence half).
+        """
+        if argument == "save":
+            self._save_theme_choice()
+            return
+        if not argument:
+            self.system_line(
+                f"theme: {self._data_theme.name} (from {self._data_theme.source}) — "
+                "switch with /theme <name> (a builtin or a "
+                "PAA_HOME/themes/<name>.toml override); /theme save "
+                "persists the choice; F2 toggles high-contrast"
+            )
+            return
+        try:
+            data = resolve_theme(argument, home=self._wiring.home)
+            # The seam re-parses every chat token with the renderer's own
+            # grammar — the register below is where it refuses a
+            # rich-only spelling (``bright_cyan``) the loader accepted.
+            self.switch_theme(data)
+        except ThemeError as exc:
+            self.system_line(f"theme refused: {exc.message}")
+            return
+        self.system_line(
+            f"theme set to {data.name} (from {data.source}) — rendered from "
+            "the next frame; F2 now toggles high-contrast from here"
+        )
+        self.journal.log("ui.theme_set", theme=data.name, requested=argument)
+
+    def switch_theme(self, data: Theme) -> None:
+        """Register one data theme under the primary id and apply it.
+
+        The construction-time pairing is re-created for the new selection:
+        F2's member is the builtin high-contrast palette unless the new
+        selection *is* high-contrast (then the default), exactly as at
+        boot. Both registers happen before any state moves so a refusal
+        from the seam leaves the app untouched.
+
+        The ``theme`` reactive does not re-fire when the name does not
+        change, and the switch reuses the two fixed ids, so the
+        re-registration is applied by bouncing through the pair member:
+        both hops activate real, registered themes and the app always
+        lands on the newly selected palette.
+        """
+        f2_target = (
+            DEFAULT_THEME
+            if data.name == HIGH_CONTRAST_THEME.name
+            else HIGH_CONTRAST_THEME
+        )
+        self.register_theme(chat_theme(data))
+        self.register_theme(chat_theme_hc(f2_target))
+        self._data_theme = data
+        self.theme = HC_THEME_NAME if self.theme == CHAT_THEME_NAME else CHAT_THEME_NAME
+        self.theme = CHAT_THEME_NAME
+
+    def _save_theme_choice(self) -> None:
+        """/theme save — persist the current palette as PAA_CHAT__THEME.
+
+        The ``/model save`` shape exactly (issue #56): the write goes
+        through :func:`paa.config.set_env_key` — one key, atomic, nothing
+        else in the file touched — gated on the opt-in flag; the
+        confirmation names the exact file written, the CWD ``.env`` the
+        boot door reads on the next start. The key the boot door reads
+        (:func:`paa.cli.chat.resolve_theme_option`) is the same one, so
+        the very next ``paa chat`` starts on the saved palette unless a
+        ``--theme`` flag overrides it.
+        """
+        if not self._wiring.settings.save_theme_choice:
+            self.system_line(
+                "theme persistence is opt-in: set PAA_CHAT__SAVE_THEME_CHOICE=1 "
+                "(env or .env) and retry. Nothing was written."
+            )
+            return
+        from pathlib import Path
+
+        from paa.config import CHAT_THEME_ENV_KEY, set_env_key
+
+        path = Path.cwd() / ".env"
+        try:
+            set_env_key(path, CHAT_THEME_ENV_KEY, self._data_theme.name)
+        except OSError as exc:
+            self.system_line(microcopy(ErrorKind.STORAGE, exc))
+            return
+        self.system_line(
+            f"saved theme {self._data_theme.name} to {path} as "
+            f"{CHAT_THEME_ENV_KEY} — the next `paa chat` boots with it"
+        )
+        self.journal.log(
+            "ui.theme_saved",
+            theme=self._data_theme.name,
             path=str(path),
         )
 
