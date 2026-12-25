@@ -313,6 +313,8 @@ _COMMANDS: Final[tuple[_CommandSpec, ...]] = (
         palette=lambda chat: lambda: chat.run_worker(
             chat.naming_command(""), exclusive=True
         ),
+    ),
+    _CommandSpec(
         name="/theme",
         help_text="show, set, or save the palette; save persists it (opt-in)",
         display="theme — show, set, or save the palette",

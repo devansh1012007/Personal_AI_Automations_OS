@@ -24,7 +24,7 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
   `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:1474`).
 - `_propagate_home` re-roots storage paths when `home` is overridden directly
   (`config.py:1502`).
-- `ensure_directories()` creates every directory the runtime needs (`config.py:1574`).
+- `ensure_directories()` creates every directory the runtime needs (`config.py:1600`).
 
 **Configuration precedence:** explicit kwargs > environment (`PAA_*`) >
 `.env` file > defaults (`config.py:7`).

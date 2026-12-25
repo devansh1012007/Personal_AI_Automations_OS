@@ -333,10 +333,10 @@ class _GatedService:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
 
-    async def create_session(self) -> uuid.UUID:
+    async def create_session(self, *args: Any, **kwargs: Any) -> uuid.UUID:
         self.create_calls += 1
         await self._gate.wait()
-        return await self._inner.create_session()
+        return await self._inner.create_session(*args, **kwargs)
 
 
 def _static_text(widget: Static) -> str:
