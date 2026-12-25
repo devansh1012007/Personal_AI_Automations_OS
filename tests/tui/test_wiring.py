@@ -371,3 +371,55 @@ class TestModelSourceAttribution:
         assert wiring.model_source is None
         switched = wiring.with_model("echo")
         assert switched.model_source == "in-session"
+
+
+class TestWithNaming:
+    """``ChatWiring.with_naming`` — the /naming switch (#62, ADR-0064).
+
+    The ``/model`` switch's shape, with the one difference the method's own
+    docstring states: the model seam is handed to the rebuilt service as-is,
+    so a naming switch neither resets the breaker nor rebuilds a provider
+    a ``/model`` choice just resolved.
+    """
+
+    def _wiring(self, ledger: LedgerStore, db: Database) -> ChatWiring:
+        return ChatWiring.from_parts(
+            ledger=ledger,
+            db=db,
+            creator=MemoryCreator(db),
+            settings=ChatSettings(),
+            model=EchoChatModel(),
+        )
+
+    async def test_the_switch_rebuilds_settings_and_service(
+        self, paa_home: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        wiring = self._wiring(ledger, db)
+        switched = wiring.with_naming("auto")
+        assert switched.settings.session_naming == "auto"
+        assert switched.service.settings.session_naming == "auto"
+        assert wiring.settings.session_naming == "manual"  # the original is untouched
+        # The model seam is handed over, not rebuilt: the same wrapper.
+        assert switched.resilient is wiring.resilient
+
+    async def test_the_switch_keeps_the_model_source(
+        self, paa_home: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        """A naming switch is not a model choice: the attribution stays."""
+        wiring = ChatWiring.from_parts(
+            ledger=ledger,
+            db=db,
+            creator=MemoryCreator(db),
+            settings=ChatSettings(),
+            model=EchoChatModel(),
+            model_source="chat-env",
+        )
+        assert wiring.with_naming("auto").model_source == "chat-env"
+
+    async def test_the_switch_refuses_an_unknown_mode(
+        self, paa_home: Path, db: Database, ledger: LedgerStore
+    ) -> None:
+        """``model_copy(update=...)`` skips validation; the switch does not."""
+        wiring = self._wiring(ledger, db)
+        with pytest.raises(ValueError, match="unknown naming mode"):
+            wiring.with_naming("banana")

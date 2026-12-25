@@ -533,6 +533,22 @@ class TestSessionsList:
         by_turns = sorted(s["turns_proposed"] for s in sessions)
         assert by_turns == [0, 1]  # one bare session, one with a completed turn
 
+    async def test_sessions_list_carries_the_name_when_set(self, mcp) -> None:
+        """#62: the harness's one scannable handle on a lineage — ``None``
+        for a session nobody named, the fold's newest name when one exists."""
+        h = mcp()
+        await h.initialize()
+        sid = await h.service.create_session(scope="mcp", name="harness session")
+        payload = structured((await h.call("tools/call", {"name": "sessions_list"}))["result"])
+        sessions = payload["sessions"]
+        assert len(sessions) == 1
+        assert sessions[0]["session_id"] == str(sid)
+        assert sessions[0]["name"] == "harness session"
+        # The rename door is the service's; the listing reads the newest row.
+        await h.service.rename_session(sid, "renamed by harness")
+        payload = structured((await h.call("tools/call", {"name": "sessions_list"}))["result"])
+        assert payload["sessions"][0]["name"] == "renamed by harness"
+
 
 class TestPolicyGate:
     async def test_mandate_narrowing_refuses_the_write(self, mcp) -> None:

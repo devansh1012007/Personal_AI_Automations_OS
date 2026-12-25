@@ -97,7 +97,7 @@ Builder/verifier split is careful: observed vs asserted rows, blob-backed citati
 - Confidence: confirmed
 - Category: correctness / audit truthfulness
 - Component: pipelines/builtin + ledger
-- Location: src/paa/pipelines/builtin.py:773-808 (retry loop restarts `attempt` at 0; EXECUTION_STARTED attempt=0/discriminator=`step-{i}` re-emitted), src/paa/ledger/store.py:165-173 (duplicate suppressed), src/paa/ledger/recovery.py:1264 (requeue), src/paa/agents/orchestrator.py:462-520 (re-drive)
+- Location: src/paa/pipelines/builtin.py:773-808 (retry loop restarts `attempt` at 0; EXECUTION_STARTED attempt=0/discriminator=`step-{i}` re-emitted), src/paa/ledger/store.py:165-173 (duplicate suppressed), src/paa/ledger/recovery.py:1267 (requeue), src/paa/agents/orchestrator.py:462-520 (re-drive)
 - Root cause: The step retry loop's `attempt` is loop-local and the resume path re-enters it from 0; recovery treats "EXECUTION_STARTED with no outcome" as "not done" for task steps, while the D-6 unknown-outcome rule (recovery.py:236-259) exists only for coder tool calls.
 - Trigger: Worker/provider call in flight at crash (tokens billed, external effect applied); boot sweep requeues; pipeline re-runs the step.
 - Expected: A repeat of work whose outcome is unknown must be either gated on outcome discovery or recorded as a distinct attempt (`attempt=N`, new idempotency key), so the ledger shows every provider invocation.
@@ -209,7 +209,7 @@ Builder/verifier split is careful: observed vs asserted rows, blob-backed citati
 - Confidence: confirmed
 - Category: performance / reliability
 - Component: ledger/store + recovery + runtime/cli wiring
-- Location: src/paa/ledger/store.py:586-589 (`verify_all_chains` — DISTINCT over whole table + per-lineage full reads) + :536-566 (per-event SHA-256 re-hash), src/paa/ledger/recovery.py:1296 (runs at every `boot_sweep`), src/paa/runtime.py:1377 (default `run_recovery=True`), src/paa/cli/main.py:147, cli/skills.py:76, cli/mcp.py:141, cli/chat.py:268, cli/acp.py:120, tui/chat/plain.py:779 (one-shot commands build a full Runtime), src/paa/ledger/store.py:608-646 (snapshots: zero callers — replay always from genesis)
+- Location: src/paa/ledger/store.py:586-589 (`verify_all_chains` — DISTINCT over whole table + per-lineage full reads) + :536-566 (per-event SHA-256 re-hash), src/paa/ledger/recovery.py:1297 (runs at every `boot_sweep`), src/paa/runtime.py:1377 (default `run_recovery=True`), src/paa/cli/main.py:147, cli/skills.py:76, cli/mcp.py:141, cli/chat.py:268, cli/acp.py:120, tui/chat/plain.py:779 (one-shot commands build a full Runtime), src/paa/ledger/store.py:608-646 (snapshots: zero callers — replay always from genesis)
 - Root cause: No compaction/retention/archival for `system_state_ledger`; snapshots unimplemented; chain verification is recomputed from scratch on every process start, and one-shot CLI commands start the full runtime.
 - Trigger: A long-lived home (the product's own premise — local-first, years of events).
 - Expected: Boot and one-shot commands stay cheap as the ledger grows; old history compacted or snapshot-checked.

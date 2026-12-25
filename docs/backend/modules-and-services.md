@@ -19,12 +19,12 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
 **Key behaviors:**
 - `dotenv_value` parses `.env` **without** writing to `os.environ` — provider
   API keys are named per registry row, not stored as settings fields
-  (`config.py:1526`).
+  (`config.py:1536`).
 - `_enforce_loopback` refuses non-loopback `api_host` unless
-  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:1464`).
+  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:1474`).
 - `_propagate_home` re-roots storage paths when `home` is overridden directly
-  (`config.py:1492`).
-- `ensure_directories()` creates every directory the runtime needs (`config.py:1574`).
+  (`config.py:1502`).
+- `ensure_directories()` creates every directory the runtime needs (`config.py:1600`).
 
 **Configuration precedence:** explicit kwargs > environment (`PAA_*`) >
 `.env` file > defaults (`config.py:7`).
@@ -482,7 +482,7 @@ passed>0).
 | Validation failure | `validation/engine.py:235` | Binary FAIL; critic can only downgrade |
 | Sandbox memory breach | `watchdog.py` | Kill; `killed_reason="memory"` |
 | Queue depth (backpressure) | `backpressure.py:115` | Degrade modality / shed discretionary ingestion (HTTP 429) |
-| Crash mid-task | `recovery.py:1168` | Boot sweep replays lineage, reconciles workspace, re-queues |
+| Crash mid-task | `recovery.py:1171` | Boot sweep replays lineage, reconciles workspace, re-queues |
 
 ## Related documents
 

@@ -26,12 +26,14 @@ twice:
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable
 from typing import Any
 
 import pytest
 
 from paa.chat.loop import ChatModel, ChatReply
+from paa.chat.session import ChatSessionJournal, session_record
 from paa.ledger.recovery import (
     close_interrupted_chat_turns,
     find_interrupted_chat_turns,
@@ -227,3 +229,45 @@ class TestChatKillChaos:
         )
         kinds = await harness.kinds(session_id)
         assert kinds.count("CHAT_TURN_FAILED") == 1
+
+    async def test_a_named_chat_lineage_is_still_conversation(
+        self, chat: Callable[..., ChatHarness]
+    ) -> None:
+        """#62: a CHAT_SESSION_NAMED row changes nothing about the sweep.
+
+        The naming event is a ninth member of the chat vocabulary, and the
+        crash-path classification must read it exactly as it reads the
+        other eight: after the crash, the sweep and a rename, a re-run of
+        the sweep still skips the lineage as conversation (never requeued
+        as task work), writes nothing new, and the fold keeps the name it
+        was given — the name survived the crash because the ledger row was
+        already committed, which is the whole point of naming as an event.
+        """
+        model = DyingModel()
+        harness = chat(model=model)
+        session_id = await harness.service.create_session()
+
+        with pytest.raises(Kill9):
+            await harness.service.send(session_id, "apollo is blocked until friday")
+        await _sweep_twice(harness, session_id)
+
+        # The operator names the interrupted session, then the boot sweep
+        # runs again (the rename happened between two boots).
+        journal = ChatSessionJournal(harness.ledger, session_id)
+        await journal.session_named(
+            "apollo blocker", source="user", name_id=str(uuid.uuid4())
+        )
+        count_after_rename = await harness.ledger.count()
+
+        events = await harness.ledger.read_correlation(session_id)
+        assert find_interrupted_chat_turns(events) == []
+        await close_interrupted_chat_turns(
+            harness.ledger, find_interrupted_chat_turns(events)
+        )
+
+        assert await harness.ledger.count() == count_after_rename  # nothing written
+        record = await session_record(harness.ledger, session_id)
+        assert record is not None
+        assert record.name == "apollo blocker"
+        assert record.name_source == "user"
+        assert record.turns_failed == 1  # the crash's close still reads

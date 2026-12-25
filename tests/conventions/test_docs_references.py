@@ -143,7 +143,7 @@ PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
         "async def run(",
     ),
     ("docs/architecture/component-interactions.md", "ledger/store.py:145", "async def append("),
-    ("docs/architecture/component-interactions.md", "ledger/replay.py:596", "async def project("),
+    ("docs/architecture/component-interactions.md", "ledger/replay.py:600", "async def project("),
     (
         "docs/architecture/component-interactions.md",
         "context_agents.py:457",

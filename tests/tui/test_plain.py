@@ -62,12 +62,25 @@ class _FakeWiring:
             model="echo",
             cross_session_episodic=False,
             save_model_choice=False,
+            session_naming="manual",
         )
         self.permission_mode = SimpleNamespace(value="ask")
         self.home = None
         self.db = None
         self.model_source: str | None = None
         self.resilient = SimpleNamespace(breaker_open=False, reset=lambda: None)
+
+    def with_naming(self, mode: str) -> _FakeWiring:
+        """The /naming switch's fake half (#62): the same wiring, new mode."""
+        wiring = _FakeWiring(self.service)
+        wiring.settings = SimpleNamespace(
+            model="echo",
+            cross_session_episodic=False,
+            save_model_choice=False,
+            session_naming=mode,
+        )
+        wiring.model_source = self.model_source
+        return wiring
 
 
 def _chat(loop: Any, service: Any) -> PlainChat:
@@ -88,7 +101,7 @@ def _events(chat: PlainChat) -> list[str]:
 class _FoldingService:
     """create_session works; the /sessions ledger fold fails."""
 
-    async def create_session(self) -> uuid.UUID:
+    async def create_session(self, name: str | None = None) -> uuid.UUID:
         return uuid.uuid4()
 
     async def list_sessions(self) -> list[Any]:
@@ -98,7 +111,7 @@ class _FoldingService:
 class _BrokenSetupService:
     """The session create itself fails (a read-only ledger at boot)."""
 
-    async def create_session(self) -> uuid.UUID:
+    async def create_session(self, name: str | None = None) -> uuid.UUID:
         raise StorageError("the ledger is read-only", substrate="ledger")
 
     async def list_sessions(self) -> list[Any]:
@@ -112,7 +125,7 @@ class _ParkingService:
         self.parked = threading.Event()
         self.unwind_done = threading.Event()
 
-    async def create_session(self) -> uuid.UUID:
+    async def create_session(self, name: str | None = None) -> uuid.UUID:
         return uuid.uuid4()
 
     async def send(
@@ -202,7 +215,7 @@ class _HealedByNewService:
     def __init__(self) -> None:
         self._broken = True
 
-    async def create_session(self) -> uuid.UUID:
+    async def create_session(self, name: str | None = None) -> uuid.UUID:
         if self._broken:
             self._broken = False
             raise StorageError("the ledger is read-only", substrate="ledger")
@@ -364,7 +377,7 @@ class _StreamShapeService:
     def __init__(self, delay: float) -> None:
         self._delay = delay
 
-    async def create_session(self) -> uuid.UUID:
+    async def create_session(self, name: str | None = None) -> uuid.UUID:
         return uuid.uuid4()
 
     async def send(
@@ -874,15 +887,18 @@ def test_slash_completer_offers_only_the_plain_slash_set() -> None:
     assert _slash_completer("/m", 1) == "/model"
     assert _slash_completer("/m", 2) is None
     # The full set for the bare slash, /details first (sorted, deterministic;
-    # the /details command itself arrived from main with the 8b092839 merge).
-    offers = [_slash_completer("/", state) for state in range(8)]
+    # the /details command itself arrived from main with the 8b092839 merge,
+    # and /naming + /rename joined it with issue #62).
+    offers = [_slash_completer("/", state) for state in range(10)]
     assert offers == [
         "/details",
         "/help",
         "/memory",
         "/model",
+        "/naming",
         "/new",
         "/quit",
+        "/rename",
         "/sessions",
         None,
     ]
@@ -937,3 +953,199 @@ def test_conversation_logging_is_quieted_unless_debugging(
     )
     paa_logging.quiet_for_conversation(ObservabilitySettings(log_level=level))
     assert seen == ([expected] if expected else [])
+
+
+# ---------------------------------------------------------------------------
+# Session naming (#62): /rename, /naming, /new <name>, the boot --name, the
+# named /sessions listing, and the auto-naming note — the plain surface's
+# half of the feature the TUI carries.
+# ---------------------------------------------------------------------------
+
+
+class _NamingService:
+    """A service fake that records the naming doors the loop calls."""
+
+    def __init__(self) -> None:
+        self.created_with: str | None = None
+        self.renamed: tuple[str, str] | None = None
+        self.session_name: str | None = None
+        self._named = False
+
+    async def create_session(self, name: str | None = None) -> uuid.UUID:
+        self.created_with = name
+        return uuid.uuid4()
+
+    async def rename_session(
+        self, session_id: Any, name: str, source: str = "user"
+    ) -> Any:
+        self.renamed = (name, source)
+        return SimpleNamespace(name=name, name_source=source)
+
+    async def list_sessions(self) -> list[Any]:
+        return []
+
+    async def send(self, session_id: Any, text: str, on_delta: Any = None) -> Any:
+        if on_delta is not None:
+            await on_delta(f"echo: {text}")
+        # The real service names the session on THIS turn only; the fake
+        # mirrors that, so the note-under-test (printed once) is honest.
+        named_this_turn = None
+        if self.session_name is not None and not self._named:
+            self._named = True
+            named_this_turn = self.session_name
+        return SimpleNamespace(
+            turn_id="turn-1",
+            status=PipelineStatus.COMPLETED.value,
+            reply=f"echo: {text}",
+            error=None,
+            recalled_fact_ids=(),
+            signal_ids=(),
+            tokens_consumed=1,
+            bundle_tokens=0,
+            token_ceiling=0,
+            session_name=named_this_turn,
+        )
+
+
+def _out(chat: PlainChat) -> str:
+    return chat._console.file.getvalue()  # type: ignore[attr-defined]
+
+
+def test_plain_rename_sets_and_reports_the_name(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _NamingService()
+    chat = _chat(loop_thread, service)
+    _feed(monkeypatch, ["/rename apollo planning", "/rename", "/quit"])
+
+    chat.run()
+
+    out = _out(chat)
+    assert service.renamed == ("apollo planning", "user")
+    assert "session renamed to 'apollo planning'" in out
+    assert "session name: apollo planning" in out
+    assert "set by you" in out
+
+
+def test_plain_rename_whitespace_is_the_bare_form(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _NamingService()
+    chat = _chat(loop_thread, service)
+    _feed(monkeypatch, ["   /rename   \t ", "/quit"])
+
+    chat.run()
+
+    assert service.renamed is None
+    assert "session name: (unnamed)" in _out(chat)
+
+
+def test_plain_new_with_a_name_creates_a_named_lineage(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _NamingService()
+    chat = _chat(loop_thread, service)
+    _feed(monkeypatch, ["/new fresh start", "/quit"])
+
+    chat.run()
+
+    assert service.created_with == "fresh start"
+    assert "named 'fresh start'" in _out(chat)
+
+
+def test_plain_boot_name_is_spent_on_the_session(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``paa chat --plain --name`` reaches the same door (the constructor
+    hands it to the setup the way the TUI does)."""
+    service = _NamingService()
+    wiring = _FakeWiring(service)
+    console = Console(file=StringIO(), width=120, markup=False, force_terminal=False)
+    chat = PlainChat(wiring, loop_thread, name="boot name", console=console,
+                     journal=Journal(None))
+    _feed(monkeypatch, ["/quit"])
+
+    chat.run()
+
+    assert service.created_with == "boot name"
+
+
+def test_plain_naming_shows_and_switches_the_mode(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _NamingService()
+    chat = _chat(loop_thread, service)
+    _feed(monkeypatch, ["/naming", "/naming auto", "/naming banana", "/quit"])
+
+    chat.run()
+
+    out = _out(chat)
+    assert "session naming: manual" in out
+    assert "session naming set to auto" in out
+    assert "unknown naming mode 'banana'" in out
+    assert chat._wiring.settings.session_naming == "auto"
+
+
+def test_plain_auto_naming_prints_its_note_once(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _NamingService()
+    service.session_name = "apollo planning"
+    chat = _chat(loop_thread, service)
+    _feed(monkeypatch, ["hello", "again", "/quit"])
+
+    chat.run()
+
+    out = _out(chat)
+    assert out.count("session named 'apollo planning' (auto)") == 1
+
+
+class _ListingService(_NamingService):
+    """/sessions with one named and one unnamed session."""
+
+    async def list_sessions(self) -> list[Any]:
+        return [
+            SimpleNamespace(
+                session_id=uuid.UUID(int=1),
+                created_at=None,
+                status="active",
+                scope="personal",
+                model="echo",
+                cross_session_episodic=False,
+                turns_proposed=1,
+                turns_completed=1,
+                turns_failed=0,
+                turns_cancelled=0,
+                tokens_consumed=7,
+                name="apollo planning",
+                name_source="model",
+            ),
+            SimpleNamespace(
+                session_id=uuid.UUID(int=2),
+                created_at=None,
+                status="active",
+                scope="personal",
+                model="echo",
+                cross_session_episodic=False,
+                turns_proposed=0,
+                turns_completed=0,
+                turns_failed=0,
+                turns_cancelled=0,
+                tokens_consumed=0,
+                name=None,
+                name_source=None,
+            ),
+        ]
+
+
+def test_plain_sessions_listing_leads_with_the_name(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chat = _chat(loop_thread, _ListingService())
+    _feed(monkeypatch, ["/sessions", "/quit"])
+
+    chat.run()
+
+    out = _out(chat)
+    assert "▸ apollo planning · auto · session 00000000-000…" in out
+    assert "▸ session 00000000-000…" in out  # the unnamed one is unchanged
