@@ -304,7 +304,7 @@ This sequencing does **not** delete earlier ideas. It prevents a marketplace, al
 | Composition root + end-to-end integration | Tested | 24 |
 | Deterministic validation (AST, patch, workspace, tests) | Tested | 526 |
 | Model providers + escalation router + platform registry + usage surfacing | Tested (OpenAI/Groq/Gemini/etc. + localhost) | 394 |
-| Harness seams — ACP v1 + the thread control plane + the merge gate (`paa acp`, `paa thread`) | Tested | 311 (acp 105 + thread 206) |
+| Harness seams — ACP v1 + the thread control plane + the merge gate (`paa acp`, `paa thread`) | Tested | 323 (acp 117 + thread 206) |
 | Unified Skill Adapter (Claw Hub + Marketplace + MCP; the MCP client spawns through `SandboxSession`) | Tested | 229 |
 | Marketplace (signed packages, 5-gate installer, hub publish) | Tested | 156 |
 | Self-improvement + meta-learning (+ the `paa improve` door) | Tested | 134 (improvement 61 + improve 73) |
@@ -326,7 +326,7 @@ This sequencing does **not** delete earlier ideas. It prevents a marketplace, al
 | Credential broker v0 + connector manifests + the harness engineer's config gate (ADR-0062) | Tested | 80 (credentials 23 + connectors 26 + harness_engineer 31) |
 
 <!-- STATUS:BEGIN -->
-**Generated status** (`scripts/status.py`): 320 `src/**/*.py` files, 172,272 physical lines; 10,182 tests collected.
+**Generated status** (`scripts/status.py`): 320 `src/**/*.py` files, 172,513 physical lines; 10,214 tests collected.
 Method: physical lines count blank and comment lines (`Path.read_text` + `splitlines` over `src/**/*.py`); collected = `pytest --collect-only -q -o addopts=""`. Outcome counts are not measured here (host-dependent); run `python -m pytest tests/ -q`.
 <!-- STATUS:END -->
 
