@@ -447,8 +447,13 @@ def status(correlation_id: str = typer.Argument(...)) -> None:
         try:
             resolved = await _resolve_task(rt, correlation_id)
             p = await rt.project(resolved)
+            # #87: the status door prints the phase word as its summary of
+            # the run, so the run-level rollup rides beside it — the same
+            # derivation the submit/run doors print, so a dry-run or
+            # skipped-part run cannot read as fully-executed here either.
+            label = await _task_rollup_label(rt, resolved, p.phase)
             table = Table(show_header=False, box=None)
-            table.add_row("phase", p.phase.value)
+            table.add_row("phase", f"{p.phase.value}{rollup_suffix(p.phase.value, label)}")
             table.add_row("modality", p.modality.value)
             table.add_row("steps", f"{len(p.completed_steps)}/{len(p.plan_steps)} done")
             table.add_row("attempts", str(p.attempts))
