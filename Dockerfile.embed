@@ -9,14 +9,19 @@
 # heavyweight embeddings extra is left out deliberately so the base
 # image stays lean, and the hash-embedder fallback keeps it
 # functional), and a deployment that wants real embeddings builds
-# THIS image on top of it. The embed image is opt-in and built in CI;
-# it is never deployed by default (plan §K).
+# THIS image on top of it. Since issue #58 (ADR-0064) the compose
+# default does exactly that: the `paa` service builds this image
+# (`Dockerfile.embed`, tag `paa/runtime:embed`) while `paa-init` stays
+# on the base — a fresh `docker compose up -d --build` serves real
+# embeddings and a working TUI out of the box. Anyone `docker run`-ing
+# the base tag directly still boots on the hash-embedder fallback.
 #
-# The base tag is pinned to `paa/runtime:4.2` — the tag
-# docker-compose.yml builds and runs (`image: paa/runtime:4.2` at
-# docker-compose.yml:67 and :86) — never `latest`, never a digest.
-# A digest here would be the wrong pin: the base image is a local
-# build on that tag, not a pull, so ADR-0030's digest-pin rule for
+# The base tag is pinned to `paa/runtime:4.2` — the tag the compose
+# file builds under the `paa-init` service (`image: paa/runtime:4.2` at
+# docker-compose.yml:82; the `paa` service pins the derived tag
+# `paa/runtime:embed` at docker-compose.yml:117) — never `latest`, never
+# a digest. A digest here would be the wrong pin: the base image is a
+# local build on that tag, not a pull, so ADR-0030's digest-pin rule for
 # pulled images does not apply (ADR-0042 records the reasoning). The
 # tag is the contract: re-pointing the tag re-points this image by
 # construction.
@@ -118,3 +123,54 @@ RUN set -eux; \
 # Restore the runtime user the base stage declares (Dockerfile:249):
 # the shipped image must never run as root.
 USER paa
+
+# Prewarm the embedding model's weights into the image (issue #58): the
+# real embedder's weights are lazy — SentenceTransformerEmbedder._load
+# downloads ~90 MB on the first embed() call
+# (src/paa/storage/vector/embeddings.py:176-216), and an offline
+# first-run in an unprewarmed image fails loudly at exactly the moment
+# a user asks their first question. Downloaded here, at build time, the
+# weights land in /home/paa/.cache/huggingface — the runtime user's
+# own cache, baked into the layer and readable at runtime — and the
+# network fragility is absorbed by the retry convention below, the
+# same as every other download in this repository's images.
+#
+# The model id is the settings default (ModelSettings.embedding_model,
+# src/paa/config.py:820) — one spelling, so the build prewarms exactly
+# the model the runtime resolves. It is deliberately NOT pinned to a
+# revision hash: the runtime resolves the id against the repo's moving
+# default revision, so a revision pinned here would drift from it and
+# prewarm a model the runtime would re-download anyway. When the repo's
+# default revision moves after a build, the runtime re-resolves and
+# downloads — the prewarm removes the offline failure mode, not the
+# online freshness check.
+#
+# Download AND verify in one attempt: the verification instantiates the
+# model with HF_HUB_OFFLINE=1, proving the cache is complete — a
+# truncated download is a failed attempt, not a shipped image whose
+# first embed silently goes back to the network (the same discipline
+# as the Docker client's download-plus-digest check in the base
+# Dockerfile).
+RUN set -eux; \
+    retry() { \
+        attempt=0; \
+        until "$@"; do \
+            attempt=$((attempt + 1)); \
+            if [ "$attempt" -ge 5 ]; then \
+                echo "giving up after $attempt attempts: $*" >&2; \
+                return 1; \
+            fi; \
+            echo "attempt $attempt failed: $* — retrying in $((attempt * 10))s" >&2; \
+            sleep $((attempt * 10)); \
+        done; \
+    }; \
+    prewarm() { \
+        /opt/venv/bin/python -c \
+            "from sentence_transformers import SentenceTransformer; \
+SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2')" \
+            || return 1; \
+        HF_HUB_OFFLINE=1 /opt/venv/bin/python -c \
+            "from sentence_transformers import SentenceTransformer; \
+SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2')"; \
+    }; \
+    retry prewarm
