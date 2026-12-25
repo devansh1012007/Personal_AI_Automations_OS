@@ -217,10 +217,17 @@ def observe(
         console.print_json(json.dumps(result.metrics))
     else:
         colour = "green" if result.status.value == "completed" else "yellow"
+        # #87: the run-level rollup on the state line — `dry-run` when the
+        # observed child ran on the dry-run backend, derived from the run's
+        # own bundle (the child facts the run just wrote). The same label
+        # rides §6.2 item 1 below, so the quick line and the block cannot
+        # disagree.
+        label = observe_rollup_label(result)
         console.print(
             f"[{colour}]{result.metrics['state']}[/{colour}] "
             f"exit={result.metrics['exit_code']} "
             f"{result.metrics['duration_ms']:.0f} ms"
+            f" · {label}"
         )
         # The §6.2 run-summary block (the W3-deferred tail wiring, T-010
         # task 2): the eleven items rendered from what the observe bundle
@@ -235,7 +242,9 @@ def observe(
         from paa.report import render_text
 
         console.print(
-            render_text(_observe_summary_report(run_id, command, result.metrics)),
+            render_text(
+                _observe_summary_report(run_id, command, result.metrics, rollup=label)
+            ),
             markup=False,
         )
         if result.metrics.get("state") != "clean_exit":
@@ -249,8 +258,41 @@ def observe(
         raise typer.Exit(1)
 
 
+def observe_rollup_label(result: PipelineResult) -> str:
+    """The observe door's #87 run-level rollup, from the run's own bundle.
+
+    The observe bundle's ``child`` mapping names the backend the observed
+    command actually ran on — the one honest source for "this clean exit
+    executed nothing": a run on the dry-run backend (a planning-only
+    deployment, ``PAA_SANDBOX__BACKEND=dryrun``) returns the canned
+    ``exit_code=0`` and reads as ``clean_exit`` all the way up, so the
+    label is what stops it reading as real execution. Every other shape
+    falls back to the pipeline-word derivation — ``completed`` for a clean
+    run, the state word's own failure pass-through otherwise. An unreadable
+    or missing bundle cannot prove a dry-run, so it degrades to the
+    pipeline word rather than guessing.
+    """
+    from pathlib import Path as _Path
+
+    from paa.observe.bundle import read_bundle
+    from paa.pipelines.base import RUN_ROLLUP_DRY_RUN, rollup_label
+
+    bundle_path = _Path(str(result.metrics.get("bundle_path") or ""))
+    if bundle_path.is_file():
+        try:
+            if read_bundle(bundle_path).child.get("backend") == "dryrun":
+                return RUN_ROLLUP_DRY_RUN
+        except (OSError, ValueError, KeyError, TypeError, UnicodeError):
+            pass  # an unreadable bundle degrades, never raises
+    return rollup_label(result.status, result.metrics)
+
+
 def _observe_summary_report(
-    run_id: uuid.UUID, command: list[str], metrics: dict[str, Any]
+    run_id: uuid.UUID,
+    command: list[str],
+    metrics: dict[str, Any],
+    *,
+    rollup: str = "",
 ) -> RunReport:
     """The §6.2 eleven-item model over what this observe run actually left.
 
@@ -292,8 +334,14 @@ def _observe_summary_report(
     bundle_workspace = bundle.workspace if bundle is not None else ""
     argv = _shlex.join(command)
 
-    # 1. Outcome and run ID — the pipeline's own state and this run's id.
-    item1 = _fact(f"{metrics.get('state', 'unknown')} · run {run_id}")
+    # 1. Outcome and run ID — the pipeline's own state, this run's id, and
+    #    the #87 rollup label (the run-level status, beside the state word
+    #    the door already prints). An empty label — a caller that could not
+    #    derive one — appends nothing rather than guessing.
+    item1 = _fact(
+        f"{metrics.get('state', 'unknown')} · run {run_id}"
+        + (f" · {rollup}" if rollup else "")
+    )
 
     # 2. Repository and final commit/diff identity — the bundle's git view,
     #    whose own ``available=False`` honesty field is the rendering.

@@ -781,7 +781,19 @@ class BuiltinPipelineFacade:
 
 
 def _resource_usage_payload(result: AgentResult[Any]) -> dict[str, Any]:
-    """Return only the bounded RSS fact that is safe to retain in the ledger."""
+    """Return only the bounded facts that are safe to retain in the ledger.
+
+    The RSS half is unchanged (bounded to a finite float or the named
+    ``not_reported`` absence). #87 adds two facts, additively and
+    only when telemetry carries them: the sandbox ``backend`` and its
+    ``isolation_level`` word the step actually ran on — short, backend-
+    minted vocabulary words, never model-controlled text, so the
+    ledger-safe bound is their brevity. Their absence (older rows, an
+    agent that reports no sandbox facts) means nothing changes: the
+    step-counted rollup treats a row with no backend fact as executed,
+    because only the dry-run backend makes a step that did not run
+    look like one that did.
+    """
     telemetry = result.telemetry if isinstance(result.telemetry, dict) else {}
     peak = telemetry.get("peak_rss_mb")
     measured: float | None = None
@@ -792,11 +804,18 @@ def _resource_usage_payload(result: AgentResult[Any]) -> dict[str, Any]:
             candidate = float("inf")
         if math.isfinite(candidate) and candidate >= 0:
             measured = candidate
-    return {
+    payload: dict[str, Any] = {
         "peak_rss_mb": measured,
         "availability": "measured" if measured is not None else "not_reported",
         "source": "sandbox_watchdog",
     }
+    backend = telemetry.get("backend")
+    if isinstance(backend, str) and backend:
+        payload["backend"] = backend
+    isolation = telemetry.get("isolation_level")
+    if isinstance(isolation, str) and isolation:
+        payload["isolation_level"] = isolation
+    return payload
 
 
 class BuiltinPlanExecuteCritique:

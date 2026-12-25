@@ -342,6 +342,127 @@ class PipelineStatus(str, Enum):
     NOT_IMPLEMENTED = "not_implemented"
 
 
+# ---------------------------------------------------------------------------
+# Run-level rollup labels (#87)
+# ---------------------------------------------------------------------------
+
+#: The one presentation vocabulary for "how much of this run actually
+#: happened", derived at print time. **None of these words is a
+#: :class:`PipelineStatus` member and none ever crosses the frozen wire** —
+#: they are labels a summary surface prints beside the status word it already
+#: prints, computed from rows that already exist (the
+#: ``PIPELINE_RUN_COMPLETED`` status/metrics pair for composition-shaped runs,
+#: the per-step ``EXECUTION_COMPLETED`` payloads for task lineages), per the
+#: doctrine that state which is derivable from events is never stored a
+#: second time. ``completed-with-skips`` keeps exit code 0: a caveat, not a
+#: failure — #106's deliberate exit-1 contract for ``not_implemented`` is
+#: untouched, and so are the composition precedence roll and
+#: ``Runtime.run``'s exit-code derivation.
+RUN_ROLLUP_COMPLETED: Final = "completed"
+RUN_ROLLUP_COMPLETED_WITH_SKIPS: Final = "completed-with-skips"
+RUN_ROLLUP_DRY_RUN: Final = "dry-run"
+
+#: The dry-run sandbox backend's name (:attr:`paa.sandbox.dryrun_backend
+#: .DryRunSandbox.name` / the ``PAA_SANDBOX__BACKEND=dryrun`` setting value).
+#: Stated as a literal rather than imported: ``pipelines`` does not import
+#: the sandbox layer, and the name is a settings vocabulary word, not a
+#: class identity.
+_DRY_RUN_BACKEND: Final = "dryrun"
+
+
+def rollup_label(status: PipelineStatus | str, metrics: Mapping[str, Any]) -> str:
+    """The run-level rollup for a pipeline-shaped run, from its own rows.
+
+    A *presentation* derivation (#87): given the status and the metrics a
+    ``PIPELINE_RUN_COMPLETED`` row (or the in-hand
+    :class:`PipelineResult` that is about to be journalled as one) already
+    carries, produce the label a summary prints. Non-COMPLETED statuses pass
+    through unchanged — a failed or ``needs_human`` run is already honest,
+    and a composition holding ``not_implemented`` members already aggregates
+    to the host-only word (#106). For ``completed`` the label names the
+    parts that did not happen: a member whose status is neither
+    ``completed`` nor ``failed`` (a skip — ``not_implemented`` or
+    ``needs_human`` members, a ``stub`` runner result) rolls a completed
+    aggregate to ``completed-with-skips``. Dry-run is not derivable here for
+    compositions — the backend fact rides per-step rows on task lineages —
+    so a composition that executed its children on the dry-run backend
+    labels ``completed`` at this layer; the doors that own backend facts
+    (the task door, the observe door's bundle) derive the stronger word
+    from their own rows.
+    """
+    word = status.value if isinstance(status, PipelineStatus) else str(status)
+    if word != PipelineStatus.COMPLETED.value:
+        return word
+    skips = 0
+    children = metrics.get("children")
+    if isinstance(children, list):
+        for child in children:
+            if isinstance(child, Mapping) and _is_skip_word(child.get("status")):
+                skips += 1
+    for key in ("not_implemented", "needs_human"):
+        count = metrics.get(key)
+        if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+            skips += count
+    if metrics.get("stub") is True:
+        skips += 1
+    return RUN_ROLLUP_COMPLETED_WITH_SKIPS if skips else RUN_ROLLUP_COMPLETED
+
+
+def _is_skip_word(word: object) -> bool:
+    """A member status that is neither a success nor a failure is a skip."""
+    return isinstance(word, str) and word not in ("", "completed", "failed")
+
+
+def step_rollup_label(events: Iterable[Any]) -> str:
+    """The run-level rollup for a task lineage, from its step rows.
+
+    The task-door half of #87: ``EXECUTION_COMPLETED`` rows (one per step,
+    ADR-0010) carry the ``resource_usage`` mapping, and since the dry-run
+    telemetry fact landed there, that mapping names the backend each step
+    actually ran on. All steps on the dry-run backend — the supervised
+    planning-only shape, where a run that executed *nothing* used to read
+    identically to real execution all the way to ``MUTATION_COMMITTED`` —
+    labels ``dry-run``; some of them, ``completed-with-skips``; no step
+    rows at all means nothing was executed to skip, which the phase already
+    says, so ``completed``. Rows written before the backend fact existed
+    count as executed: only the dry-run backend makes a step that did not
+    run look like one that did.
+    """
+    total = 0
+    dry = 0
+    for event in events:
+        etype = getattr(event, "event_type", None)
+        if getattr(etype, "value", etype) != "EXECUTION_COMPLETED":
+            continue
+        total += 1
+        payload = getattr(event, "payload", None)
+        if not isinstance(payload, Mapping):
+            continue
+        usage = payload.get("resource_usage")
+        if isinstance(usage, Mapping) and usage.get("backend") == _DRY_RUN_BACKEND:
+            dry += 1
+    if total and dry == total:
+        return RUN_ROLLUP_DRY_RUN
+    if dry:
+        return RUN_ROLLUP_COMPLETED_WITH_SKIPS
+    return RUN_ROLLUP_COMPLETED
+
+
+def rollup_suffix(status_word: str, label: str) -> str:
+    """What a summary appends beside the status word it already prints.
+
+    ``""`` when the label restates the word (a plain ``completed`` run, a
+    ``failed`` pass-through: the word above the suffix already says it) and
+    ``" (<label>)"`` when it adds something the word does not — the whole
+    point of #87. An empty label (derivation unavailable) appends nothing:
+    a surface that cannot derive the rollup prints the status word alone
+    rather than guessing.
+    """
+    if not label or label.strip().lower() == status_word.strip().lower():
+        return ""
+    return f" ({label})"
+
+
 @dataclass(frozen=True, slots=True)
 class PipelineArtifact:
     """One artifact a run produced, identified by content hash."""

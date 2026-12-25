@@ -45,6 +45,26 @@ The runtime applies `schema_postgres.sql` on first connect and creates the
 S3 bucket. The ingestion API is reachable at `http://127.0.0.1:8787` — and
 **only** there.
 
+The `paa` service builds the **embeddings image** (`Dockerfile.embed`, tag
+`paa/runtime:embed`, [ADR-0064](../adr/0064-compose-defaults-embeddings-image.md)),
+so the default deployment has real sentence-embedding recall and the chat
+TUI out of the box — no `embeddings.hash_fallback_active` warning, and
+`paa chat` works from inside the container:
+
+```bash
+docker compose exec paa paa chat   # the TUI (exec allocates a TTY)
+```
+
+A cold `--build` downloads ~2 GB of torch plus ~90 MB of prewarmed model
+weights into the `paa` image, so the first build takes a while — CI budgets
+45 minutes for the same downloads. The **base** image stays torch-free
+([ADR-0042](../adr/0042-embeddings-derived-image.md); CI asserts it), and the
+whole-stack build order is what makes it compose-safe: `Dockerfile.embed` is
+`FROM` the base tag that the `paa-init` service's build produces, and
+Compose builds services in definition order — so build the stack
+(`docker compose up -d --build` or `docker compose build`), never a
+cold single-service `docker compose build paa`, which has nothing to FROM.
+
 Stop with `docker compose down`; add `-v` to also drop the named volumes (this
 destroys the ledger — do it deliberately).
 
@@ -905,8 +925,22 @@ rebuild after a code change does **no network I/O for dependencies at all** —
 about half a minute, entirely offline.
 
 ```bash
-docker build -t paa/runtime:4.1 .
+docker build -t paa/runtime:4.2 .                        # the base image
+docker build -t paa/runtime:embed -f Dockerfile.embed .   # the derived image
 ```
+
+The second command must run **after** the first: `Dockerfile.embed` starts
+`FROM paa/runtime:4.2`, the local tag the base build just produced — the tag
+is the pin, not a registry pull ([ADR-0042](../adr/0042-embeddings-derived-image.md)).
+`docker compose up -d --build` does both in the right order — the `paa-init`
+service builds the base tag and the `paa` service builds the derived image on
+top of it
+([ADR-0064](../adr/0064-compose-defaults-embeddings-image.md)) — which is why
+a cold single-service `docker compose build paa` fails: build the stack. The
+derived image installs the `embeddings` extra online with the same retry
+convention, then prewarms the default embedding model's weights (~90 MB)
+into `/home/paa/.cache/huggingface`, verifying them offline before the build
+is allowed to succeed — an offline first `embed()` needs no network.
 
 Two constraints are deliberate. `--only-binary=:all:` on the download means a
 dependency that ships no wheel fails with "no matching distribution" — which
@@ -991,16 +1025,41 @@ To point one substrate back at its embedded engine, change just that variable �
 e.g. `PAA_STORAGE__BACKEND_COLDLAKE=filesystem` keeps Postgres and Redis but
 uses the local content-addressed store for blobs.
 
-## Memory embeddings in the Docker image (caveat)
+## Memory embeddings in the Docker image
 
-The runtime image deliberately ships **without** the `embeddings` extra
-(`Dockerfile` header, `src/paa/models` hash-embedder fallback): production
-semantic recall in this image is therefore hash-based, and the boot log names
-the actual embedder (`memory.embedding_sink status=wired embedder=…`). That
-is functional but lexical — a deployment that wants real sentence-embedding
-recall must build a derived image with `paa[embeddings]`. Memory curation
-(full curator, first-tick dry-run preview, snapshot, and cold-lake replay
-restore) is covered by the authoritative runbook in
+The default compose stack runs the **embeddings image**
+([ADR-0064](../adr/0064-compose-defaults-embeddings-image.md)): the `paa`
+service builds `Dockerfile.embed`, so memory recall uses the real sentence
+embedder (`sentence-transformers/all-MiniLM-L6-v2`, 384 dimensions) with the
+model weights baked in at build time. The runtime logs the embedder it wired
+(`memory.embedding_sink status=wired embedder=SentenceTransformerEmbedder`).
+
+The **base** image — built directly from `Dockerfile`, run as the `paa-init`
+service, or `docker run`-ed as `paa/runtime:4.2` — still ships deliberately
+without the `embeddings` extra: ~2 GB of torch is a cost the lean base
+refuses to pay, the hash-embedder fallback keeps it functional, and CI
+asserts the separation (the base must *not* import `sentence_transformers`
+and must serve the hash-fallback marker,
+[ADR-0042](../adr/0042-embeddings-derived-image.md)). A boot on the base
+image logs `embeddings.hash_fallback_active` and recall is lexical; the
+escape is the derived image, which the compose default now builds. The
+tradeoff the default accepts: the `paa` image is ~2 GB larger than the base,
+plus the prewarmed weights.
+
+Issue #58's acceptance — "a fresh `docker compose up -d --build` gives a
+container where `paa chat` TUI launches and embeddings are real" — is
+pinned statically (the compose service builds `Dockerfile.embed`; the base
+wheelhouse carries the `tui` extra; the prewarm RUN exists:
+`tests/deployment/`), and the runtime half is verified by the operator on
+the live stack:
+
+```bash
+docker compose exec paa paa chat                    # the TUI launches
+docker compose logs paa | grep -c hash_fallback     # 0 on the default stack
+```
+
+Memory curation (full curator, first-tick dry-run preview, snapshot, and
+cold-lake replay restore) is covered by the authoritative runbook in
 `docs/operations/deployment-and-runtime.md` (*Memory curation*); in this
 topology the snapshot is a Postgres dump plus the S3 bucket snapshot, and
 the restore is the cold-lake signal replay described there.
