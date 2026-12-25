@@ -424,6 +424,16 @@ def verify(
         "diff head must carry exactly it, so a valid bundle for the wrong "
         "run is refused by name (P4-1).",
     ),
+    policy: Path | None = typer.Option(
+        None,
+        "--policy",
+        help="The trusted repository policy (.paa/policy.toml) to verify "
+        "against: the bundle's signed mandate must carry the policy's "
+        "digest (a changed policy is refused by name), the policy's "
+        "single trust root pins the signer, its required checks must "
+        "appear as observed green rows, and its exclusions apply to the "
+        "--workspace walk. Offline — no network, no code execution.",
+    ),
     as_json: bool = typer.Option(False, "--json", help="Print the verdict as JSON."),
 ) -> None:
     """Verify an attested change bundle offline: hashes, chain, signature,
@@ -433,7 +443,11 @@ def verify(
 
     try:
         result = verify_bundle(
-            bundle_dir, trust_key=trust, workspace=workspace, expect_head=expect_head
+            bundle_dir,
+            trust_key=trust,
+            workspace=workspace,
+            expect_head=expect_head,
+            policy=policy,
         )
     except (
         AttributeError,

@@ -15,6 +15,7 @@ nothing: the only rendering surface is the job's own `$GITHUB_STEP_SUMMARY`.
 | `signer_public_key_b64` | `""` | The signer's base64 Ed25519 public key (the documented `ATTEST_SIGNER_PUBLIC_KEY_B64` naming), passed to `paa verify --trust`. **Empty is a refusal**, not a self-asserted pass — on fork pull requests secrets are unavailable and the step must go red. |
 | `expected_head` | `""` | Full commit sha the bundle's signed diff identity must carry. Wire `${{ github.event.pull_request.head.sha || github.sha }}`. **Empty is a refusal**: commit binding cannot be skipped. |
 | `paa_pin` | `v4.2.0` | The pinned verifier: `v<semver>` (tagged release) or a full 40-hex commit digest. Anything else (a branch, `main`) is refused. A tag is a mutable ref — the 40-hex digest is the stronger pin. |
+| `policy` | `""` | Optional path to the trusted repository policy (the `.paa/policy.toml` shape, e.g. `paa-verify-trusted/.paa/policy.toml`), passed to `paa verify --policy` (issue #110): the bundle's signed mandate must carry that policy's digest, the policy's single trust root pins the signer, and its required checks must appear as observed green rows. Empty passes no flag — a bundle not governed by a policy is not graded against one. Needs a `paa_pin` whose release carries the `--policy` door. |
 | `strict` | `"true"` | `true`: any state other than `VERIFIED` fails, including the deliberate exit 3 (`VERIFIED_WITH_WARNINGS`). `false`: exit 3 is accepted as a warned pass; the summary still names it. |
 
 ## Outputs

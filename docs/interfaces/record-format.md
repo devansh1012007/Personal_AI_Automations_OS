@@ -97,6 +97,16 @@ records simply lack the keys and readers treat them as optional):
   policy was in force" a standalone recorded fact a reviewer recomputes
   (`sha256(canonical_json(summary.policy)) == summary.policy_digest`)
   without walking the chain.
+* **`repo_policy`** (issue #110) — the repository-policy binding, carried
+  additively inside the recorded policy on the summary and the
+  `policy_config` event data when a `.paa/policy.toml` governed the run:
+  `{"source": <where the file lived>, "digest": <its canonical digest>}`.
+  The `policy_digest` choke point covers it (the whole policy spec,
+  binding included, is what the digest recomputes over), and the
+  `record_finalised` event additionally cites the binding plus each
+  required check's verdict (`required_checks`) so a reviewer reads the
+  policy's completion gate off the record itself. Runs without a policy
+  in force simply lack the keys.
 
 ## The summary (`record.json`)
 

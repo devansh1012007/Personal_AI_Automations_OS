@@ -51,8 +51,8 @@ import shlex
 import sys
 import threading
 import uuid
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +60,16 @@ from paa import __version__
 from paa.core.errors import PaaError, SandboxError
 from paa.core.types import AcceptMode
 from paa.ledger.profiles import resolve
+from paa.ledger.repo_policy import (
+    RUNTIME_EVIDENCE_TIER,
+    RepoPolicy,
+    discover_repo_policy,
+    enforce_run_boundary,
+    exclusion_matcher,
+    harness_identity,
+    repo_policy_binding,
+    required_command_argv,
+)
 from paa.observe.bundle import (
     ObserveBundle,
     capped_stream,
@@ -159,6 +169,14 @@ class PolicySpec:
     # (asks are refused by name); ``observe``/``auto`` keep the recorded
     # denial and name the mode beside it.
     accept_mode: AcceptMode | None = None
+    # The repository policy binding (issue #110): ``{"source": …, "digest": …}``
+    # — where ``.paa/policy.toml`` lived and the canonical digest of what it
+    # declared, stamped by :meth:`RecorderCore.record` from the one loaded
+    # policy object (never by the caller, so the recorded digest and the
+    # enforced policy cannot diverge). ``None`` = the run is ungoverned; the
+    # key rides the summary and the ``policy_config`` event additively, so
+    # the P0.1 ``policy_digest`` choke point covers it with zero changes.
+    repo_policy: Mapping[str, Any] | None = None
 
     def to_json(self) -> dict[str, Any]:
         spec: dict[str, Any] = {
@@ -184,6 +202,10 @@ class PolicySpec:
         if self.accept_mode is not None:
             # H3.2: the run's declared ask mode, additive like ``profile``.
             spec["accept_mode"] = self.accept_mode.value
+        if self.repo_policy is not None:
+            # Issue #110: the repo policy binding, additive like ``profile``
+            # — present only when a policy governed the run.
+            spec["repo_policy"] = dict(self.repo_policy)
         return spec
 
     def __post_init__(self) -> None:
@@ -223,6 +245,22 @@ class PolicySpec:
                 "accept_mode must be an AcceptMode (off | observe | auto), "
                 f"got {self.accept_mode!r}"
             )
+        if self.repo_policy is not None:
+            # The binding block is data the P0.1 digest door recomputes over
+            # and the attested mandate signs, so a half-shaped block (a missing
+            # digest, a null source) is refused at construction, not signed.
+            source = self.repo_policy.get("source")
+            digest = self.repo_policy.get("digest")
+            if (
+                not isinstance(source, str)
+                or not source
+                or not isinstance(digest, str)
+                or not digest
+            ):
+                raise PaaError(
+                    "repo_policy binding must carry a non-empty 'source' and "
+                    "'digest' — use paa.ledger.repo_policy.repo_policy_binding"
+                )
 
 
 def child_env_for_run(run_id: str, run_dir: Path, workspace: Path) -> dict[str, str]:
@@ -295,6 +333,7 @@ class RecorderCore:
         memory_mb: int = 1024,
         transcript_cap_kb: int = 2048,
         policy: PolicySpec | None = None,
+        repo_policy: RepoPolicy | None = None,
         child_env: Mapping[str, str] | None = None,
         run_id: str | None = None,
         goal: str | None = None,
@@ -310,6 +349,30 @@ class RecorderCore:
         it arrives (unless ``quiet``), because ``paa record run`` fronts
         an interactive harness; the transcripts in the artifacts come
         from the session's own capture, the same bytes either way.
+
+        ``repo_policy`` (issue #110) is the repository policy in force —
+        loaded and validated once at the run boundary *before* this call —
+        and this method is where its supported constraints apply to the
+        actual execution: the binding block rides the recorded policy
+        spec (the P0.1 digest choke point covers it), exclusions bound
+        what both manifest captures may ignore, the transcript cap is
+        clamped to the policy's capture budget, the required checks run
+        contained at close (journaled as boundary-witnessed commands) and
+        gate the run's completion state, and the attested bundle's
+        mandate carries the binding for the verifier's ``--policy`` door.
+
+        A caller that passes no policy is still governed: the doors that
+        reach this choke point without a loader of their own (the command
+        adapter, the thread engine — the two harness doors that funnel
+        here exactly like ``paa record run`` does) get the same boundary
+        from the inside — the policy is discovered in the workspace
+        (bounded walk-up) and enforced here, once, so every run door
+        loads the repository policy, not just the ones a human typed. A
+        caller that DID load one (the CLI wrap door, the evals adapter)
+        enforced it with the identity vocabulary its own door owns — argv
+        basename for the wrap door, the adapter's registered id for the
+        eval path — so this method never re-enforces a handed-in policy:
+        each door names the run by its own harness identity.
         """
         if not command:
             raise SandboxError("record needs a non-empty command")
@@ -327,6 +390,38 @@ class RecorderCore:
             )
         rid = run_id or uuid.uuid4().hex
         spec = policy or PolicySpec()
+        # The repo-policy wiring (issue #110), resolved once so every later
+        # door consumes the same facts: the binding block is stamped into the
+        # recorded spec at the one choke point (a caller that pre-set one
+        # keeps it), and the exclusion predicate applies to both manifest
+        # captures and the attested diff. Discovery-and-enforcement for the
+        # callers without a loader of their own is the block below.
+        exclude: Callable[[str], bool] | None = None
+        if repo_policy is None:
+            # The doors that reach this choke point without a loader of
+            # their own — the command adapter, the thread engine, the two
+            # harness doors that funnel here exactly like the CLI does —
+            # still get the boundary: the policy is discovered in the
+            # workspace (bounded walk-up) and enforced HERE, once, under
+            # the argv identity this door records. A caller that handed a
+            # policy in already enforced it under the identity vocabulary
+            # its own door owns (the CLI's argv basename, the eval path's
+            # adapter id), so it is never re-enforced: each door names the
+            # run by its own harness identity.
+            discovered = discover_repo_policy(workspace)
+            if discovered is not None:
+                enforce_run_boundary(
+                    discovered,
+                    identity=harness_identity(command),
+                    recorder_mode=spec.mode,
+                    evidence_tier=RUNTIME_EVIDENCE_TIER,
+                )
+                repo_policy = discovered
+        if repo_policy is not None:
+            if spec.repo_policy is None:
+                spec = replace(spec, repo_policy=repo_policy_binding(repo_policy))
+            if repo_policy.exclusions:
+                exclude = exclusion_matcher(repo_policy.exclusions)
         run_dir = self.run_dir_for(rid)
 
         record = RunRecord.create(
@@ -340,7 +435,7 @@ class RecorderCore:
         )
         record.append("policy_config", spec.to_json())
 
-        manifest_before = snapshot_manifest(workspace)
+        manifest_before = snapshot_manifest(workspace, exclude=exclude)
         gitb = await git_before(self._sandbox, workspace)
         record.append(
             "snapshot_before",
@@ -433,7 +528,21 @@ class RecorderCore:
             },
         )
 
-        manifest_after = snapshot_manifest(workspace)
+        # The policy's required checks (issue #110): the commands the
+        # repository declared mandatory run *inside the evidence boundary*
+        # — the same sandbox, the same journaling instrument the proxy's
+        # calls use — before the closing snapshots, so their own workspace
+        # effects (a pytest cache, a build directory) land inside both
+        # manifest captures and the attested diff instead of drifting
+        # between them. They are boundary-witnessed commands like any
+        # mediated call: journalled as tool_call/tool_result events, which
+        # the attested bundle's command rows read — and their verdicts
+        # gate the run's completion below. A check the boundary could not
+        # run (sandbox start failure) is not green: fail closed, never
+        # "probably fine".
+        checks = await self._run_required_checks(repo_policy, record, workspace)
+
+        manifest_after = snapshot_manifest(workspace, exclude=exclude)
         from paa.observe.bundle import ManifestDiff
 
         diff = ManifestDiff.between(manifest_before, manifest_after)
@@ -464,6 +573,13 @@ class RecorderCore:
             observer_version=RECORDER_VERSION,
         )
         cap = transcript_cap_kb * 1024
+        if repo_policy is not None:
+            # [budgets] max_capture_bytes — the policy's capture budget is a
+            # ceiling on the evidence this run may carry out: the transcript
+            # cap clamps to it. A policy tighter than the operator's
+            # --transcript-cap-kb wins; a policy at the shipped ceiling
+            # changes nothing.
+            cap = min(cap, repo_policy.max_capture_bytes)
         bundle.child = {
             "exit_code": result.exit_code,
             "timed_out": result.timed_out,
@@ -521,6 +637,8 @@ class RecorderCore:
                     command=tuple(command),
                     goal=goal,
                     observe_path=observe_path,
+                    repo_policy=repo_policy,
+                    exclude=exclude,
                 )
                 attest_dir, attest_id = built
             except Exception as exc:  # the run still finalises honestly
@@ -530,6 +648,16 @@ class RecorderCore:
             extra={
                 "classification": classification.state.value,
                 "observe_bundle": str(observe_path),
+                **(
+                    {
+                        "repo_policy": {
+                            **repo_policy_binding(repo_policy),
+                            "required_checks": list(checks),
+                        }
+                    }
+                    if repo_policy is not None
+                    else {}
+                ),
                 **(
                     {
                         "attest": {
@@ -543,18 +671,88 @@ class RecorderCore:
             }
         )
 
+        # [tests] required, the completion gate: a run whose required checks
+        # did not come back green never completes cleanly, whatever the
+        # harness's own exit was — the state names it, the CLI exits on it,
+        # and the bundle carries the red rows a reviewer reads.
+        state = classification.state.value
+        if repo_policy is not None and any(not entry["ok"] for entry in checks):
+            state = "required_checks_failed"
+
         return RecordOutcome(
             run_id=rid,
             run_dir=run_dir,
             record=record,
             result=result,
-            state=classification.state.value,
+            state=state,
             observe_bundle_path=observe_path,
             attest_bundle_dir=attest_dir,
             attest_bundle_id=attest_id,
             attest_error=attest_error,
             counts=record.counts,
         )
+
+    # -- the policy's required checks (issue #110) ------------------------------
+
+    async def _run_required_checks(
+        self,
+        repo_policy: RepoPolicy | None,
+        record: RunRecord,
+        workspace: Path,
+    ) -> list[dict[str, Any]]:
+        """Run the policy's required commands contained, journalled, gated.
+
+        Each check runs through the boundary's own executor —
+        :func:`paa.recorder.tools.execute_tool`, the same instrument the
+        proxy's mediated calls use: workspace jail, resource ceilings,
+        whole-tree kill — and is journalled as a ``tool_call``/
+        ``tool_result`` pair carrying ``via: "repo-policy"``, so the
+        attested bundle's command rows pick it up as a witnessed command
+        exactly like a proxy call. The returned entries are the finalise
+        event's ``required_checks`` facts (command, argv, verdict); the
+        caller gates the run's completion on ``ok``.
+        """
+        from paa.recorder.tools import execute_tool, validate_arguments
+
+        entries: list[dict[str, Any]] = []
+        if repo_policy is None:
+            return entries
+        for command_text in repo_policy.required_commands:
+            argv = list(required_command_argv(repo_policy, command_text))
+            record.append(
+                "tool_call",
+                {
+                    "tool": "bash",
+                    "arguments": {"argv": argv},
+                    "via": "repo-policy",
+                },
+            )
+            execution = await execute_tool(
+                self._sandbox,
+                workspace,
+                "bash",
+                validate_arguments("bash", {"argv": argv}),
+            )
+            record.append(
+                "tool_result",
+                {
+                    "tool": "bash",
+                    "argv": argv,
+                    "policy": "required check under the repository policy",
+                    "via": "repo-policy",
+                    **execution.to_json(),
+                },
+            )
+            entries.append(
+                {
+                    "command": command_text,
+                    "argv": argv,
+                    "ok": bool(execution.ok),
+                    "executed": execution.executed,
+                    "exit_code": execution.exit_code,
+                }
+            )
+        return entries
 
     # -- the attested bundle ---------------------------------------------------
 
@@ -567,6 +765,8 @@ class RecorderCore:
         command: tuple[str, ...],
         goal: str | None,
         observe_path: Path,
+        repo_policy: RepoPolicy | None,
+        exclude: Callable[[str], bool] | None,
     ) -> tuple[Path, str]:
         """Build the run's attested bundle; returns ``(dir, bundle_id)``.
 
@@ -574,7 +774,9 @@ class RecorderCore:
         through the proxy — ``observed``, each citing the record blob's
         digest, never ``asserted``: the whole difference between the
         recorder and a harness typing its own receipt is that these
-        rows are backed by hash-chained events.
+        rows are backed by hash-chained events. The policy's required
+        checks (issue #110) are witnessed the same way, so their rows
+        ride the commands section like any boundary-witnessed call.
         """
         from paa.attest.bundle import build_bundle, load_or_generate_key
 
@@ -629,6 +831,13 @@ class RecorderCore:
             # mandate section, so a reviewer reads the containment class
             # off the bundle instead of inferring it from a log line.
             isolation=self._sandbox.describe(),
+            # Issue #110: the repo-policy binding rides the signed mandate
+            # section (the reviewer's ``paa verify --policy`` door compares
+            # its digest), and the exclusions bound what the diff manifest
+            # captures — the same predicate the observe manifest applied, so
+            # the two counts a reviewer cross-checks stay like-for-like.
+            repo_policy=(repo_policy_binding(repo_policy) if repo_policy is not None else None),
+            manifest_exclude=exclude,
             key=key,
         )
         return built.bundle_dir, built.bundle_id
