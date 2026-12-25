@@ -291,6 +291,16 @@ class EventType(str, enum.Enum):
     # `fact_id` (plural `fact_ids` only): `apply_tier_event` folds any
     # event naming a scalar `fact_id` into tier state.
     CHAT_SESSION_STARTED = "CHAT_SESSION_STARTED"
+    # Session naming (#62, ADR-0064): a session's display name is one more row
+    # on the session's own lineage, not a column on a second store. The row is
+    # informational like every other chat row (no phase moves, never terminal,
+    # the sweep still skips the lineage); its payload carries the bounded name
+    # and its source ("user" or "model"); the fold's last-wins read makes a
+    # rename the append it has to be. The discriminator names the rename
+    # (``named:<name_id>``), never the name's text — the caller mints the id
+    # the way the service mints a turn id, so two renames are two rows and a
+    # re-delivered append of one rename dedupes under the ADR-0008 key.
+    CHAT_SESSION_NAMED = "CHAT_SESSION_NAMED"
     CHAT_SESSION_ENDED = "CHAT_SESSION_ENDED"
     CHAT_TURN_PROPOSED = "CHAT_TURN_PROPOSED"
     CHAT_TURN_COMPLETED = "CHAT_TURN_COMPLETED"

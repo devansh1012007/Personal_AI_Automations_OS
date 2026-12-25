@@ -330,6 +330,7 @@ def apply_event(state: TaskProjection, event: LedgerEvent) -> TaskProjection:
 
         case (
             EventType.CHAT_SESSION_STARTED
+            | EventType.CHAT_SESSION_NAMED
             | EventType.CHAT_SESSION_ENDED
             | EventType.CHAT_TURN_PROPOSED
             | EventType.CHAT_TURN_COMPLETED
@@ -340,12 +341,12 @@ def apply_event(state: TaskProjection, event: LedgerEvent) -> TaskProjection:
         ):
             # W4 (ADR-0046 pattern): chat-session / memory-consult events
             # are the audit record, not task-lineage state — no projection
-            # field moves. The session's own state (turn counts, status)
-            # is folded by paa.chat.session.fold_session from the payloads,
-            # never here: a chat session is not a task, and a session
-            # history replayed through this fold must land exactly where
-            # it started (CREATED, attempts 0), which is what keeps the
-            # boot sweep from reading conversation as resumable work.
+            # field moves. The session's own state (turn counts, status,
+            # name) is folded by paa.chat.session.fold_session from the
+            # payloads, never here: a chat session is not a task, and a
+            # session history replayed through this fold must land exactly
+            # where it started (CREATED, attempts 0), which is what keeps
+            # the boot sweep from reading conversation as resumable work.
             pass
 
         case (
@@ -527,6 +528,7 @@ _NO_PHASE_CHANGE = frozenset(
         EventType.MANDATE_GRANTED,
         EventType.MANDATE_REFUSED,
         EventType.CHAT_SESSION_STARTED,
+        EventType.CHAT_SESSION_NAMED,
         EventType.CHAT_SESSION_ENDED,
         EventType.CHAT_TURN_PROPOSED,
         EventType.CHAT_TURN_COMPLETED,

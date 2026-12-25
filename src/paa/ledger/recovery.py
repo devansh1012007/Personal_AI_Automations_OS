@@ -489,6 +489,7 @@ _CODER_NEUTRAL_TYPES = frozenset({EventType.RECOVERY_REPLAY_COMPLETED})
 _CHAT_EVENT_TYPES = frozenset(
     {
         EventType.CHAT_SESSION_STARTED,
+        EventType.CHAT_SESSION_NAMED,
         EventType.CHAT_SESSION_ENDED,
         EventType.CHAT_TURN_PROPOSED,
         EventType.CHAT_TURN_COMPLETED,
