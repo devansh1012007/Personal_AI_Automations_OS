@@ -53,7 +53,7 @@ Supporting files read for cross-module judgement (targeted, complete where liste
 
 Tests inspected (counts in §Tests inspected): tests/skills/{test_contracts,test_registry,test_usa,test_mcp,test_claw_hub,test_adapter_registry}.py, tests/marketplace/{test_marketplace,test_registry_client}.py, tests/mcp_server/{conftest,test_protocol,test_tools}.py — 4,991 LOC total.
 
-Docs read: `docs/MCP_AND_PLUGINS.md` (structure + sections on policy/secrets/isolation), `docs/adr/0028`, `docs/adr/0052`, `docs/adr/0055`, `README.md:59` claim, `docs/interfaces/record-format.md:110` region, wave-1 `agents/agent-05-mandates-policy.md` (F-05-02 and conclusions).
+Docs read: `docs/MCP_AND_PLUGINS.md` (structure + sections on policy/secrets/isolation), `docs/adr/0028`, `docs/adr/0052`, `docs/adr/0055`, `README.md:59` claim, `docs/interfaces/record-format.md:111-119` region, wave-1 `agents/agent-05-mandates-policy.md` (F-05-02 and conclusions).
 
 ## Execution paths traced
 
