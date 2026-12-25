@@ -530,6 +530,7 @@ _NO_PHASE_CHANGE = frozenset(
         EventType.MANDATE_REFUSED,
         EventType.CHAT_SESSION_STARTED,
         EventType.CHAT_SESSION_NAMED,
+        EventType.CHAT_SESSION_NAMED,
         EventType.CHAT_SESSION_ENDED,
         EventType.CHAT_TURN_PROPOSED,
         EventType.CHAT_TURN_COMPLETED,
