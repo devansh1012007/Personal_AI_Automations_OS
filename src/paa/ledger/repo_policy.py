@@ -48,12 +48,26 @@ This module does NOT create or read ``.paa/policy.toml`` for *this*
 repository — committing a repo-enforcing policy file would change the repo's
 own runtime semantics, which is out of T-013's scope (ADR-0057). The example
 lives as a test fixture and verbatim in the ADR.
+
+Since issue #110 the module also owns the runtime wiring over the parsed
+policy: discovery at the run boundary
+(:func:`discover_repo_policy` / :func:`select_repo_policy`), the
+run-boundary enforcement door (:func:`enforce_run_boundary` — harness
+identity, pinned mode, capture tier), the canonical binding block a run
+record and attested bundle carry (:func:`repo_policy_binding`), the
+exclusion predicate evidence capture applies (:func:`exclusion_matcher`),
+and the required-command split (:func:`required_command_argv`). The wiring
+functions are pure over the parsed policy: no door here reads settings,
+opens a store, or grants a capability the loader did not already accept.
 """
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
+import shlex
 import tomllib
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, cast
@@ -68,7 +82,9 @@ __all__ = [
     "CAPTURE_BYTES_FLOOR",
     "MAX_POLICY_FILE_BYTES",
     "MAX_TRUST_ROOTS",
+    "REPO_POLICY_RELATIVE_PATH",
     "REPO_POLICY_VERSION",
+    "RUNTIME_EVIDENCE_TIER",
     "SUPPORTED_CAPTURE_TIERS",
     "SUPPORTED_EXPORT_MODES",
     "SUPPORTED_HARNESS_MODES",
@@ -76,9 +92,18 @@ __all__ = [
     "RepoPolicy",
     "RepoPolicyMissing",
     "RepoPolicyRefusal",
+    "RepoPolicyViolation",
+    "default_repo_policy_path",
+    "discover_repo_policy",
+    "enforce_run_boundary",
+    "exclusion_matcher",
+    "harness_identity",
     "load_repo_policy",
+    "repo_policy_binding",
     "repo_policy_digest",
     "repo_policy_payload",
+    "required_command_argv",
+    "select_repo_policy",
 ]
 
 #: The file's format tag — "policy version" (NEW_PRODUCT_SPEC.md:297). One
@@ -712,3 +737,240 @@ def load_repo_policy(path: Path | str) -> RepoPolicy:
         max_capture_bytes=max_capture_bytes,
         retention_export=retention_export,
     )
+
+# ---------------------------------------------------------------------------
+# The runtime wiring (issue #110): load at the run boundary, enforce, bind.
+# ---------------------------------------------------------------------------
+
+
+#: Where the policy lives inside the governed tree — ``<workspace>/.paa/
+#: policy.toml`` (ADR-0057). A relative path with no traversal in it, so
+#: the discovery door can never walk out of the workspace it governs.
+REPO_POLICY_RELATIVE_PATH: Final[str] = ".paa/policy.toml"
+
+#: The runtime's own evidence tier, mirrored from
+#: ``paa.observe.bundle.EVIDENCE_TIER`` rather than imported: the ledger
+#: keeps its import surface lean the same way the verifier mirrors the
+#: observe schema tag, and the two strings are pinned equal by
+#: ``tests/ledger/test_repo_policy.py`` so they cannot drift quietly.
+RUNTIME_EVIDENCE_TIER: Final[str] = "T1"
+
+
+class RepoPolicyViolation(PaaError):
+    """The run (not the file) is refused: it violates a loaded policy.
+
+    The file is valid — :func:`load_repo_policy` accepted it — but the
+    run the operator asked for (this harness identity, this recorder
+    mode, on this runtime) is not one the policy allows. Every reason is
+    named, in the one-pass-collects-all pattern the file's own refusals
+    hold; ``reasons`` ride the structured details so the refusal is
+    ledger-writable via ``to_payload()`` like every other :class:`PaaError`.
+    """
+
+    def __init__(self, reasons: Sequence[str], *, source: Path) -> None:
+        joined = "; ".join(reasons)
+        super().__init__(
+            f"the repository policy refuses this run: {joined}",
+            reasons=list(reasons),
+            source=str(source),
+            kind="run_violation",
+        )
+        self.reasons: tuple[str, ...] = tuple(reasons)
+        self.source = source
+
+
+def default_repo_policy_path(workspace: Path | str) -> Path:
+    """The conventional policy location inside ``workspace``.
+
+    The path is resolved absolute so the loaded policy's ``source`` — and
+    therefore its digest, a content-*and-origin* identity — is stable per
+    machine regardless of how the caller spelled the workspace.
+    """
+    return Path(workspace).resolve() / REPO_POLICY_RELATIVE_PATH
+
+
+def discover_repo_policy(workspace: Path | str) -> RepoPolicy | None:
+    """Load ``<workspace>/.paa/policy.toml``; ``None`` when absent.
+
+    The implicit-discovery door: a workspace that declares no policy runs
+    unencumbered (a named absence, not an error — the operator asked for
+    no file explicitly), while a workspace whose file is broken or
+    demands an unsupported capability is *refused* — a governed tree with
+    a broken declaration never silently degrades to ungoverned.
+    """
+    path = default_repo_policy_path(workspace)
+    try:
+        return load_repo_policy(path)
+    except RepoPolicyMissing:
+        return None
+
+
+def select_repo_policy(path: Path | str) -> RepoPolicy:
+    """Load the explicitly selected policy file; absence is a refusal.
+
+    The explicit door: the operator named the file, so a missing file is
+    :class:`RepoPolicyMissing` (fail closed, named) and every other defect
+    is :class:`RepoPolicyRefusal` — exactly :func:`load_repo_policy`.
+    """
+    return load_repo_policy(path)
+
+
+def harness_identity(command: Sequence[str]) -> str:
+    """The harness identity a run's argv carries: ``argv[0]``'s basename.
+
+    The policy's ``[[harness]] identity`` names a harness, never a path
+    (the loader refuses path-shaped identities), while a recorded run is
+    launched by argv — often an absolute path. The basename is the
+    identity the two vocabularies share: ``paa record run -- claude`` and
+    ``paa record run -- /usr/local/bin/claude`` are both ``claude``.
+    """
+    return Path(command[0]).name if command else ""
+
+
+def repo_policy_binding(policy: RepoPolicy) -> dict[str, Any]:
+    """The binding block a run record and attested bundle carry.
+
+    ``source`` names where the declaration lived (the digest covers it —
+    a content-and-origin identity, so byte-identical content at two paths
+    is *two* policies), and ``digest`` is the canonical
+    :func:`repo_policy_digest`. A reviewer holding the trusted file
+    recomputes the same block and compares.
+    """
+    return {"source": str(policy.source), "digest": repo_policy_digest(policy)}
+
+
+def exclusion_matcher(
+    exclusions: Sequence[str],
+) -> Callable[[str], bool]:
+    """The path predicate the policy's exclusions declare.
+
+    Two shapes, both anchored to the workspace-relative POSIX path the
+    manifests carry: a trailing-``/`` pattern names a directory prefix
+    (``dist/`` matches ``dist`` and everything under it), anything else is
+    a :func:`fnmatch.fnmatchcase` glob over the whole path (``*.pem``
+    matches at any depth — the exclusion list bounds what evidence
+    capture may *ignore*, and a glob is not depth-limited). The loader has
+    already refused traversal-shaped entries, so the matcher can never be
+    handed a pattern that walks out of the tree.
+    """
+    patterns = tuple(exclusions)
+
+    def _excluded(posix_path: str) -> bool:
+        for pattern in patterns:
+            if pattern.endswith("/"):
+                if posix_path == pattern[:-1] or posix_path.startswith(pattern):
+                    return True
+            elif fnmatch.fnmatchcase(posix_path, pattern):
+                return True
+        return False
+
+    return _excluded
+
+
+def required_command_argv(policy: RepoPolicy, command: str) -> tuple[str, ...]:
+    """One required command's argv, split the way a shell would.
+
+    The required checks run as argv under containment — never through a
+    shell — so a declaration with shell grammar PAA cannot represent
+    (unbalanced quotes) or that splits to nothing is a *malformed
+    declaration* and is refused by name, exactly like every other defect
+    in the file.
+    """
+    try:
+        argv = shlex.split(command)
+    except ValueError as exc:
+        raise RepoPolicyRefusal(
+            [f"[tests] required command {command!r} is not splittable into an argv ({exc})"],
+            source=policy.source,
+        ) from exc
+    if not argv or any(not part for part in argv):
+        raise RepoPolicyRefusal(
+            [f"[tests] required command {command!r} splits to an empty or blank argv"],
+            source=policy.source,
+        )
+    return tuple(argv)
+
+
+def enforce_run_boundary(
+    policy: RepoPolicy,
+    *,
+    identity: str,
+    recorder_mode: str,
+    evidence_tier: str = RUNTIME_EVIDENCE_TIER,
+) -> HarnessRule:
+    """Apply the policy's run-boundary constraints; refuse violations.
+
+    The door every run enters through — ``paa record run`` and the
+    mediated harness adapters — *after* :func:`load_repo_policy` accepted
+    the file and *before* the harness spawns. Three groups are enforced
+    here, each refusal named in one collected pass:
+
+    * **harness identity** — the run's identity must be one the
+      ``[[harness]]`` allow-list declares (an undeclared harness is
+      exactly the "run the policy does not allow" case);
+    * **harness mode** — when the matching rule pins a mode, the run's
+      resolved recorder mode must be it (the file tightens, never
+      loosens; a mode the profile layer never grants is refused here
+      again, the same ceiling the loader holds);
+    * **capture tier** — the tier the runtime actually produces must be
+      the tier the policy demands: demanding a stronger one asks the
+      runtime for evidence it cannot make, a weaker one accepts evidence
+      the verifier refuses. This check compares the *runtime's* tier
+      fact, not the loader's vocabulary, so it holds even for a policy
+      object that reached this door without the loader's gate.
+
+    The required commands are validated for executability shape
+    (:func:`required_command_argv`) so a malformed declaration refuses the
+    run up front rather than failing half-way through it. Returns the
+    matching :class:`HarnessRule` (the identity the run was allowed as).
+    """
+    reasons: list[str] = []
+    if evidence_tier != policy.capture_tier:
+        reasons.append(
+            f"[capture] the policy requires evidence tier {policy.capture_tier!r}, but "
+            f"this runtime produces {evidence_tier!r} — the file cannot demand a "
+            "capture capability the runtime does not possess"
+        )
+    if recorder_mode == "bypass":
+        # [approvals] required=true — the only value a loadable policy can
+        # carry, so every governed run demands its human gates. ``bypass``
+        # is the one mode that waives them, and a waiver is exactly the
+        # authority this file cannot grant — nor can the operator's
+        # ``--mode bypass`` reach it *through* the file (the authority
+        # ceiling runs both ways).
+        reasons.append(
+            "[approvals] required=true — a policy-governed run cannot waive its "
+            "human approval gates with --mode bypass"
+        )
+    rule = next(
+        (r for r in policy.harness if r.identity == identity),
+        None,
+    )
+    if rule is None:
+        declared = ", ".join(sorted(r.identity for r in policy.harness)) or "(none)"
+        reasons.append(
+            f"[harness] the run's harness identity {identity!r} is not declared in the "
+            f"policy's allow-list ({declared}) — the run refuses rather than run "
+            "un-governed"
+        )
+    else:
+        if rule.mode is not None and rule.mode not in SUPPORTED_HARNESS_MODES:
+            reasons.append(
+                f"[harness] mode {rule.mode!r} is not one the profile layer grants "
+                f"({sorted(SUPPORTED_HARNESS_MODES)}) — the file cannot grant "
+                "authority above the profile layer's ceiling"
+            )
+        elif rule.mode is not None and rule.mode != recorder_mode:
+            reasons.append(
+                f"[harness] the policy pins mode {rule.mode!r} for {identity!r}, but "
+                f"this run resolves to {recorder_mode!r} — pass the policy's mode "
+                "(or its profile) or a different harness"
+            )
+    for command_text in policy.required_commands:
+        try:
+            required_command_argv(policy, command_text)
+        except RepoPolicyRefusal as exc:
+            reasons.extend(exc.reasons)
+    if reasons:
+        raise RepoPolicyViolation(reasons, source=policy.source)
+    return rule if rule is not None else HarnessRule(identity=identity, versions=(), mode=None)

@@ -75,6 +75,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shlex
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -88,6 +90,14 @@ from paa.attest.format import (
     verify_attestation_signature,
 )
 from paa.ledger.events import canonical_json
+from paa.ledger.repo_policy import (
+    RepoPolicy,
+    RepoPolicyMissing,
+    RepoPolicyRefusal,
+    exclusion_matcher,
+    load_repo_policy,
+    repo_policy_digest,
+)
 from paa.marketplace.signing import signing_is_secure
 
 __all__ = [
@@ -349,6 +359,108 @@ def _resolve_trust_key(trust_key: str) -> str | None:
     return str(candidate) if candidate else None
 
 
+def _policy_check(
+    parsed_sections: dict[str, dict[str, Any]],
+    trusted: RepoPolicy,
+) -> tuple[CheckResult, bool]:
+    """Grade the bundle against the trusted repository policy (issue #110).
+
+    Three bindings, each a named refusal on failure:
+
+    * **the digest door** — the signed mandate's ``repo_policy.digest``
+      must be the trusted policy's canonical digest. This is the
+      "policy changed between run and verification" check: the digest
+      covers the declaration *and where it lived*, so changed content
+      and a moved file both mismatch, by design — a bundle that names a
+      digest the trusted file does not recompute was produced under a
+      different policy than the reviewer is holding.
+    * **the required-checks door** — every ``[tests] required`` command
+      must appear in the commands or tests section as an *observed*,
+      green row (the recorder journalls each required check as a
+      boundary-witnessed command, and the bundle carries those rows).
+      Splitting the command string with :mod:`shlex` is parsing, not
+      execution — no command here runs.
+
+    The approvals group is enforced where the runtime implements it: the
+    loader's no-waiver ceiling (a file that waives the human gate is
+    refused), the run boundary's bypass refusal (a policy-governed run
+    cannot waive its gates with ``--mode bypass``), and the existing
+    ``POLICY_REJECTED`` grading of a rejected approval row. A presence
+    demand is deliberately NOT added here: the recorder's bundles carry
+    no approval rows by construction, and requiring one would be a door
+    the runtime does not possess.
+
+    Returns ``(check, violated)``: ``violated`` is ``True`` only when the
+    trusted file loaded and the *bundle* failed it — an input that was
+    itself refused is an operator error graded ``INVALID`` upstream, not
+    a policy rejection.
+    """
+    problems: list[str] = []
+    mandate = _mapping(parsed_sections.get("mandate"))
+    binding = _mapping(mandate.get("repo_policy"))
+    trusted_digest = repo_policy_digest(trusted)
+    if not binding:
+        problems.append(
+            "the bundle's mandate declares no repository policy — the run "
+            "this bundle attests was not governed by one, and the trusted "
+            "policy the verifier holds pins one"
+        )
+    else:
+        recorded_digest = str(binding.get("digest") or "")
+        if recorded_digest != trusted_digest:
+            problems.append(
+                f"the bundle's policy digest {recorded_digest[:16]}… is not the "
+                f"trusted policy's {trusted_digest[:16]}… — the policy changed "
+                "between run and verification (its content, or where the file "
+                "lives)"
+            )
+        recorded_source = str(binding.get("source") or "")
+        if recorded_source and trusted.source and Path(recorded_source) != trusted.source:
+            problems.append(
+                f"the bundle names its policy at {recorded_source}, the trusted "
+                f"file lives at {trusted.source} — the origin half of the digest"
+            )
+
+    # The required-checks door: observed green rows only.
+    rows: list[dict[str, Any]] = []
+    for section_name in ("commands", "tests"):
+        rows.extend(_rows((parsed_sections.get(section_name) or {}).get("entries")))
+    for command_text in trusted.required_commands:
+        try:
+            argv = list(shlex.split(command_text))
+        except ValueError:
+            problems.append(
+                f"the trusted policy's required command {command_text!r} is not "
+                "splittable into an argv — the file is malformed where it "
+                "matters to this door"
+            )
+            continue
+        green = any(
+            row.get("source") == "observed"
+            and row.get("command") == argv
+            and row.get("command_green") is True
+            for row in rows
+        )
+        if not green:
+            problems.append(
+                f"the required command {command_text!r} has no observed green row "
+                "in the bundle's commands/tests sections — the repository policy "
+                "declares it mandatory and nothing witnessed it passing"
+            )
+
+    if problems:
+        return CheckResult("policy", False, _summary(problems)), True
+    return (
+        CheckResult(
+            "policy",
+            True,
+            f"the bundle was produced under the trusted repository policy "
+            f"({trusted_digest[:16]}…), required checks witnessed green",
+        ),
+        False,
+    )
+
+
 def _expected_head_check(
     parsed_sections: dict[str, dict[str, Any]],
     expect_head: str,
@@ -531,21 +643,25 @@ def _derive_state(
     parsed_sections: dict[str, dict[str, Any]],
     evidence_rows: list[dict[str, Any]],
     bundle_dir: Path,
+    policy_violated: bool = False,
 ) -> str:
     """Project the checks and warnings onto the spec's §6.3 report state.
 
     The grade never exceeds the weakest required component (§3.2), so the
     precedence is the honest one: a broken byte (``INVALID``) outranks
     everything, because a policy or evidence signal in an artifact that does
-    not verify is itself untrustworthy; a recorded policy denial
-    (``POLICY_REJECTED``) is a definite negative; an unreconciled side effect
-    (``UNKNOWN_OUTCOME``) is uncertainty; missing required evidence
-    (``INCOMPLETE``) is a gap; and only an intact bundle with no caveat is
-    ``VERIFIED``. A T1-only or all-asserted run is ``VERIFIED_WITH_WARNINGS``,
-    never a bare green ``VERIFIED`` — the forbidden-failure fix.
+    not verify is itself untrustworthy; a bundle that violates the trusted
+    repository policy (``POLICY_REJECTED``, issue #110) is a definite
+    negative with an intact artifact — the bytes verify, the policy says no;
+    a recorded policy denial (``POLICY_REJECTED``) is a definite negative;
+    an unreconciled side effect (``UNKNOWN_OUTCOME``) is uncertainty;
+    missing required evidence (``INCOMPLETE``) is a gap; and only an intact
+    bundle with no caveat is ``VERIFIED``. A T1-only or all-asserted run is
+    ``VERIFIED_WITH_WARNINGS``, never a bare green ``VERIFIED`` — the
+    forbidden-failure fix.
     """
     if not ok:
-        return STATE_INVALID
+        return STATE_POLICY_REJECTED if policy_violated else STATE_INVALID
     # A recorded rejection is a policy denial the run is graded on, even
     # though the bundle is intact (the format records rejections, never
     # refuses them).
@@ -587,6 +703,7 @@ def verify_bundle(
     trust_key: str | None = None,
     workspace: Path | None = None,
     expect_head: str | None = None,
+    policy: Path | None = None,
 ) -> VerificationResult:
     """Verify one attested change bundle, offline, against its own bytes.
 
@@ -598,6 +715,21 @@ def verify_bundle(
     sha, so *a valid bundle for the wrong run is refused by name*.
     ``None`` (the default) runs no binding — the historical verdict is
     unchanged. None of the arguments reaches for a database.
+
+    ``policy`` (issue #110) is the trusted repository policy — the
+    ``.paa/policy.toml`` a reviewer holds, against which the bundle is
+    graded. It is an *explicit trusted input*, never discovered: the
+    verifier loads it with the strict loader (a refused file is a named
+    failed check, fail closed), pins the bundle to it three ways — the
+    signed mandate's ``repo_policy.digest`` must be the trusted policy's
+    canonical digest (the "policy changed between run and verification"
+    door), the policy's single trust root pins the signer like a second
+    ``--trust``, and every required command must appear as an observed
+    green row — and applies the policy's exclusions to the workspace
+    equivalence check so the comparison is like-for-like with the
+    manifests the producer captured. Loading a TOML file and splitting
+    its command strings is the whole capability this door adds: no
+    network, no command execution, no settings, no store.
     """
     checks: list[CheckResult] = []
     manifest_path = bundle_dir / "manifest.json"
@@ -871,8 +1003,42 @@ def verify_bundle(
             )
         )
 
+    # -- the trusted policy (issue #110): loaded once, before every door that
+    # -- consults it (the key pin, the policy binding, the exclusions) ------
+    trusted: RepoPolicy | None = None
+    policy_violated = False
+    if policy is not None:
+        try:
+            trusted = load_repo_policy(policy)
+        except RepoPolicyMissing as exc:
+            checks.append(
+                CheckResult(
+                    "policy",
+                    False,
+                    f"no trusted policy file at {exc.path} — an explicit policy "
+                    "input is a pin, and a missing pin is a failed check, "
+                    "never a skipped one",
+                )
+            )
+        except RepoPolicyRefusal as exc:
+            checks.append(
+                CheckResult(
+                    "policy",
+                    False,
+                    "the trusted policy file is refused: "
+                    + "; ".join(exc.reasons),
+                )
+            )
+
     # -- the key door --------------------------------------------------------
-    if trust_key is None:
+    # Every origin pin in force — the operator's ``--trust`` and, when a
+    # trusted policy is loaded, the policy's single approved trust root —
+    # must be the embedded key. Two pins that disagree with each other
+    # fail the door too: a reviewer pinning one key while the repo's
+    # policy approves another is a disagreement, not a coincidence.
+    key_problems: list[str] = []
+    pins: list[tuple[str, str]] = []
+    if trust_key is None and trusted is None:
         checks.append(
             CheckResult(
                 "key",
@@ -882,25 +1048,69 @@ def verify_bundle(
             )
         )
     else:
-        pinned = _resolve_trust_key(trust_key)
-        if pinned is None:
-            checks.append(
-                CheckResult("key", False, "could not read a public key from the pin")
-            )
-        elif pinned != claim_public:
-            checks.append(
-                CheckResult(
-                    "key",
-                    False,
-                    "embedded key is not the pinned key: intact bundle, wrong signer",
+        if trust_key is not None:
+            pinned = _resolve_trust_key(trust_key)
+            if pinned is None:
+                key_problems.append("could not read a public key from the pin")
+            else:
+                pins.append(("the --trust pin", pinned))
+        if trusted is not None:
+            # [trust] roots — the policy's approved signer, pinned exactly
+            # like --trust. Unresolvable material is a failed pin, never a
+            # skipped one (the door's own rule).
+            policy_root = _resolve_trust_key(trusted.trust_root)
+            if policy_root is None:
+                key_problems.append(
+                    "the repository policy's trust root is not a readable "
+                    "public key — the pin is refused, never skipped"
                 )
-            )
+            else:
+                pins.append(("the policy's trust root", policy_root))
+        for label, value in pins:
+            if value != claim_public:
+                key_problems.append(
+                    f"embedded key is not {label}: intact bundle, wrong signer"
+                )
+        if key_problems:
+            checks.append(CheckResult("key", False, _summary(key_problems)))
         else:
-            checks.append(CheckResult("key", True, "embedded key is the pinned key"))
+            if trusted is not None and trust_key is None:
+                checks.append(
+                    CheckResult(
+                        "key",
+                        True,
+                        "embedded key is the repository policy's approved trust "
+                        "root",
+                    )
+                )
+            elif trusted is not None:
+                checks.append(
+                    CheckResult(
+                        "key",
+                        True,
+                        "embedded key is the pinned key and the repository "
+                        "policy's approved trust root",
+                    )
+                )
+            else:
+                checks.append(CheckResult("key", True, "embedded key is the pinned key"))
+
+    # -- the policy door (issue #110): the bundle graded against the trusted
+    # -- file — digest binding, required checks, approvals ---------------------
+    if policy is not None and trusted is not None:
+        policy_check, policy_violated = _policy_check(parsed_sections, trusted)
+        checks.append(policy_check)
 
     # -- the workspace door (optional) ---------------------------------------
     if workspace is not None:
-        checks.append(_workspace_check(bundle_dir, sections_declared, workspace))
+        # The policy's exclusions apply here too (issue #110): the producer
+        # captured both manifests under the predicate, so the reviewer's
+        # checkout walk must filter the same paths or every excluded file
+        # reads as drift.
+        exclude = exclusion_matcher(trusted.exclusions) if trusted is not None else None
+        checks.append(
+            _workspace_check(bundle_dir, sections_declared, workspace, exclude=exclude)
+        )
 
     # -- the consistency door: evidence bound to the attested identity -------
     checks.append(_consistency_check(bundle_dir, parsed_sections, evidence_rows))
@@ -967,6 +1177,7 @@ def verify_bundle(
         parsed_sections,
         evidence_rows,
         bundle_dir,
+        policy_violated=policy_violated,
     )
     return VerificationResult(
         ok=ok,
@@ -997,9 +1208,18 @@ def read_section(bundle_dir: Path, sha256: str) -> dict[str, Any] | None:
 
 
 def _workspace_check(
-    bundle_dir: Path, sections_declared: list[tuple[str, str]], workspace: Path
+    bundle_dir: Path,
+    sections_declared: list[tuple[str, str]],
+    workspace: Path,
+    exclude: Callable[[str], bool] | None = None,
 ) -> CheckResult:
-    """Recompute the workspace manifest and compare it to the attested one."""
+    """Recompute the workspace manifest and compare it to the attested one.
+
+    ``exclude`` (issue #110) applies the trusted policy's exclusion
+    predicate to the reviewer's own walk — the producer captured the
+    attested manifest under the same filter, so comparing like-for-like
+    is the only honest comparison.
+    """
     diff_sha = next((d for n, d in sections_declared if n == "diff"), "")
     _, diff_section, problem = _load_section(bundle_dir, diff_sha)
     if diff_section is None:
@@ -1035,7 +1255,7 @@ def _workspace_check(
                 False,
                 "workspace could not be walked (the path is not a directory)",
             )
-        current = snapshot_manifest(workspace.resolve()).by_path()
+        current = snapshot_manifest(workspace.resolve(), exclude=exclude).by_path()
     except (OSError, ValueError, TypeError) as exc:
         return CheckResult(
             "workspace", False, f"workspace could not be walked ({type(exc).__name__})"

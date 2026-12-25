@@ -56,7 +56,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -608,6 +608,8 @@ def build_bundle(
     observed_command_rows: Iterable[Mapping[str, Any]] = (),
     approvals: Iterable[Approval] = (),
     isolation: Mapping[str, Any] | None = None,
+    repo_policy: Mapping[str, Any] | None = None,
+    manifest_exclude: Callable[[str], bool] | None = None,
     key: KeyFile,
 ) -> BuildResult:
     """Build one attested change bundle at ``out_dir``.
@@ -634,6 +636,16 @@ def build_bundle(
     instead of inferring it from a log line. When omitted (the standalone
     ``paa attest`` path, which runs no process), the key is absent — a
     golden shape is never widened with a null.
+
+    Issue #110 adds the repository-policy wiring over the same additive
+    discipline: ``repo_policy`` (the ``{"source", "digest"}`` binding
+    block) rides the signed mandate section so a reviewer's
+    ``paa verify --policy`` door can bind the bundle to the policy that
+    governed the run, and ``manifest_exclude`` (the policy's exclusion
+    predicate) bounds what the diff manifest captures — the same
+    predicate the run's observe bundle applied, so the two manifests a
+    reviewer cross-checks stay like-for-like. Both absent by default;
+    the standalone ``paa attest`` path never widens its golden shape.
     """
     from paa.config import get_settings
     from paa.ledger.mandate import explicit_mandate
@@ -867,7 +879,11 @@ def build_bundle(
     # reviewer can check a clean checkout against the attestation. .git
     # is skipped by the walker (the observe bundle's own rule) because
     # git's churn is the git block's business, not the content manifest's.
-    snapshot = snapshot_manifest(workspace)
+    # ``manifest_exclude`` (issue #110) applies the repository policy's
+    # exclusion predicate — the same filter the run's observe bundle
+    # applied, so the two manifests the consistency door cross-checks
+    # count the same tree.
+    snapshot = snapshot_manifest(workspace, exclude=manifest_exclude)
     git_facts = _git_facts(workspace, diff_since)
 
     mandate_section: dict[str, Any] = {
@@ -882,6 +898,15 @@ def build_bundle(
         # digests and the chain, not the mandate's key set, so an older
         # verifier still verifies this bundle.
         mandate_section["isolation"] = _isolation_payload(isolation)
+    if repo_policy is not None:
+        # Issue #110: the repository-policy binding rides the signed
+        # mandate section the same additive way — the source names where
+        # the declaration lived, the digest is the canonical
+        # content-and-origin identity, and a verifier holding the trusted
+        # file recomputes and compares (the "policy changed between run and
+        # verification" door). A relabel needs a re-sign, like every row
+        # inside the sections.
+        mandate_section["repo_policy"] = dict(repo_policy)
 
     sections: dict[str, dict[str, Any]] = {
         "mandate": mandate_section,

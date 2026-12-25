@@ -91,6 +91,11 @@ from paa.evals.scoring import (
 )
 from paa.evals.tasks import EvalError, EvalTask
 from paa.ledger.events import LedgerEvent, canonical_json
+from paa.ledger.repo_policy import (
+    RUNTIME_EVIDENCE_TIER,
+    discover_repo_policy,
+    enforce_run_boundary,
+)
 from paa.ledger.store import LedgerStore
 from paa.observe.bundle import ManifestDiff, snapshot_manifest
 from paa.observe.observer import ObserverCore
@@ -648,11 +653,28 @@ class EvalRunner:
             env.setdefault("PAA_HOME", str(self._home))
 
             if adapter.uses_recorder:
+                # The repository policy (issue #110) governs the mediated
+                # adapter path exactly as it governs ``paa record run``:
+                # discovered in the pair's workspace (a task fixture may
+                # carry one), validated and enforced at the boundary — the
+                # adapter's registered id is the harness identity here — and
+                # handed to the recorder for the close-time constraints. A
+                # refusal is a scored row (the existing PaaError path), not a
+                # crash that costs the matrix its other rows.
+                repo_pol = discover_repo_policy(workspace)
+                if repo_pol is not None:
+                    enforce_run_boundary(
+                        repo_pol,
+                        identity=adapter.harness_id,
+                        recorder_mode=self._policy.mode,
+                        evidence_tier=RUNTIME_EVIDENCE_TIER,
+                    )
                 outcome = await RecorderCore(self._sandbox, home=self._home).record(
                     command,
                     workspace=workspace,
                     timeout_s=subject_timeout_s,
                     policy=self._policy,
+                    repo_policy=repo_pol,
                     child_env=env,
                     goal=task.intent,
                     quiet=True,
