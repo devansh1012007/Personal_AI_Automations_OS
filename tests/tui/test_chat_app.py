@@ -1243,6 +1243,99 @@ async def test_escape_clears_the_pending_indicator(
 
 
 # ---------------------------------------------------------------------------
+# Issue #57: the status row. The loop fires each phase from the code point
+# its ledger row lands on; the row above the composer names the phase live
+# and empties at every terminal exit. Both tests pin the static path: they
+# set animation_level == "none" (the a11y setting), so the rendered form is
+# the deterministic "… label" — the animated braille path is pinned by
+# tests/tui/test_widgets.py's spinner tests, which watch the frames directly.
+# ---------------------------------------------------------------------------
+
+
+async def test_the_status_row_names_the_live_phase_and_clears_on_completion(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """During the model call the row says what the turn is doing."""
+    wiring = ChatWiring.from_parts(
+        ledger=ledger,
+        db=db,
+        creator=MemoryCreator(db),
+        settings=ChatSettings(),
+        signals=SignalRepository(db, ContentAddressedStore(tmp_path / "cold")),
+        home=paa_home,
+        permission_mode=PermissionMode.ASK,
+        model=_ParkedModel(delay=0.3),
+    )
+    app = ChatApp(wiring)
+    app.animation_level = "none"
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+
+        await app.send_turn("hello status")
+        line = chat.status_line
+        # The parked model parks inside facade.think, so by the time the
+        # first delta could land the row names the phase the turn sits in;
+        # retrieving and consulting context fire first, within milliseconds.
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if line.render().plain == "… thinking":
+                break
+        assert line.render().plain == "… thinking"
+
+        turn_task = app._turn_task
+        assert turn_task is not None
+        await asyncio.wait_for(turn_task, timeout=_TURN_TIMEOUT_SECONDS)
+        assert line.render().plain == ""
+        assert line.auto_refresh is None
+
+
+async def test_escape_clears_the_status_row(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """Esc mid-turn stops the turn and leaves no phase line dangling."""
+    wiring = ChatWiring.from_parts(
+        ledger=ledger,
+        db=db,
+        creator=MemoryCreator(db),
+        settings=ChatSettings(),
+        signals=SignalRepository(db, ContentAddressedStore(tmp_path / "cold")),
+        home=paa_home,
+        permission_mode=PermissionMode.ASK,
+        model=_ParkedModel(delay=30.0),
+    )
+    app = ChatApp(wiring)
+    app.animation_level = "none"
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+
+        await app.send_turn("hello cancel status")
+        line = chat.status_line
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if line.render().plain == "… thinking":
+                break
+        assert line.render().plain == "… thinking"
+
+        await pilot.press("escape")
+        turn_task = app._turn_task
+        assert turn_task is not None
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if turn_task.done():
+                break
+        assert turn_task.done()
+        assert line.render().plain == ""
+        assert line.auto_refresh is None
+
+
+# ---------------------------------------------------------------------------
 # Issue #124: the palette and the slash set are one command table. The
 # palette's slash surface must equal SLASH_COMMANDS (so Ctrl+P can discover
 # /model — the recovery move when the breaker is open), and /quit must honor

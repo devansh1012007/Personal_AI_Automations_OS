@@ -34,6 +34,7 @@ import io
 import uuid
 from bisect import bisect_right
 from dataclasses import dataclass
+from time import time
 from typing import TYPE_CHECKING, Any, Final
 
 from rich.console import Console, ConsoleDimensions, ConsoleOptions
@@ -65,6 +66,8 @@ from paa.tui.chat.render import (
 _NO_STYLE: Final = Style()
 
 if TYPE_CHECKING:
+    from textual.app import RenderResult
+
     from paa.chat.session import ChatSessionRecord
 
 __all__ = [
@@ -73,6 +76,7 @@ __all__ = [
     "MemoryRail",
     "RailFact",
     "SessionCard",
+    "StatusLine",
     "sanitize",
 ]
 
@@ -187,6 +191,79 @@ class ChatHeader(Static):
                 f"policy:{policy_mode}"
             )
         )
+
+
+# ---------------------------------------------------------------------------
+# The live status row — one dim line under the transcript (issue #57)
+# ---------------------------------------------------------------------------
+
+#: The spinner's frame sequence — the braille "dots turning" cycle every
+#: terminal font ships. Textual 8.2.8 has no ``Spinner`` widget; its closest
+#: stock piece (``LoadingIndicator``) is a full-size overlay that intercepts
+#: every input event it sees, so the row animates these frames itself through
+#: the widget's own ``auto_refresh`` — the same "no new dependency" rule a
+#: stock spinner would have served, in one height-1 row instead of an overlay.
+_SPINNER_FRAMES: Final = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+#: One frame every eighth of a second — indistinguishable from smooth at
+#: reading distance at a fraction of ``LoadingIndicator``'s 16 Hz clock.
+_SPINNER_INTERVAL: Final = 1 / 8
+
+
+class StatusLine(Widget):
+    """The live status row: the current turn phase, one dim animated line.
+
+    The row is the TUI's half of the status channel (issue #57): while a
+    turn runs it shows the phase the loop just fired (``⠙ running skill
+    greeter`` — :func:`paa.chat.status.format_phase` supplies the wording);
+    between turns it renders nothing. The row itself keeps its height-1 box
+    in *every* state — an appearing row would shove the transcript and the
+    composer around at turn start, and the composer jump is the exact
+    "Enter looks dead" signal the input fixes removed.
+
+    Animation runs on the widget's own ``auto_refresh`` clock and stops the
+    moment the row empties, so an idle chat repaints nothing. A terminal
+    with animations off (``animation_level == "none"`` — the accessibility
+    setting; headless test runs default to ``"full"`` like any terminal)
+    gets the phase alone with a static ``…`` prefix — the label, never a
+    frame that pretends to move.
+    """
+
+    DEFAULT_CSS = """
+    StatusLine { height: 1; padding: 0 1; color: $text-muted; }
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._label: str | None = None
+        self._started: float = 0.0
+
+    def set_status(self, label: str) -> None:
+        """Show one phase line and (re)start the animation clock."""
+        if self._label == label and self.auto_refresh is not None:
+            return
+        self._label = label
+        self._started = time()
+        self.auto_refresh = None if self.app.animation_level == "none" else _SPINNER_INTERVAL
+        self.refresh()
+
+    def clear(self) -> None:
+        """Empty the row — the turn is over, nothing may linger."""
+        if self._label is None and self.auto_refresh is None:
+            return
+        self._label = None
+        self.auto_refresh = None
+        self.refresh()
+
+    def render(self) -> RenderResult:
+        label = self._label
+        if label is None:
+            return Text("")
+        if self.app.animation_level == "none":
+            return Text(f"… {label}")
+        elapsed = time() - self._started
+        frame = _SPINNER_FRAMES[int(elapsed / _SPINNER_INTERVAL) % len(_SPINNER_FRAMES)]
+        return Text(f"{frame} {label}")
 
 
 # ---------------------------------------------------------------------------
