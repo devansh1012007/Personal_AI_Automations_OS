@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from paa.tui.theme import (
+    BUILTIN_THEME_NAMES,
     BUILTIN_THEMES,
     DEFAULT_THEME,
     LIGHT_THEME,
@@ -196,7 +197,10 @@ class TestSurfaceGrammar:
 class TestResolve:
     """The door's one lookup: builtins, user files, and the precedence."""
 
-    def test_the_three_builtins_resolve(self) -> None:
+    def test_every_builtin_resolves(self) -> None:
+        # The #61 additions resolve like the three the roadmap shipped —
+        # identity, not equality: the resolved object is the builtin the
+        # surfaces render through.
         for name, theme in BUILTIN_THEMES.items():
             assert resolve_theme(name) is theme
 
@@ -251,6 +255,9 @@ class TestResolve:
             "default",
             "high-contrast",
             "light",
+            "dracula",
+            "paper",
+            "solarized-dark",
             "alpha",
             "zeta",
         ]
@@ -261,12 +268,15 @@ class TestResolve:
             "default",
             "high-contrast",
             "light",
+            "dracula",
+            "paper",
+            "solarized-dark",
             "alpha",
             "zeta",
         ]
 
     def test_theme_names_without_a_home_is_the_builtins(self) -> None:
-        assert theme_names(None) == ["default", "high-contrast", "light"]
+        assert theme_names(None) == list(BUILTIN_THEME_NAMES)
 
     def test_resolving_never_widens_the_model(self, tmp_path: Path) -> None:
         """Whatever the source, the resolved object is the same closed

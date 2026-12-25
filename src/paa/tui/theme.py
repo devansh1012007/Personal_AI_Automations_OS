@@ -65,6 +65,23 @@ The three builtin themes ship as complete data tables:
     used by default are palette-rendered, and several (``white`` text,
     ``bright_green``) are near-invisible on light terminals.
 
+The #61 additions (each still a complete table, every family kept — only
+the rendering moves, never what is shown):
+
+``dracula``
+    A vivid dark palette: saturated accents against a deep background —
+    the loudest version of the default's terminal assumption.
+
+``paper``
+    The second light palette: ink on warm paper — the same families as
+    ``light`` shifted to their warm, earthy end (teal over cyan, amber
+    over gold, olive over green).
+
+``solarized-dark``
+    The Solarized palette on its dark base: muted, low-glare accents —
+    Solarized's own design goal is contrast against its base tones, not
+    extra hue separation.
+
 This module imports neither Textual nor any TUI widget: a theme is pure
 data, so the CLI door can resolve ``--theme`` before the runtime is
 built (and on an install without the ``[tui]`` extra) exactly the way
@@ -90,8 +107,11 @@ __all__ = [
     "BUILTIN_THEMES",
     "BUILTIN_THEME_NAMES",
     "DEFAULT_THEME",
+    "DRACULA_THEME",
     "HIGH_CONTRAST_THEME",
     "LIGHT_THEME",
+    "PAPER_THEME",
+    "SOLARIZED_DARK_THEME",
     "THEMES_DIR_NAME",
     "TOKEN_KINDS",
     "Theme",
@@ -355,23 +375,170 @@ LIGHT_THEME: Final[Theme] = _theme(
     },
 )
 
-#: The builtin set, by name — the small shipped palette the roadmap names
-#: (default, high-contrast, light). A per-user file with a builtin's name
+#: The paper builtin — the second light palette: ink on warm paper.
+#: The same semantic hue families as ``light``, each shifted to the warm,
+#: earthy end of its family (teal over cyan, amber over gold, olive over
+#: green), for operators who read ``light`` as cold. The doctrine is the
+#: module's own: the families — and therefore the meanings — are
+#: identical to every other builtin; only the temperature moved.
+PAPER_THEME: Final[Theme] = _theme(
+    "paper",
+    {
+        # chat — the same families, warmed, darkened for a white background
+        "chat.memory": "#0f766e",
+        "chat.trust": "#b45309",
+        "chat.denial": "#9f1239",
+        "chat.session": "#6b21a8",
+        "chat.success": "#3f6212",
+        "chat.muted": "#57534e",
+        "chat.surface": "#0000000f",  # a dark wash on a light terminal
+        # dashboard phases — truecolour, one dark warm hue per family
+        "dashboard.phase.created": "#57534e",
+        "dashboard.phase.queued": "#0f766e",
+        "dashboard.phase.hydrating": "#0f766e",
+        "dashboard.phase.planning": "#b45309",
+        "dashboard.phase.policy_review": "#b45309",
+        "dashboard.phase.executing": "#3f6212",
+        "dashboard.phase.validating": "#3f6212",
+        "dashboard.phase.awaiting_human": "#6b21a8",
+        "dashboard.phase.committed": "bold #3f6212",
+        "dashboard.phase.failed": "#9f1239",
+        "dashboard.phase.blocked": "bold #9f1239",
+        "dashboard.phase.rolled_back": "#9f1239",
+        "dashboard.phase.abandoned": "dim #9f1239",
+        "dashboard.phase.unknown": "#292524",
+        # dashboard chrome
+        "dashboard.border": "#0f766e",
+        "dashboard.header": "bold #0f766e",
+        "dashboard.accent": "#0f766e",
+        "dashboard.text": "#292524",
+        "dashboard.muted": "#57534e",
+        "dashboard.hint": "#b45309",
+        "dashboard.empty": "dim italic",
+        "dashboard.outcome.ok": "#3f6212",
+        "dashboard.outcome.pending": "#b45309",
+        "dashboard.error": "#9f1239",
+        "dashboard.success": "#3f6212",
+    },
+)
+
+#: The solarized-dark builtin — the Solarized palette on its dark base:
+#: muted, low-glare accents for the same terminal assumption the default
+#: makes (issue #61's "more themes" ask). Hue families unchanged — memory
+#: stays cyan, trust yellow, denial red, session violet, success green —
+#: Solarized's own design goal is contrast against its base tones, not
+#: extra hue separation, so the glyphs still carry the meaning alone.
+SOLARIZED_DARK_THEME: Final[Theme] = _theme(
+    "solarized-dark",
+    {
+        # chat — Solarized's hues, every family kept
+        "chat.memory": "#2aa198",
+        "chat.trust": "#b58900",
+        "chat.denial": "#dc322f",
+        "chat.session": "#6c71c4",
+        "chat.success": "#859900",
+        "chat.muted": "#586e75",
+        "chat.surface": "#eee8d50f",  # base2's warm wash, translucent
+        # dashboard phases — one Solarized hue per family
+        "dashboard.phase.created": "#586e75",
+        "dashboard.phase.queued": "#2aa198",
+        "dashboard.phase.hydrating": "#2aa198",
+        "dashboard.phase.planning": "#b58900",
+        "dashboard.phase.policy_review": "#b58900",
+        "dashboard.phase.executing": "#859900",
+        "dashboard.phase.validating": "#859900",
+        "dashboard.phase.awaiting_human": "#6c71c4",
+        "dashboard.phase.committed": "bold #859900",
+        "dashboard.phase.failed": "#dc322f",
+        "dashboard.phase.blocked": "bold #dc322f",
+        "dashboard.phase.rolled_back": "#dc322f",
+        "dashboard.phase.abandoned": "dim #dc322f",
+        "dashboard.phase.unknown": "#93a1a1",
+        # dashboard chrome
+        "dashboard.border": "#2aa198",
+        "dashboard.header": "bold #2aa198",
+        "dashboard.accent": "#2aa198",
+        "dashboard.text": "#93a1a1",
+        "dashboard.muted": "#586e75",
+        "dashboard.hint": "#b58900",
+        "dashboard.empty": "dim italic",
+        "dashboard.outcome.ok": "#859900",
+        "dashboard.outcome.pending": "#b58900",
+        "dashboard.error": "#dc322f",
+        "dashboard.success": "#859900",
+    },
+)
+
+#: The dracula builtin — a vivid dark palette: saturated accents against
+#: a deep background, for operators who want the *loudest* version of the
+#: default's terminal assumption. Families unchanged (cyan/orange/red/
+#: purple/green); nothing about what is shown moves — only how it reads.
+DRACULA_THEME: Final[Theme] = _theme(
+    "dracula",
+    {
+        # chat — Dracula's hues, every family kept
+        "chat.memory": "#8be9fd",
+        "chat.trust": "#ffb86c",
+        "chat.denial": "#ff5555",
+        "chat.session": "#bd93f9",
+        "chat.success": "#50fa7b",
+        "chat.muted": "#6272a4",
+        "chat.surface": "#f8f8f20f",  # the foreground's own light wash
+        # dashboard phases — one Dracula hue per family
+        "dashboard.phase.created": "#6272a4",
+        "dashboard.phase.queued": "#8be9fd",
+        "dashboard.phase.hydrating": "#8be9fd",
+        "dashboard.phase.planning": "#ffb86c",
+        "dashboard.phase.policy_review": "#ffb86c",
+        "dashboard.phase.executing": "#50fa7b",
+        "dashboard.phase.validating": "#50fa7b",
+        "dashboard.phase.awaiting_human": "#bd93f9",
+        "dashboard.phase.committed": "bold #50fa7b",
+        "dashboard.phase.failed": "#ff5555",
+        "dashboard.phase.blocked": "bold #ff5555",
+        "dashboard.phase.rolled_back": "#ff5555",
+        "dashboard.phase.abandoned": "dim #ff5555",
+        "dashboard.phase.unknown": "#f8f8f2",
+        # dashboard chrome
+        "dashboard.border": "#8be9fd",
+        "dashboard.header": "bold #8be9fd",
+        "dashboard.accent": "#8be9fd",
+        "dashboard.text": "#f8f8f2",
+        "dashboard.muted": "#6272a4",
+        "dashboard.hint": "#ffb86c",
+        "dashboard.empty": "dim italic",
+        "dashboard.outcome.ok": "#50fa7b",
+        "dashboard.outcome.pending": "#ffb86c",
+        "dashboard.error": "#ff5555",
+        "dashboard.success": "#50fa7b",
+    },
+)
+
+#: The builtin set, by name — the shipped palette the roadmap named
+#: (default, high-contrast, light) plus the #61 additions (dracula, paper,
+#: solarized-dark). A per-user file with a builtin's name
 #: overrides it (see :func:`resolve_theme` for the precedence decision).
 BUILTIN_THEMES: Final[Mapping[str, Theme]] = MappingProxyType(
     {
         DEFAULT_THEME.name: DEFAULT_THEME,
         HIGH_CONTRAST_THEME.name: HIGH_CONTRAST_THEME,
         LIGHT_THEME.name: LIGHT_THEME,
+        DRACULA_THEME.name: DRACULA_THEME,
+        PAPER_THEME.name: PAPER_THEME,
+        SOLARIZED_DARK_THEME.name: SOLARIZED_DARK_THEME,
     }
 )
 
 #: The builtin names in their documented order (refusal messages read
 #: this, so the order is stable and hand-chosen, not dict-iteration luck).
+#: The three shipped first, then the #61 additions alphabetically.
 BUILTIN_THEME_NAMES: Final[tuple[str, ...]] = (
     DEFAULT_THEME.name,
     HIGH_CONTRAST_THEME.name,
     LIGHT_THEME.name,
+    DRACULA_THEME.name,
+    PAPER_THEME.name,
+    SOLARIZED_DARK_THEME.name,
 )
 
 
