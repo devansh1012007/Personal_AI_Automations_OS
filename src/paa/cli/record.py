@@ -220,6 +220,14 @@ def record_run(
         "auto-approve), auto (the existing recorded denial). Default: unset "
         "— asks resolve to the recorded denial exactly as before.",
     ),
+    repo_policy_path: Path | None = typer.Option(
+        None,
+        "--repo-policy",
+        help="The repository policy file governing this run (.paa/policy.toml "
+        "shape). Default: discovered at <workspace>/.paa/policy.toml — absent "
+        "means no policy in force; a discovered-but-broken file refuses the "
+        "run (fail closed). Explicitly naming a missing file also refuses.",
+    ),
 ) -> None:
     """Record one harness session: contained, journalled, attested at close."""
     from paa.config import get_settings
@@ -320,6 +328,46 @@ def record_run(
             raise typer.Exit(2)
         recorder_mode = mode
 
+    # The repository policy (issue #110) — loaded and validated ONCE, at
+    # the run boundary, before any harness spawns. Discovery is the
+    # default: ``<workspace>/.paa/policy.toml``; an absent file means no
+    # policy in force (the run continues unencumbered), while a file that
+    # exists but is malformed or demands an unsupported capability refuses
+    # the whole run, naming every reason — a governed tree never silently
+    # degrades to ungoverned. ``--repo-policy`` is the explicit door: the
+    # operator named the file, so a missing one is a refusal too.
+    from paa.ledger.repo_policy import (
+        RUNTIME_EVIDENCE_TIER,
+        discover_repo_policy,
+        enforce_run_boundary,
+        harness_identity,
+        select_repo_policy,
+    )
+
+    try:
+        repo_pol = (
+            select_repo_policy(repo_policy_path)
+            if repo_policy_path is not None
+            else discover_repo_policy(workspace)
+        )
+        if repo_pol is not None:
+            enforce_run_boundary(
+                repo_pol,
+                identity=harness_identity(command),
+                recorder_mode=recorder_mode,
+                evidence_tier=RUNTIME_EVIDENCE_TIER,
+            )
+    except PaaError as exc:
+        console.print(
+            f"[red]record refused:[/red] {rich.markup.escape(exc.message)}"
+        )
+        # The policy refusals collect every reason in one pass; the door
+        # prints them all — an operator fixes the file (or the run's flags)
+        # once, not once per retry.
+        for reason in exc.details.get("reasons") or []:
+            console.print(f"[red]-[/red] {rich.markup.escape(str(reason))}")
+        raise typer.Exit(2) from None
+
     async def _run() -> RecordOutcome:
         from paa.sandbox import ProcessSandboxRefused
 
@@ -365,6 +413,7 @@ def record_run(
             ),
             child_env=child_env,
             goal=goal,
+            repo_policy=repo_pol,
             attest=not no_attest,
             # ``--json`` is a machine door: the relayed harness output
             # would corrupt the payload, and the artifacts carry the

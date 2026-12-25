@@ -32,7 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -111,12 +111,22 @@ class FileFacts:
 _MANIFEST_SKIP_DIRS = frozenset({".git"})
 
 
-def snapshot_manifest(root: Path) -> ManifestSnapshot:
+def snapshot_manifest(
+    root: Path, *, exclude: Callable[[str], bool] | None = None
+) -> ManifestSnapshot:
     """Walk ``root`` and record every regular file's content identity.
 
     Symlinks are recorded as their own fact (path + the link text is
     *not* followed — the sandbox's own workspace rule) and sockets/FIFOs
     are skipped: the manifest is about files a diff can speak for.
+
+    ``exclude`` (issue #110) is the repository policy's exclusion
+    predicate over the workspace-relative POSIX path — the paths the
+    operator declared out of scope for evidence capture are skipped the
+    way ``.git`` always has been, so both the observe manifest and the
+    attested diff manifest (the two captures a reviewer compares) stay
+    like-for-like under the same filter. ``None`` (the default) is the
+    historical unfiltered walk — no caller changes behaviour.
 
     The walk is tolerant, and it says where it was not: an entry that
     cannot be stat'ed or hashed (a root-owned file a container child
@@ -132,6 +142,9 @@ def snapshot_manifest(root: Path) -> ManifestSnapshot:
     for path in sorted(root.rglob("*")):
         rel = path.relative_to(root)
         if any(part in _MANIFEST_SKIP_DIRS for part in rel.parts):
+            continue
+        posix = rel.as_posix()
+        if exclude is not None and exclude(posix):
             continue
         try:
             if path.is_symlink():
