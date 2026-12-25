@@ -405,6 +405,105 @@ class TestSchemaValidationIntegrity:
             await rt.close()
 
 
+class TestRejectionReasonIntegrity:
+    """Issue #205's repro class, through the real composition root.
+
+    A plan step that writes a file and prints nothing is refused by the
+    honest empty-artifact rule ("a gate that checked nothing has not passed
+    anything") — deliberately, and unchanged here. What #205 reported is that
+    the refusal left no reason anywhere: the ledger recorded a bare
+    ``FAIL_REJECT_RETRY`` per attempt while the file stood on disk. The
+    refusal's accounting (the engine's skip reasons) must now survive every
+    boundary between the engine and the ledger.
+    """
+
+    async def test_a_silent_mutating_step_records_its_refusal_reason(
+        self, build_runtime: Any, tmp_path: Any
+    ) -> None:
+        import json
+        from pathlib import Path
+
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        model = ScriptedModel(
+            steps=[
+                {
+                    "index": 0,
+                    "action": "create api-marker.txt containing 'api works'",
+                    "agent": "worker",
+                    "mutates": True,
+                    # stdout-less on purpose: the whole point of the repro is
+                    # a step whose side effect is the file, not the print.
+                    "command": [
+                        "python3",
+                        "-c",
+                        "open('api-marker.txt', 'w').write('api works')",
+                    ],
+                }
+            ]
+        )
+        rt = await build_runtime(model=model)
+        try:
+            cid = await rt.submit(
+                "Create a file named api-marker.txt containing exactly "
+                "'api works' in the workspace root.",
+                workspace_path=str(workspace),
+            )
+            # The repro's original form parked this task first: the goal
+            # names a dotted artifact, which the keyword expander promoted
+            # to a required memory slot — a vacancy empty memory could
+            # never fill — so the context-density gate opened and a human
+            # approved it before the drive continued. That park was the
+            # #207 bug (PR #230, synced into this branch by the main
+            # merges): since the fix the expander infers slots only from
+            # snake_case tokens — a predicate's one resolvable shape — so
+            # "api-marker.txt" stays a search term and the density gate
+            # never opens. The drive now runs straight to its terminal
+            # verdict, and the point under test is unchanged: every
+            # refusal on that drive has to carry its recorded reason.
+            first = await rt.run(cid)
+            # The honest-artifact rule still refuses the stdout-less step
+            # (Stage 2's policy question is deliberately open); the FAILED
+            # phase documents the not-fixed half of the issue honestly.
+            assert first.phase is TaskPhase.FAILED
+
+            # Terminal is idempotent: the second run returns the same
+            # verdict without re-executing anything (no model call) or
+            # re-emitting anything (no new ledger row).
+            events_after_first = await rt.ledger.read_correlation(cid)
+            calls_after_first = model.call_count
+            outcome = await rt.run(cid)
+            assert outcome.phase is TaskPhase.FAILED
+            assert await rt.ledger.read_correlation(cid) == events_after_first
+            assert model.call_count == calls_after_first
+
+            events = await rt.ledger.read_correlation(cid)
+            failures = [
+                e for e in events if e.event_type is EventType.VALIDATION_FAILED
+            ]
+            critiques = [
+                e for e in events if e.event_type is EventType.CRITIQUE_CONCLUDED
+            ]
+            assert len(failures) == 3, "expected the three-attempt budget"
+            assert len(critiques) == 3
+            for event in failures + critiques:
+                assert event.payload["verdict"] == "FAIL_REJECT_RETRY"
+                assert event.payload["source"] == "deterministic"
+                assert event.payload["findings"], "the rejection carried no reason"
+                blob = json.dumps(event.payload["findings"])
+                assert "no checks ran" in blob
+            for event in failures:
+                assert event.payload["step_index"] == 0
+                blob = json.dumps(event.payload["findings"])
+                assert "artifact contains no patch" in blob
+
+            # The side effect the issue complained about: correct on disk.
+            marker = Path(workspace) / "api-marker.txt"
+            assert marker.read_text() == "api works"
+        finally:
+            await rt.close()
+
+
 class TestZeroNetworkPosture:
     """DoD 4: the stack runs without egress. Proven as posture, not packet
     capture — the deep escalation test lives in tests/models."""
