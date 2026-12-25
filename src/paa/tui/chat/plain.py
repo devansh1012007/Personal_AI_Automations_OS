@@ -632,6 +632,7 @@ class PlainChat:
             result = await self._wiring.service.send(
                 session_id, text, on_delta=sink, on_status=on_status
             )
+
         except asyncio.CancelledError:
             raise  # the service already recorded CHAT_TURN_CANCELLED, shielded
         except Exception:

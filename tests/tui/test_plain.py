@@ -238,6 +238,8 @@ class _HealedByNewService:
             signal_ids=(),
             tokens_consumed=1,
             bundle_tokens=0,
+            skill_calls=(),
+            skill_outcomes=(),
             token_ceiling=0,
         )
 
@@ -395,6 +397,8 @@ class _StreamShapeService:
             signal_ids=(),
             tokens_consumed=1,
             bundle_tokens=0,
+            skill_calls=(),
+            skill_outcomes=(),
             token_ceiling=0,
         )
 
@@ -478,6 +482,8 @@ class _PhaseFiringService:
             signal_ids=(),
             tokens_consumed=1,
             bundle_tokens=0,
+            skill_calls=(),
+            skill_outcomes=(),
             token_ceiling=0,
         )
 
@@ -704,7 +710,9 @@ def _turn_result(fact_id: str) -> SimpleNamespace:
         recalled_fact_ids=(fact_id,),
         signal_ids=(),
         bundle_tokens=0,
-        token_ceiling=0,
+        skill_calls=(),
+            skill_outcomes=(),
+            token_ceiling=0,
     )
 
 
@@ -984,7 +992,9 @@ class _NamingService:
     async def list_sessions(self) -> list[Any]:
         return []
 
-    async def send(self, session_id: Any, text: str, on_delta: Any = None) -> Any:
+    async def send(
+        self, session_id: Any, text: str, on_delta: Any = None, on_status: Any = None
+    ) -> Any:
         if on_delta is not None:
             await on_delta(f"echo: {text}")
         # The real service names the session on THIS turn only; the fake
@@ -1002,6 +1012,8 @@ class _NamingService:
             signal_ids=(),
             tokens_consumed=1,
             bundle_tokens=0,
+            skill_calls=(),
+            skill_outcomes=(),
             token_ceiling=0,
             session_name=named_this_turn,
         )
