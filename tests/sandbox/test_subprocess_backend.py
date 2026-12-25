@@ -811,7 +811,16 @@ class TestCollectKeepsTheCapturedPrefix:
 
         assert result.exit_code == 0
         assert "diagnostic-before-exit" in result.stderr
-        assert result.truncated_output is True
+        # The truncation flag is the drain's own word about the capture's
+        # completeness, and the two platforms answer it differently: on
+        # POSIX the setsid'd grandchild escapes the dead-root reaper and
+        # holds the stderr write end open past the drain bound, so the
+        # timeout marks the capture incomplete; on Windows the write end
+        # is not the grandchild's to hold (handles are not inherited by
+        # default there), so the drain sees EOF and the capture is whole.
+        # The regression this test pins — the diagnostic must survive —
+        # holds on both platforms either way.
+        assert result.truncated_output is (os.name == "posix")
         # The escaped grandchild still owns the pipe write ends the abandoned
         # readers stopped consuming; wait it out (it sleeps ~1 s) so the
         # transports see EOF before this loop closes.

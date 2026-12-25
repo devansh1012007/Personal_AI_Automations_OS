@@ -63,7 +63,16 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
-console = Console()
+# Redirected stdout (the CLI test runner, CI pipes) has no console mode for
+# rich's VT probe to read, so a Windows build misdetects it as a "legacy
+# console" and reports one cell less than the real width — 79 instead of 80
+# under the test runner. A rendered table then re-flows differently than on
+# every other platform (the runs table's model column loses the cell that
+# holds ``test-mo…``); opting out of the legacy compensation keeps non-tty
+# output at the same 80 cells everywhere, while real terminals — Windows
+# Terminal included, where the probe succeeds — keep being measured exactly
+# as before. Linux never enters the legacy path, so nothing changes there.
+console = Console(legacy_windows=False)
 
 
 @app.callback()
