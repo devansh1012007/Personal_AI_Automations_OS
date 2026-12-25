@@ -1,8 +1,8 @@
-"""W4: the eight chat-session / memory-consult event types (ADR-0046 pattern).
+"""W4: the nine chat-session / memory-consult event types (ADR-0046 pattern).
 
 What is pinned here
 -------------------
-* The v1 payload contract of all eight types (golden dicts), driven through
+* The v1 payload contract of all nine types (golden dicts), driven through
   the journal that emits them — so the golden cannot drift from the emitter.
 * Preview discipline: a chat message is an opaque input; only its SHA-256,
   length and shape preview are ledgered, and a secret-bearing message never
@@ -14,13 +14,18 @@ What is pinned here
   ``TERMINAL_EVENTS`` — replay never records a chat row as unknown, and the
   boot sweep never reads conversation as resumable task work.
 * The tier fold ignores them (no scalar ``fact_id`` in any chat payload).
-* Store round-trip: the eight types read back through ``_row_to_event`` and
+* Store round-trip: the nine types read back through ``_row_to_event`` and
   the chain verifies.
 * The sweep's chat-half (W4's recovery rule): a chat-only lineage is skipped
   as conversation (``SKIPPED_CHAT_LINEAGE``), a crash-interrupted turn is
   closed as ``CHAT_TURN_FAILED(reason="interrupted")`` with the golden v1
   shape, and a lineage mixing chat rows with task rows keeps the ordinary
   task recovery path.
+* The vocabulary's whole blast radius (#62): every type in this tuple is
+  claimed by all three frozensets that classify it — ``CHAT_EVENT_TYPES``
+  (the journal's own), recovery's ``_CHAT_EVENT_TYPES`` (the chat-only
+  lineage rule) and replay's ``_NO_PHASE_CHANGE`` — so a new member cannot
+  land half-wired.
 """
 
 from __future__ import annotations
@@ -35,6 +40,7 @@ from hypothesis import settings as hyp_settings
 from hypothesis import strategies as st
 
 from paa.chat.session import (
+    CHAT_EVENT_TYPES,
     ChatSessionJournal,
     session_record,
     turn_discriminator,
@@ -46,6 +52,7 @@ from paa.ledger.events import (
     compute_idempotency_key,
 )
 from paa.ledger.recovery import (
+    _CHAT_EVENT_TYPES,
     RecoveryEngine,
     RecoveryOutcome,
     close_interrupted_chat_turns,
@@ -62,6 +69,7 @@ TURN = "aa6e0f11-22b3-4c5d-9e0f-1a2b3c4d5e6f"
 CHAT_TYPES = (
     EventType.CHAT_SESSION_STARTED,
     EventType.CHAT_SESSION_ENDED,
+    EventType.CHAT_SESSION_NAMED,
     EventType.CHAT_TURN_PROPOSED,
     EventType.CHAT_TURN_COMPLETED,
     EventType.CHAT_TURN_FAILED,
@@ -78,6 +86,8 @@ CHAT_TYPES = (
 HELLO_SHA = hashlib.sha256(b"hello").hexdigest()
 HELLO_PREVIEW = f"<str len=5 sha256={HELLO_SHA[:8]}>"
 HI_SHA = hashlib.sha256(b"hi there").hexdigest()
+APOLLO_NAME = "apollo planning"
+APOLLO_NAME_SHA = hashlib.sha256(APOLLO_NAME.encode()).hexdigest()
 
 GOLDEN_PAYLOADS: dict[EventType, dict] = {
     EventType.CHAT_SESSION_STARTED: {
@@ -97,6 +107,12 @@ GOLDEN_PAYLOADS: dict[EventType, dict] = {
         "turns_failed": 0,
         "turns_cancelled": 1,
         "tokens_consumed": 44,
+    },
+    EventType.CHAT_SESSION_NAMED: {
+        "v": 1,
+        "session_id": SID,
+        "name": APOLLO_NAME,
+        "source": "user",
     },
     EventType.CHAT_TURN_PROPOSED: {
         "v": 1,
@@ -167,6 +183,9 @@ EMITTERS = {
         turns_cancelled=1,
         tokens_consumed=44,
     ),
+    EventType.CHAT_SESSION_NAMED: lambda j: j.session_named(
+        name=APOLLO_NAME, source="user"
+    ),
     EventType.CHAT_TURN_PROPOSED: lambda j: j.turn_proposed(TURN, "hello"),
     EventType.CHAT_TURN_COMPLETED: lambda j: j.turn_completed(
         TURN,
@@ -193,6 +212,7 @@ EMITTERS = {
 DISCRIMINATORS = {
     EventType.CHAT_SESSION_STARTED: "session-started",
     EventType.CHAT_SESSION_ENDED: "session-ended",
+    EventType.CHAT_SESSION_NAMED: f"session-named:{APOLLO_NAME_SHA[:12]}",
     EventType.CHAT_TURN_PROPOSED: f"{TURN}:PROPOSED",
     EventType.CHAT_TURN_COMPLETED: f"{TURN}:COMPLETED",
     EventType.CHAT_TURN_FAILED: f"{TURN}:FAILED",
@@ -206,12 +226,12 @@ DISCRIMINATORS = {
 
 
 class TestGoldenV1Payloads:
-    """Each of the 8 types carries its exact v1 payload, byte-stable, as the
+    """Each of the 9 types carries its exact v1 payload, byte-stable, as the
     journal emits it."""
 
-    def test_eight_golden_payloads_are_pinned(self) -> None:
+    def test_nine_golden_payloads_are_pinned(self) -> None:
         assert set(GOLDEN_PAYLOADS) == set(CHAT_TYPES)
-        assert len(GOLDEN_PAYLOADS) == 8
+        assert len(GOLDEN_PAYLOADS) == 9
 
     def test_every_payload_carries_v1(self) -> None:
         for etype, payload in GOLDEN_PAYLOADS.items():
@@ -331,7 +351,7 @@ class TestIdempotencyDiscriminator:
 class TestPhaseInertness:
     """Chat events move no phase, close nothing, and are never unknown."""
 
-    def test_all_eight_are_in_no_phase_change(self) -> None:
+    def test_all_nine_are_in_no_phase_change(self) -> None:
         for etype in CHAT_TYPES:
             assert etype in _NO_PHASE_CHANGE, f"{etype.value} must be informational"
             assert etype not in _PHASE_MAP, f"{etype.value} must not move a phase"
@@ -341,6 +361,21 @@ class TestPhaseInertness:
             assert etype not in TERMINAL_EVENTS, (
                 f"{etype.value} must never close a lineage"
             )
+
+    def test_all_nine_are_claimed_by_every_frozenset(self) -> None:
+        """The vocabulary's whole blast radius, one pin (#62).
+
+        A new chat EventType must land in the journal's own set, the
+        recovery sweep's chat-only-lineage rule and replay's no-phase set
+        the *same* commit: a member missing from recovery reclassifies a
+        chat lineage as resumable work, one missing from replay becomes a
+        phase mover. The test tuple in ``test_sessions.py`` is the fourth
+        copy; this pin keeps the three in ``src`` equal to it.
+        """
+        claimed = frozenset(CHAT_TYPES)
+        assert claimed <= CHAT_EVENT_TYPES
+        assert claimed <= _CHAT_EVENT_TYPES
+        assert claimed <= _NO_PHASE_CHANGE
 
     @pytest.mark.parametrize("etype", list(CHAT_TYPES))
     def test_single_chat_event_leaves_projection_alone(self, etype: EventType) -> None:
@@ -409,7 +444,7 @@ class TestPhaseInertness:
 
 
 class TestTierFoldIgnoresChatEvents:
-    def test_apply_tier_event_is_a_noop_for_all_eight(self) -> None:
+    def test_apply_tier_event_is_a_noop_for_all_nine(self) -> None:
         cid = new_correlation_id()
         state: dict[str, str] = {}
         for etype in CHAT_TYPES:
@@ -421,7 +456,7 @@ class TestTierFoldIgnoresChatEvents:
 
 
 class TestStoreRoundTrip:
-    async def test_all_eight_round_trip_and_chain_verifies(
+    async def test_all_nine_round_trip_and_chain_verifies(
         self, ledger: LedgerStore
     ) -> None:
         journal = ChatSessionJournal(ledger, SESSION_UUID)

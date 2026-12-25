@@ -497,11 +497,12 @@ def apply_tier_event(state: dict[str, str], event: LedgerEvent) -> dict[str, str
 #: nothing, and are never terminal, so a coder-only history projects to the
 #: initial phase exactly like a tier-only one did (P009). The auditable
 #: record is the payload; the fold records nothing into TaskProjection.
-#: W4 (ADR-0046 pattern) — the eight chat-session / memory-consult events
+#: W4 (ADR-0046 pattern) — the nine chat-session / memory-consult events
 #: live here for the same reason: a chat session is not a task lineage, its
 #: events move no phase and are never terminal, and a chat-only history
 #: projects to the initial phase. The session's own state is folded by
-#: paa.chat.session.fold_session, not here.
+#: paa.chat.session.fold_session, not here. CHAT_SESSION_NAMED (#62) is one
+#: of the nine: a display name is informational on the lineage it names.
 #: W7 (C7.5, ADR-0046 pattern) — the four thread control-plane events live
 #: here for the same reason: a thread is not a task lineage, its events move
 #: no phase and are never terminal, and a thread-only history projects to the
@@ -528,6 +529,7 @@ _NO_PHASE_CHANGE = frozenset(
         EventType.MANDATE_REFUSED,
         EventType.CHAT_SESSION_STARTED,
         EventType.CHAT_SESSION_ENDED,
+        EventType.CHAT_SESSION_NAMED,
         EventType.CHAT_TURN_PROPOSED,
         EventType.CHAT_TURN_COMPLETED,
         EventType.CHAT_TURN_FAILED,
