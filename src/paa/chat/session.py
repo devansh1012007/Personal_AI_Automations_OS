@@ -509,37 +509,6 @@ class ChatSessionJournal:
         }
         return await self._append(EventType.CHAT_SESSION_ENDED, payload, "session-ended")
 
-    async def session_named(self, *, name: str, source: str) -> LedgerEvent:
-        """Append CHAT_SESSION_NAMED — the session's display name (#62).
-
-        The name is operator/model *display metadata*, the same class of
-        field ``scope`` and ``mandate_ref`` are (bounded free text, never
-        message text), so it rides a payload under this journal's own name
-        cap — a session name has no business approaching the generic
-        200-char reason budget, let alone the 8 KB inline limit. The
-        discriminator embeds the name's digest (the recall precedent), so
-        re-setting the same name dedupes under the ADR-0008 key while two
-        different names are two distinct rows — the lineage keeps its
-        naming history append-only, and "rename" is one more row, never a
-        delete.
-        """
-        bounded = name.strip()[:_MAX_NAME_CHARS]
-        if not bounded:
-            raise ValueError(
-                f"session name must be non-empty under the {_MAX_NAME_CHARS}-char cap,"
-                f" got {name!r}"
-            )
-        if source not in _NAME_SOURCES:
-            raise ValueError(f"unknown session name source {source!r}")
-        payload: dict[str, Any] = {
-            "v": 1,
-            "session_id": str(self._session_id),
-            "name": bounded,
-            "source": source,
-        }
-        discriminator = f"session-named:{text_sha256(bounded)[:12]}"
-        return await self._append(EventType.CHAT_SESSION_NAMED, payload, discriminator)
-
     # -- turns ---------------------------------------------------------------
 
     async def turn_proposed(self, turn_id: str, text: str) -> LedgerEvent:

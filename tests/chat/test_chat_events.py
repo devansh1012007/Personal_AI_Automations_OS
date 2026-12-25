@@ -204,9 +204,6 @@ EMITTERS = {
         turns_cancelled=1,
         tokens_consumed=44,
     ),
-    EventType.CHAT_SESSION_NAMED: lambda j: j.session_named(
-        name=APOLLO_NAME, source="user"
-    ),
     EventType.CHAT_TURN_PROPOSED: lambda j: j.turn_proposed(TURN, "hello"),
     EventType.CHAT_TURN_COMPLETED: lambda j: j.turn_completed(
         TURN,
