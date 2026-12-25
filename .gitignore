@@ -24,3 +24,19 @@ id_rsa*
 coverage.xml
 htmlcov/
 paa_*results.json
+
+# Repo-size hygiene (#100): heavy exploration assets and generated binaries stay
+# out of the working tree. design-lab/ (the 20-concept UI prototype app) and
+# docs/design-exploration/ (screenshots and exploration notes) are not re-added;
+# the audit plan's .docx/.pdf are generated output — regenerate from
+# docs/Audit/remediation/plan-data.json instead of committing them; agent-ops
+# run-trail archives (none exist today) stay out while its markdown run records
+# remain tracked.
+design-lab/
+docs/design-exploration/
+docs/Audit/remediation/PAA_Audit_Remediation_Plan.docx
+docs/Audit/remediation/PAA_Audit_Remediation_Plan.pdf
+docs/agent-ops/**/*.zip
+docs/agent-ops/**/*.tar
+docs/agent-ops/**/*.tgz
+docs/agent-ops/**/*.gz
