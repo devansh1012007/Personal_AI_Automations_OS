@@ -36,13 +36,23 @@ from paa.ledger.repo_policy import (
     MAX_POLICY_FILE_BYTES,
     MAX_TRUST_ROOTS,
     REPO_POLICY_VERSION,
+    RUNTIME_EVIDENCE_TIER,
     SUPPORTED_CAPTURE_TIERS,
     SUPPORTED_HARNESS_MODES,
+    RepoPolicy,
     RepoPolicyMissing,
     RepoPolicyRefusal,
+    RepoPolicyViolation,
+    discover_repo_policy,
+    enforce_run_boundary,
+    exclusion_matcher,
+    harness_identity,
     load_repo_policy,
+    repo_policy_binding,
     repo_policy_digest,
     repo_policy_payload,
+    required_command_argv,
+    select_repo_policy,
 )
 
 #: The documented example (ADR-0057 §Example, verbatim): all nine P1.2
@@ -665,3 +675,245 @@ class TestAllNineGroupsRequired:
         assert any("hallucinated" in r for r in reasons)
         assert any("tier 'T9'" in r for r in reasons)
         assert any("own floor" in r for r in reasons)
+
+
+# ---------------------------------------------------------------------------
+# The runtime wiring (issue #110): discovery, the run-boundary door, the
+# binding block, the exclusion predicate, the required-command split.
+# ---------------------------------------------------------------------------
+
+
+class TestTheRuntimeWiring:
+    """The parser becomes an end-to-end repository policy: the helpers the
+    run boundary, the recorder and the verifier consume are pinned here —
+    every refusal still named, nothing silently ignored."""
+
+    def test_discovery_finds_the_conventional_path(self, tmp_path: Path) -> None:
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        (ws / ".paa").mkdir()
+        (ws / ".paa" / "policy.toml").write_text(GOLDEN_POLICY_TOML, encoding="utf-8")
+        policy = discover_repo_policy(ws)
+        assert policy is not None
+        assert policy.capture_tier == "T1"
+        assert policy.source == (ws / ".paa" / "policy.toml").resolve()
+
+    def test_discovery_of_an_absent_policy_is_none_not_an_error(
+        self, tmp_path: Path
+    ) -> None:
+        """The acceptance line: an absent policy (implicitly discovered)
+        is a named absence — the run continues unencumbered."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        assert discover_repo_policy(ws) is None
+
+    def test_discovery_of_a_broken_policy_refuses_fail_closed(
+        self, tmp_path: Path
+    ) -> None:
+        """A governed tree whose declaration is broken never silently
+        degrades to ungoverned."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        (ws / ".paa").mkdir()
+        (ws / ".paa" / "policy.toml").write_text("not toml at all", encoding="utf-8")
+        with pytest.raises(RepoPolicyRefusal):
+            discover_repo_policy(ws)
+
+    def test_explicit_selection_of_a_missing_file_is_a_refusal(
+        self, tmp_path: Path
+    ) -> None:
+        with pytest.raises(RepoPolicyMissing) as excinfo:
+            select_repo_policy(tmp_path / "nope.toml")
+        assert "no repository policy file" in excinfo.value.message
+
+    def test_explicit_selection_loads_the_named_file(self, tmp_path: Path) -> None:
+        path = _write(tmp_path, _minimal_without(""))
+        policy = select_repo_policy(path)
+        assert policy.capture_tier == "T1"
+
+    def test_the_runtime_tier_mirror_is_the_observe_facts(self) -> None:
+        """RUNTIME_EVIDENCE_TIER is pinned to the observe bundle's own
+        constant so the mirrored literal cannot drift from the fact."""
+        from paa.observe.bundle import EVIDENCE_TIER
+
+        assert RUNTIME_EVIDENCE_TIER == EVIDENCE_TIER
+
+    def test_harness_identity_is_the_basename_of_argv0(self) -> None:
+        assert harness_identity(("claude", "--flag")) == "claude"
+        assert harness_identity(("/usr/local/bin/claude",)) == "claude"
+        assert harness_identity(("./bin/codex", "--x")) == "codex"
+
+    def test_the_binding_block_is_source_plus_canonical_digest(
+        self, tmp_path: Path
+    ) -> None:
+        policy = load_repo_policy(_golden(tmp_path))
+        binding = repo_policy_binding(policy)
+        assert binding == {
+            "source": str(policy.source),
+            "digest": repo_policy_digest(policy),
+        }
+
+    def test_the_exclusion_matcher_dir_prefix_and_glob(self) -> None:
+        excluded = exclusion_matcher(("dist/", "coverage/", "*.pem"))
+        assert excluded("dist/wheel.whl")
+        assert excluded("dist")
+        assert excluded("nested/dist/build.bin") is False  # prefix, not substring
+        assert excluded("coverage/html/index.html")
+        assert excluded("keys/server.pem")
+        assert excluded("keys/server.crt") is False
+        assert excluded("distillery/thing") is False  # "dist/" is not "disti…"
+
+    def test_the_exclusion_matcher_with_no_exclusions_excludes_nothing(
+        self,
+    ) -> None:
+        excluded = exclusion_matcher(())
+        assert excluded("anything/at/all") is False
+
+    def test_required_command_argv_splits_the_way_a_shell_would(
+        self, tmp_path: Path
+    ) -> None:
+        policy = load_repo_policy(_golden(tmp_path))
+        assert required_command_argv(policy, "pytest tests/ledger -q") == (
+            "pytest",
+            "tests/ledger",
+            "-q",
+        )
+
+    def test_required_command_argv_refuses_unsplittable_declarations(
+        self, tmp_path: Path
+    ) -> None:
+        policy = load_repo_policy(_golden(tmp_path))
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            required_command_argv(policy, "echo 'unbalanced")
+        assert "not splittable" in excinfo.value.reasons[0]
+
+    def test_required_command_argv_refuses_blank_splits(self, tmp_path: Path) -> None:
+        policy = load_repo_policy(_golden(tmp_path))
+        with pytest.raises(RepoPolicyRefusal) as excinfo:
+            required_command_argv(policy, "   ")
+        assert "empty or blank argv" in excinfo.value.reasons[0]
+
+
+class TestTheRunBoundaryDoor:
+    """enforce_run_boundary is the door every governed run enters: the
+    harness identity, the pinned mode, the capture tier, the bypass
+    refusal — every violation named, collected in one pass."""
+
+    def _policy(self, tmp_path: Path) -> RepoPolicy:
+        return load_repo_policy(_golden(tmp_path))
+
+    def test_the_golden_policy_admits_the_declared_harness(self, tmp_path: Path) -> None:
+        rule = enforce_run_boundary(
+            self._policy(tmp_path),
+            identity="claude",
+            recorder_mode="plan",
+        )
+        assert rule.identity == "claude"
+        assert rule.mode == "plan"
+
+    def test_an_undeclared_harness_is_refused_by_name(self, tmp_path: Path) -> None:
+        with pytest.raises(RepoPolicyViolation) as excinfo:
+            enforce_run_boundary(
+                self._policy(tmp_path),
+                identity="gemini",
+                recorder_mode="plan",
+            )
+        assert any("'gemini'" in reason for reason in excinfo.value.reasons)
+
+    def test_a_mode_conflict_is_refused_by_name(self, tmp_path: Path) -> None:
+        """The policy pins mode 'plan' for claude; a run resolved to 'ask'
+        is a conflict, refused with both modes named."""
+        with pytest.raises(RepoPolicyViolation) as excinfo:
+            enforce_run_boundary(
+                self._policy(tmp_path),
+                identity="claude",
+                recorder_mode="ask",
+            )
+        assert any("'plan'" in r and "'ask'" in r for r in excinfo.value.reasons)
+
+    def test_a_rule_without_a_mode_leaves_the_mode_to_the_operator(
+        self, tmp_path: Path
+    ) -> None:
+        """codex declares no mode: the operator's --mode/--profile governs,
+        bounded by the profile layer as before."""
+        enforce_run_boundary(
+            self._policy(tmp_path), identity="codex", recorder_mode="accept_edits"
+        )
+
+    def test_a_tier_mismatch_is_refused_by_name(self, tmp_path: Path) -> None:
+        """The authority ceiling at the run door: a policy object whose
+        tier is not the runtime's own T1 is refused even though the loader
+        (which would have refused the file) is not in the path."""
+        policy = replace(self._policy(tmp_path), capture_tier="T2")
+        with pytest.raises(RepoPolicyViolation) as excinfo:
+            enforce_run_boundary(
+                policy,
+                identity="claude",
+                recorder_mode="plan",
+                evidence_tier="T1",
+            )
+        assert any("T2" in r and "T1" in r for r in excinfo.value.reasons)
+
+    def test_a_mode_the_profile_layer_never_grants_is_refused_at_the_door(
+        self, tmp_path: Path
+    ) -> None:
+        """Defense in depth for the ceiling: 'bypass' is possessed by the
+        recorder but granted by no profile, so the door refuses it even if
+        a crafted policy object reaches it without the loader's gate."""
+        policy = replace(
+            self._policy(tmp_path),
+            harness=(replace(self._policy(tmp_path).harness[0], mode="bypass"),),
+        )
+        with pytest.raises(RepoPolicyViolation) as excinfo:
+            enforce_run_boundary(
+                policy,
+                identity="claude",
+                recorder_mode="bypass",
+            )
+        assert any("profile layer" in r for r in excinfo.value.reasons)
+
+    def test_bypass_mode_is_refused_under_any_policy_in_force(
+        self, tmp_path: Path
+    ) -> None:
+        """[approvals] required=true (the only loadable value) means a
+        policy-governed run cannot waive its human gates with bypass."""
+        with pytest.raises(RepoPolicyViolation) as excinfo:
+            enforce_run_boundary(
+                self._policy(tmp_path),
+                identity="codex",
+                recorder_mode="bypass",
+            )
+        assert any("--mode bypass" in r for r in excinfo.value.reasons)
+
+    def test_a_malformed_required_command_refuses_the_run_up_front(
+        self, tmp_path: Path
+    ) -> None:
+        policy = replace(
+            self._policy(tmp_path),
+            required_commands=("echo 'unbalanced",),
+        )
+        with pytest.raises(RepoPolicyViolation) as excinfo:
+            enforce_run_boundary(
+                policy,
+                identity="claude",
+                recorder_mode="plan",
+            )
+        assert any("unbalanced" in r for r in excinfo.value.reasons)
+
+    def test_every_reason_is_collected_in_one_pass(self, tmp_path: Path) -> None:
+        policy = replace(
+            self._policy(tmp_path),
+            harness=(),
+        )
+        with pytest.raises(RepoPolicyViolation) as excinfo:
+            enforce_run_boundary(
+                policy,
+                identity="claude",
+                recorder_mode="bypass",
+            )
+        reasons = excinfo.value.reasons
+        assert len(reasons) == 2  # undeclared identity + the bypass waiver
+        assert excinfo.value.details["kind"] == "run_violation"
+
+    def test_the_violation_is_a_paa_error_so_doors_fail_closed(self) -> None:
+        assert issubclass(RepoPolicyViolation, PaaError)
