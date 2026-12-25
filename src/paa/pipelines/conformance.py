@@ -870,6 +870,7 @@ async def observe_conformance(ledger: LedgerStore, tmp_path: Path) -> Conformanc
     from paa.observe.pipeline import ObserveFacade, ObservePipeline
     from paa.pipelines.base import PipelineStatus, PipelineTask
     from paa.pipelines.journal import CallOutcome
+    from paa.sandbox._win32 import IS_WINDOWS
     from paa.sandbox.subprocess_backend import SubprocessSandbox
 
     sandbox = SubprocessSandbox()
@@ -971,36 +972,67 @@ async def observe_conformance(ledger: LedgerStore, tmp_path: Path) -> Conformanc
     # The observe-vocabulary reading of D-6: a child killed by SIGKILL
     # mid-run is a *resolved* observation with a named state, not an
     # unknown outcome to retry — exactly one PROPOSED row exists, and
-    # nothing re-ran the command.
+    # nothing re-ran the command. The kill itself is written as the number
+    # 9 rather than the name ``signal.SIGKILL`` because the name does not
+    # exist on Windows (MSVC's signal.h never defines it, so the child
+    # would die to an AttributeError before reaching the kill and the
+    # drill would pin the wrong death); 9 is SIGKILL's number everywhere,
+    # and ``os.kill(pid, 9)`` on Windows is TerminateProcess with exit
+    # code 9 — the same kill, honestly performed on both platforms.
     killed_id = uuid.uuid4()
     killed = await drive(
         killed_id,
         [
             sys.executable,
             "-c",
-            "import os, pathlib, signal; "
+            "import os, pathlib; "
             "pathlib.Path('half.txt').write_text('half'); "
-            "os.kill(os.getpid(), signal.SIGKILL)",
+            "os.kill(os.getpid(), 9)",
         ],
         workspace=fresh_workspace("killed"),
     )
     killed_rows = await read_call_journal(ledger, killed_id)
+    # The state a killed child resolves to is the platform's own account of
+    # the kill. POSIX reports the death as a negative exit code and the
+    # classification names it state='signalled' (the exit-code poll may
+    # still read None in the race before the kernel's -9 lands — both are
+    # the same death). Windows has no signal channel to read:
+    # TerminateProcess surfaces as a plain exit code 9, and
+    # classify_outcome honestly reports state='error_exit' — a positive
+    # code is a code the child could have chosen, and inventing
+    # 'signalled' there would fabricate a cause of death. Either way what
+    # the check pins is the D-6 discipline: the kill resolved to a *named*
+    # state on one COMPLETED row, never re-run — and the exit-code
+    # expectation keeps the drill honest on each platform (the 9 proves
+    # the kill, not some other crash, ended the child).
+    expected_state, expected_exit = ("error_exit", 9) if IS_WINDOWS else ("signalled", -9)
     if (
         killed.status is PipelineStatus.FAILED
-        and killed.metrics["state"] == "signalled"
+        and killed.metrics["state"] == expected_state
+        and killed.metrics["exit_code"] in (expected_exit, None)
         and len(killed_rows) == 1
         and killed_rows[0].outcome is CallOutcome.COMPLETED
     ):
-        unknown = ConformanceCheck.passed(
-            CHECK_NAMES[2],
-            "a SIGKILLed child resolved to exactly one COMPLETED call with "
-            "state='signalled' — classified, never re-run",
-        )
+        if IS_WINDOWS:
+            detail = (
+                "a killed child resolved to exactly one COMPLETED call with "
+                "state='error_exit' and exit_code=9 — TerminateProcess is "
+                "Windows' kill and reports no signal channel — classified, "
+                "never re-run"
+            )
+        else:
+            detail = (
+                "a SIGKILLed child resolved to exactly one COMPLETED call with "
+                "state='signalled' — classified, never re-run"
+            )
+        unknown = ConformanceCheck.passed(CHECK_NAMES[2], detail)
     else:
         unknown = ConformanceCheck.failed(
             CHECK_NAMES[2],
             f"killed child left status={killed.status.value} "
-            f"state={killed.metrics.get('state')} rows={len(killed_rows)}",
+            f"state={killed.metrics.get('state')} "
+            f"exit_code={killed.metrics.get('exit_code')} "
+            f"rows={len(killed_rows)}",
         )
 
     # -- 4. cancel within grace -------------------------------------------

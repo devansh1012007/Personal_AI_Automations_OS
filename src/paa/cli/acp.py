@@ -71,6 +71,19 @@ async def _stdin_reader() -> tuple[asyncio.StreamReader, asyncio.ReadTransport]:
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader()
     protocol = asyncio.StreamReaderProtocol(reader)
+    # An eager fileno check: a stdin that is not a real file descriptor (a
+    # test harness's stand-in most often) cannot be wrapped by any event
+    # loop, and the proactor's failure to wrap one is asynchronous - the
+    # transport never delivers EOF and the session waits forever. Refuse
+    # here, where every platform behaves the same, instead of hanging
+    # there: a server that cannot hear its client must refuse to start.
+    try:
+        sys.stdin.fileno()
+    except (AttributeError, OSError, ValueError) as exc:
+        raise SystemExit(
+            "paa acp serve must be spawned with a pipe on stdin; see your "
+            "editor's ACP agent configuration."
+        ) from exc
     try:
         transport, _ = await loop.connect_read_pipe(lambda: protocol, sys.stdin)
     except (NotImplementedError, ValueError) as exc:
