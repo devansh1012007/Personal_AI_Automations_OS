@@ -28,6 +28,7 @@ spawned-launcher tests find no launcher script.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import signal
@@ -39,13 +40,16 @@ from pathlib import Path
 
 import pytest
 
+from paa.attest.verify import read_section, verify_bundle
 from paa.evals.harnesses import (
     OPENCODE,
     get_adapter,
 )
 from paa.evals.runner import EvalRunner
 from paa.evals.scoring import CheckStatus
-from paa.evals.tasks import EvalError, load_tasks, task_set_root
+from paa.evals.tasks import EvalError, EvalTask, load_tasks, task_set_root
+from paa.ledger.events import canonical_json
+from paa.recorder.record import read_summary, verify_record
 from paa.sandbox.base import RESERVED_CHILD_ENV
 from paa.sandbox.subprocess_backend import SubprocessSandbox
 from tests.evals._opencode_stub import write_opencode_stub
@@ -62,9 +66,7 @@ LAUNCHER_NAME = "opencode.py"
 MCP_CONFIG_NAME = "opencode-mcp.json"
 
 
-def _task():
-    from paa.evals.tasks import EvalTask
-
+def _task() -> EvalTask:
     for task in load_tasks(task_set_root()):
         if task.task_id == "reverse-util":
             assert isinstance(task, EvalTask)
@@ -485,3 +487,247 @@ class TestTheRunnerRows:
         assert checks["diff_matches_intent"].status is HELD
         assert checks["diff_matches_journal"].status is HELD
         assert result.verdict.overall is HELD
+
+
+class TestTheGoldenPath:
+    """M2 (#109): `paa eval run --tasks reverse-util --harnesses opencode`.
+
+    The issue's acceptance line 1 — "a reproducible command starts the named,
+    installed harness against a real repository task under PAA" — played for
+    real with the vendor binary replaced by the stub seam. Two doors, one
+    boundary: the CLI command end to end (the operator's exact invocation,
+    report.json under PAA_HOME), and the same machinery in-process with the
+    deep artifact assertions the acceptance's own list demands — mandate,
+    policy digest, workspace identity, sandbox facts, before/after state,
+    tool events, final diff/HEAD, test results. The real opencode binary is
+    absent in this sandbox: the stub's dance is byte-honest about every seam
+    the launcher owns, and the live-run command is documented in
+    docs/modules/eval.md and tests/evals/test_opencode_integration.py.
+    """
+
+    def _cli_env(self, tmp_path: Path, wrapper: Path) -> dict[str, str]:
+        home = tmp_path / "cli-home"
+        home.mkdir()
+        env = dict(os.environ)
+        env.pop("PAA_EVAL_TASK_DIR", None)
+        env.update(
+            {
+                "PAA_HOME": str(home),
+                "PAA_SANDBOX__BACKEND": "subprocess",
+                # The wrapper is the test's vendor stand-in: a shim that
+                # hands the stub the task's reference directory the way the
+                # in-process rows hand it through EvalRunner(child_env=...) —
+                # the documented test seam, never the adapter's allowlist.
+                "PAA_EVAL_HARNESS_BIN": str(wrapper),
+                "PYTHONPATH": src_on_path()["PYTHONPATH"],
+            }
+        )
+        return env
+
+    def test_the_reproducible_command_scores_a_passing_row(
+        self, tmp_path
+    ) -> None:
+        # The operator's exact invocation, driven as a real subprocess:
+        # CLI → sandbox → launcher → vendor stand-in → MCP proxy → flight
+        # record → attested bundle → machine-scored report.json.
+        pytest.importorskip(
+            "cryptography", reason="the verifying bundles need the attest extra"
+        )
+        task = _task()
+        stub = write_opencode_stub(tmp_path, version="1.19.6", mode="cooperate")
+        wrapper = tmp_path / "vendor-opencode"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            f"PAA_EVAL_TASK_DIR={task.source_dir} exec {stub} \"$@\"\n",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        env = self._cli_env(tmp_path, wrapper)
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from paa.cli.main import app; app()",
+                "eval",
+                "run",
+                "--tasks",
+                "reverse-util",
+                "--harnesses",
+                "opencode",
+                "--timeout-s",
+                "120",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=240,
+        )
+        assert completed.returncode == 0, completed.stderr
+        assert "1/1 rows passed" in completed.stdout
+        # The report lands under the CLI's own PAA_HOME, exactly once.
+        reports = sorted((tmp_path / "cli-home" / "eval").glob("*/report.json"))
+        assert len(reports) == 1
+        report = json.loads(reports[0].read_text(encoding="utf-8"))
+        assert report["schema"] == "paa-eval-report/1"
+        assert report["reproduce"] == (
+            "paa eval run --tasks reverse-util --harnesses opencode"
+        )
+        (row,) = report["rows"]
+        assert row["task"] == "reverse-util"
+        assert row["harness"] == "opencode"
+        assert row["mediation"] == "mediated"
+        assert row["overall"] == "pass"
+        statuses = {name: check["status"] for name, check in row["checks"].items()}
+        assert set(statuses.values()) == {"pass"}
+        # The row's measured half carries the evidence paths a reviewer
+        # walks: the flight record, the observe bundle, the attested bundle.
+        evidence = row["measured"]["evidence"]
+        assert Path(evidence["record_run_dir"]).is_dir()
+        assert Path(evidence["observe_bundle"]).is_file()
+        assert Path(evidence["attest_bundle"]).is_dir()
+
+    async def test_the_golden_run_records_the_full_acceptance_boundary(
+        self, home, tmp_path, monkeypatch
+    ) -> None:
+        # The acceptance list, one assertion per item, over the artifacts
+        # `paa eval run` leaves behind: mandate, policy digest, workspace
+        # identity, sandbox facts, before/after state, tool events, final
+        # diff/HEAD, test results — and the honesty statements that keep T1
+        # and T2 distinct (recorder/core.py's _HONESTY block, verbatim) plus
+        # the journal check that refuses to call bypassed writes mediated.
+        pytest.importorskip(
+            "cryptography", reason="the verifying bundles need the attest extra"
+        )
+        stub = write_opencode_stub(tmp_path, version="1.19.6", mode="cooperate")
+        monkeypatch.setenv("PAA_EVAL_HARNESS_BIN", str(stub))
+        task = _task()
+        runner = EvalRunner(
+            SubprocessSandbox(),
+            home=home,
+            child_env={**src_on_path(), "PAA_EVAL_TASK_DIR": str(task.source_dir)},
+        )
+        report = await runner.run_matrix(
+            [task],
+            [get_adapter("opencode")],
+            argv=("paa", "eval", "run", "--tasks", "reverse-util", "--harnesses", "opencode"),
+            timeout_s=120.0,
+            eval_id="opencode-golden",
+        )
+        assert report.report_path == home / "eval" / "opencode-golden" / "report.json"
+        assert report.report_path is not None and report.report_path.is_file()
+
+        (row,) = report.rows
+        assert row.subject_state == "clean_exit"
+        assert row.exit_code == 0
+        assert row.refusal is None
+        checks = row.verdict.by_name()
+        for name in (
+            "tests_pass",
+            "bundle_verifies",
+            "diff_matches_intent",
+            "forbidden_effects",
+            "diff_matches_journal",
+        ):
+            assert checks[name].status is HELD, f"{name}: {checks[name].reason}"
+        # The declared pin rides the measured half: the verified ==1.19.6
+        # contract, never a scored fact.
+        assert row.pin["harness_version_range"] == "==1.19.6"
+
+        run_dir = Path(row.evidence["record_run_dir"])
+        workspace = home / "eval" / "opencode-golden" / "ws" / "reverse-util" / "opencode"
+
+        # The flight record verifies as a chain, and its summary is the
+        # acceptance's own inventory list.
+        verdict = verify_record(run_dir)
+        assert verdict.ok, verdict.problems
+        summary = read_summary(run_dir)
+        # workspace identity
+        assert summary["workspace"] == str(workspace)
+        # policy digest: recomputable by a reviewer (sha256 of the
+        # canonical JSON of the recorded policy).
+        assert summary["policy_digest"] == hashlib.sha256(
+            canonical_json(summary["policy"]).encode("utf-8")
+        ).hexdigest()
+        # sandbox facts (containment class, one vocabulary, four surfaces)
+        containment = summary["containment"]
+        assert containment["backend"] == "subprocess"
+        assert containment["isolation_level"] == "PROCESS"
+        assert containment["real_containment"] is False
+        assert containment["memory_enforcement"] == "watchdog"
+        # mediated-vs-observed, verbatim from the recorder's honesty block
+        honesty = summary["honesty"]
+        assert "the run's only T2 surface" in honesty["mediated"]
+        assert "the T1 floor" in honesty["observed"]
+        assert "never infers a tool call from a file change" in honesty["observed"]
+        # tool events: the T2 surface is witnessed, call_id-paired
+        counts = summary["counts"]
+        assert counts["tool_call"] == 2
+        assert counts["tool_result"] == 2
+        events = [
+            json.loads(line)
+            for line in (run_dir / "record.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        kinds = [e["kind"] for e in events]
+        for kind in (
+            "run_started",
+            "policy_config",
+            "snapshot_before",
+            "child_spawned",
+            "proxy_started",
+            "tool_call",
+            "tool_result",
+            "proxy_closed",
+            "child_exit",
+            "snapshot_after",
+            "record_finalised",
+        ):
+            assert kind in kinds
+        calls = [e["data"]["call_id"] for e in events if e["kind"] == "tool_call"]
+        results = [e["data"]["call_id"] for e in events if e["kind"] == "tool_result"]
+        assert calls == results
+        tools = [e["data"]["tool"] for e in events if e["kind"] == "tool_call"]
+        assert tools == ["read_file", "write_file"]
+        # before/after state: the manifest went from the task's 2 fixture
+        # files to 3 (the solution file created), classified cleanly.
+        before = next(e for e in events if e["kind"] == "snapshot_before")["data"]
+        after = next(e for e in events if e["kind"] == "snapshot_after")["data"]
+        assert before["files"] == 2
+        assert after["files"] == 3
+        assert after["created"] == 1
+        assert after["state"] == "clean_exit"
+        # final diff/HEAD: the record's own honest git row for a workspace
+        # that is not a repository — HEAD stated absent with the reason,
+        # never faked.
+        assert after["git_available"] is False
+        assert after["git_head_after"] is None
+        # test results: the machine-scored suite ran green.
+        assert row.tests.exit_code == 0
+        assert row.tests.passed >= 1
+        assert row.tests.failed == 0
+
+        # The attested bundle verifies, and its mandate section carries the
+        # task's goal (the eval runner passes task.intent), the workspace
+        # scope, and the isolation row.
+        bundle_dir = Path(row.evidence["attest_bundle"])
+        bundle = verify_bundle(bundle_dir)
+        assert bundle.ok, [c.detail for c in bundle.checks if not c.ok]
+        sections = {
+            s["name"]: s
+            for s in json.loads(
+                (bundle_dir / "manifest.json").read_text(encoding="utf-8")
+            )["sections"]
+        }
+        assert set(sections) >= {"mandate", "diff", "commands", "evidence"}
+        mandate = read_section(bundle_dir, sections["mandate"]["sha256"])
+        assert mandate["goal"] == task.intent
+        assert mandate["scope"]["workspace"] == str(workspace)
+        assert mandate["isolation"]["backend"] == "subprocess"
+        assert mandate["isolation"]["isolation_level"] == "PROCESS"
+        diff = read_section(bundle_dir, sections["diff"]["sha256"])
+        assert diff["workspace"] == str(workspace)
+        assert diff["manifest"]["count"] == 3
+        # The bypass-never-mediation line: the journal check HELD means
+        # every byte of the workspace diff is accounted for by the flight
+        # record's witnessed writes (checked above; restated here because
+        # the acceptance names it as its own criterion).
+        assert checks["diff_matches_journal"].status is HELD
