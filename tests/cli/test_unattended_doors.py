@@ -9,6 +9,7 @@ exit 2 — and interactive runs keep the loud warning.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -47,6 +48,38 @@ def _auto_lands_on_subprocess(
     reset_settings_cache()
 
 
+class _NeverAPipeTransport:
+    """The teardown path's only demand of the transport: close, quietly."""
+
+    def close(self) -> None:
+        pass
+
+
+async def _stdin_at_eof() -> tuple[asyncio.StreamReader, _NeverAPipeTransport]:
+    """A stdin whose client hung up before the server read one frame."""
+    reader = asyncio.StreamReader()
+    reader.feed_eof()
+    return reader, _NeverAPipeTransport()
+
+
+def _serve_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stop the serve loops' stdin read at once.
+
+    The runner's fake stdin has no file descriptor, so the doors' real
+    ``_stdin_reader`` cannot wrap it. On POSIX ``connect_read_pipe`` fails
+    fast and the invoke ends with that exception — an empty output the
+    absence assertion passes on by accident. On Windows the proactor
+    registers the read and waits for an I/O completion that never fires,
+    hanging the suite until ``timeout-minutes`` kills the job. A reader
+    already at EOF is the honest shape for "an interactive spawn whose
+    client hung up immediately": the session serves nothing and exits
+    cleanly, so what the test observes is the door actually serving, not
+    the crash's empty output.
+    """
+    monkeypatch.setattr("paa.cli.mcp._stdin_reader", _stdin_at_eof)
+    monkeypatch.setattr("paa.cli.acp._stdin_reader", _stdin_at_eof)
+
+
 class TestMcpServeDoor:
     def test_unattended_refuses_by_name(self) -> None:
         result = runner.invoke(app, ["mcp", "serve", "--unattended"], input="")
@@ -54,8 +87,12 @@ class TestMcpServeDoor:
         assert "PROCESS_SANDBOX_UNATTENDED" in result.output
         assert "PAA_ALLOW_PROCESS_SANDBOX=1" in result.output
 
-    def test_interactive_keeps_the_warning(self) -> None:
+    def test_interactive_keeps_the_warning(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _serve_reads_nothing(monkeypatch)
         result = runner.invoke(app, ["mcp", "serve"], input="")
+        assert result.exit_code == 0, result.output
         assert "PROCESS_SANDBOX_UNATTENDED" not in result.output
 
 
@@ -66,8 +103,12 @@ class TestAcpServeDoor:
         assert "PROCESS_SANDBOX_UNATTENDED" in result.output
         assert "PAA_ALLOW_PROCESS_SANDBOX=1" in result.output
 
-    def test_interactive_keeps_the_warning(self) -> None:
+    def test_interactive_keeps_the_warning(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _serve_reads_nothing(monkeypatch)
         result = runner.invoke(app, ["acp", "serve"], input="")
+        assert result.exit_code == 0, result.output
         assert "PROCESS_SANDBOX_UNATTENDED" not in result.output
 
 

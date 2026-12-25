@@ -14,6 +14,7 @@ and the zero-trace refusal the spec states.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -286,8 +287,16 @@ class TestInstallFlagBoundaries:
         discovery still reports where it looked, and the report must show
         the path the operator typed.
         """
-        ghost = tmp_path / "ghostpkg[/dim]"
-        result = runner.invoke(app, ["skills", "install", str(ghost)])
+        # The typed path is concatenated as a plain string, not divided
+        # through pathlib: pathlib parses the ``/`` inside the bracket-shaped
+        # name as a separator and re-joins the parts with the platform one,
+        # so on Windows the door would be handed ``ghostpkg[\dim]`` — the
+        # name mangled before the door ever saw it, and the report (which
+        # faithfully quotes what it was handed) would no longer show what
+        # the operator typed. The plain string carries the typed name
+        # identically on every platform.
+        ghost = f"{tmp_path}{os.sep}ghostpkg[/dim]"
+        result = runner.invoke(app, ["skills", "install", ghost])
 
         assert result.exit_code == 0, result.output
         flattened = " ".join(result.output.split())
