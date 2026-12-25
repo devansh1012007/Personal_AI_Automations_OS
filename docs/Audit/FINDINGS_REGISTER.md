@@ -65,7 +65,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-04-03 (merged alias — see canonical) | Medium | performance | ledger.recovery, ledger.store, ledger.re | `src/paa/ledger/recovery.py:1368-1374` (`verify_all_chains()` on every sweep; `v | confirmed | not individually verified | OPEN |
 | F-04-04 | Medium | correctness / robustness | ledger.store | `src/paa/ledger/store.py:92` (`self.latest_event_type = EventType(row["latest_ev | confirmed | not individually verified | OPEN |
 | F-04-05 | Medium | correctness | ledger.replay | `src/paa/ledger/replay.py:219-226` (`int(payload.get("step_index"))` at 222), `2 | confirmed | not individually verified | OPEN |
-| F-04-06 | Medium | correctness / concurrency | ledger.recovery | `src/paa/ledger/recovery.py:1264` (`_requeue` unconditional — the `_record_sweep | confirmed | not individually verified | OPEN |
+| F-04-06 | Medium | correctness / concurrency | ledger.recovery | `src/paa/ledger/recovery.py:1267` (`_requeue` unconditional — the `_record_sweep | confirmed | not individually verified | OPEN |
 | F-04-07 | Medium | security / consistency | ledger.recovery | `src/paa/ledger/recovery.py:1173-1183` (`chain_problems` recorded, logged, never | confirmed | not individually verified | OPEN |
 | F-05-03 | Medium | security | agents/policy.py (LOCKDOWN check) + sand | src/paa/agents/policy.py:86-88 (`_NET_PATTERNS = requests\.|urllib|httpx\.|socke | confirmed | not individually verified | OPEN |
 | F-05-04 | Medium | security/consistency | ledger/mandate.py consumers (runtime.py, | src/paa/ledger/mandate.py:161-162 (Scope: workspace, permission_mode, budget, pi | confirmed | not individually verified | OPEN |
@@ -300,7 +300,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-20-08 | Low | performance / ux | tui.chat.wiring / memory.facts | `src/paa/tui/chat/wiring.py:250` (`facts = await repo.query_facts(limit=200)` —  | confirmed | not individually verified | OPEN |
 | F-20-09 | Low | performance / storage growth | storage.relational.database / storage.qu | `src/paa/storage/relational/database.py:547-555` (`Database.vacuum()` exists; gr | confirmed | not individually verified | OPEN |
 | F-20-10 | Low | performance | daemon / storage.queue / storage.relatio | `src/paa/daemon.py:164-168` (`_dispatch_loop` → `_claim_and_run` every 0.5 s; `c | confirmed | not individually verified | OPEN |
-| F-20-13 | Low | performance / ux | chat.session / tui.chat.screens | `src/paa/chat/session.py:534-566` (`list_sessions`: one `events_since` scan for  | confirmed | not individually verified | OPEN |
+| F-20-13 | Low | performance / ux | chat.session / tui.chat.screens | `src/paa/chat/session.py:644-675` (`list_sessions`: one `events_since` scan for  | confirmed | not individually verified | OPEN |
 | F-21-08 | Low | testing | src/paa/ledger/store.py | tests/ledger/test_store.py:153-172 (`asyncio.gather` — interleaving on one event | confirmed | not individually verified | OPEN |
 | F-21-09 | Low | testing | tests/conftest.py | tests/conftest.py:110-121 (`ClassVar[dict[str, bytes]]`, docstring says the shar | confirmed | not individually verified | OPEN |
 | F-21-10 | Low | testing | tests/conftest.py | tests/conftest.py:160 (`logging.disable(logging.WARNING)` in an autouse fixt | confirmed | not individually verified | OPEN |

@@ -434,14 +434,14 @@ class PlainChat:
         to .env — ``PAA_CHAT__SESSION_NAMING`` is the operator's own door).
         """
         if not argument:
-            mode = self._wiring.settings.session_naming
+            current = self._wiring.settings.session_naming
             detail = (
                 "the model names an unnamed session after its first turn; "
                 "your rename still wins"
-                if mode == "auto"
+                if current == "auto"
                 else "names come from you (/rename, /new <name>, --name)"
             )
-            self._note(f"session naming: {mode} — {detail}")
+            self._note(f"session naming: {current} — {detail}")
             return
         mode = argument.strip().lower()
         if mode not in ("manual", "auto"):

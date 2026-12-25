@@ -151,7 +151,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: performance
 - Component: paa.chat.service / paa.chat.session
-- Location: src/paa/chat/service.py:260 (`await self.resume_session(session_id)` at the top of every `send`), service.py:205-219 -> src/paa/chat/session.py:526-531 (`session_record` -> `read_correlation` = full lineage read + fold), src/paa/chat/session.py:534-566 (`list_sessions` folds every session's full lineage; the Sessions screen and plain `/sessions` call it)
+- Location: src/paa/chat/service.py:260 (`await self.resume_session(session_id)` at the top of every `send`), service.py:205-219 -> src/paa/chat/session.py:526-531 (`session_record` -> `read_correlation` = full lineage read + fold), src/paa/chat/session.py:644-675 (`list_sessions` folds every session's full lineage; the Sessions screen and plain `/sessions` call it)
 - Root cause: Continuity is implemented as "resume is a re-read" and that re-read is repeated before every turn, not cached.
 - Trigger: The skill's stated edge: 10k messages on one session — each subsequent send reads and folds tens of thousands of ledger rows before the first ledger write.
 - Expected: Fold once per surface activation (the TUI already resumes at setup) or maintain the running counters the fold produces.

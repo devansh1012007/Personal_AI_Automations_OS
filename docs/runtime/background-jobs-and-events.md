@@ -56,7 +56,7 @@ interval and drains nothing (`daemon.py:182`).
    - `attempts >= max_attempts` → `TASK_ABANDONED` (`recovery.py:1644-1652`).
    - `_reconcile_workspace()` — compare disk vs checkpoint manifest; on drift,
      `STATE_ROLLBACK_TRIGGERED` + restore + `ROLLED_BACK`; else `RESUMED`
-     (`recovery.py:1795`).
+     (`recovery.py:1798`).
    - `_requeue()` — enqueue to `StreamName.ORCHESTRATOR_CORE` with `resume_phase`
      and `resume_step_index`; enqueue failure is logged, non-fatal
      (`recovery.py:1966`).

@@ -493,7 +493,6 @@ _CHAT_EVENT_TYPES = frozenset(
         EventType.CHAT_SESSION_STARTED,
         EventType.CHAT_SESSION_NAMED,
         EventType.CHAT_SESSION_ENDED,
-        EventType.CHAT_SESSION_NAMED,
         EventType.CHAT_TURN_PROPOSED,
         EventType.CHAT_TURN_COMPLETED,
         EventType.CHAT_TURN_FAILED,

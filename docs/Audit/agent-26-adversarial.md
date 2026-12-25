@@ -97,7 +97,7 @@ Builder/verifier split is careful: observed vs asserted rows, blob-backed citati
 - Confidence: confirmed
 - Category: correctness / audit truthfulness
 - Component: pipelines/builtin + ledger
-- Location: src/paa/pipelines/builtin.py:773-808 (retry loop restarts `attempt` at 0; EXECUTION_STARTED attempt=0/discriminator=`step-{i}` re-emitted), src/paa/ledger/store.py:165-173 (duplicate suppressed), src/paa/ledger/recovery.py:1264 (requeue), src/paa/agents/orchestrator.py:462-520 (re-drive)
+- Location: src/paa/pipelines/builtin.py:773-808 (retry loop restarts `attempt` at 0; EXECUTION_STARTED attempt=0/discriminator=`step-{i}` re-emitted), src/paa/ledger/store.py:165-173 (duplicate suppressed), src/paa/ledger/recovery.py:1267 (requeue), src/paa/agents/orchestrator.py:462-520 (re-drive)
 - Root cause: The step retry loop's `attempt` is loop-local and the resume path re-enters it from 0; recovery treats "EXECUTION_STARTED with no outcome" as "not done" for task steps, while the D-6 unknown-outcome rule (recovery.py:236-259) exists only for coder tool calls.
 - Trigger: Worker/provider call in flight at crash (tokens billed, external effect applied); boot sweep requeues; pipeline re-runs the step.
 - Expected: A repeat of work whose outcome is unknown must be either gated on outcome discovery or recorded as a distinct attempt (`attempt=N`, new idempotency key), so the ledger shows every provider invocation.

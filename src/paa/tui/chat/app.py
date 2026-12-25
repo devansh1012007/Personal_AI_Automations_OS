@@ -1625,15 +1625,15 @@ class ChatApp(App[None]):
         (``PAA_CHAT__SESSION_NAMING`` is the operator's own door).
         """
         if not argument:
-            mode = self._wiring.settings.session_naming
+            current = self._wiring.settings.session_naming
             detail = (
                 "the model names an unnamed session after its first turn; "
                 "your rename still wins"
-                if mode == "auto"
+                if current == "auto"
                 else "names come from you (/rename, /new <name>, --name)"
             )
             self.system_line(
-                f"session naming: {mode} — {detail}. Switch with /naming manual "
+                f"session naming: {current} — {detail}. Switch with /naming manual "
                 "or /naming auto."
             )
             return

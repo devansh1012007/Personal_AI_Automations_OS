@@ -64,7 +64,7 @@ append-only. The only "mutation" of the head row is the upsert in
 - `RecoveryEngine.boot_sweep()` replays open lineages, reconciles the workspace
   against `hot_serving_recovery_marks`, restores drift (`STATE_ROLLBACK_
   TRIGGERED`), re-queues resumable phases, parks `AWAITING_HUMAN`
-  (`recovery.py:1032`).
+  (`recovery.py:1657`).
 
 ### Can a retry cause duplication?
 Idempotency keys (`SHA-256(correlation_id|event_type|attempt|discriminator)`)

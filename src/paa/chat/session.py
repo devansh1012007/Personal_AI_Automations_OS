@@ -128,7 +128,6 @@ CHAT_EVENT_TYPES: Final[frozenset[EventType]] = frozenset(
         EventType.CHAT_SESSION_STARTED,
         EventType.CHAT_SESSION_NAMED,
         EventType.CHAT_SESSION_ENDED,
-        EventType.CHAT_SESSION_NAMED,
         EventType.CHAT_TURN_PROPOSED,
         EventType.CHAT_TURN_COMPLETED,
         EventType.CHAT_TURN_FAILED,
@@ -299,8 +298,6 @@ def fold_session(events: Iterable[LedgerEvent]) -> ChatSessionRecord | None:
     proposed = completed = failed = cancelled = 0
     tokens = 0
     version = 0
-    name: str | None = None
-    name_source: str | None = None
 
     for event in events:
         version = event.state_version or version
@@ -335,15 +332,6 @@ def fold_session(events: Iterable[LedgerEvent]) -> ChatSessionRecord | None:
         elif etype is EventType.CHAT_SESSION_ENDED:
             status = STATUS_ENDED
             stopped_reason = _safe_str(payload.get("stopped_reason"))
-        elif etype is EventType.CHAT_SESSION_NAMED:
-            # Last usable name wins; a malformed row (crash-written, older
-            # schema) must not un-name an already-named session — the fold
-            # keeps the previous name the way it keeps a malformed STARTED's
-            # previous scope.
-            named = _safe_str(payload.get("name"))
-            if named is not None:
-                name = named
-                name_source = _safe_str(payload.get("source"))
         elif etype is EventType.CHAT_TURN_PROPOSED:
             status = STATUS_ACTIVE
             stopped_reason = None

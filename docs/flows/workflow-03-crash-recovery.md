@@ -44,13 +44,13 @@ c. If `phase is AWAITING_HUMAN` → `PARKED_HUMAN`; a crash is never consent
    (`:1632-1642`).
 d. If `attempts >= max_attempts` → `TASK_ABANDONED` event; outcome `ABANDONED`
    (`:1644-1652`).
-e. `_reconcile_workspace(projection)` (`:1795`):
+e. `_reconcile_workspace(projection)` (`:1798`):
    - Read latest `hot_serving_recovery_marks` checkpoint for the lineage.
    - Compare live filesystem manifest vs checkpoint hash.
    - Match → no drift (`[], []`).
    - Drift → `STATE_ROLLBACK_TRIGGERED` event with drifted/restored paths
      (`:1860`); `snapshotter.restore(root, expected)`; outcome `ROLLED_BACK`.
-   - No checkpoint ever taken → nothing can have drifted (`:1834`).
+   - No checkpoint ever taken → nothing can have drifted (`:1837`).
 f. `_requeue(projection)` (`recovery.py:1966`): enqueue to `StreamName.ORCHESTRATOR_CORE`
    with `{correlation_id, session_id, resume_phase, resume_step_index,
    recovered: true}`. Enqueue failure logged, non-fatal — ledger already
@@ -146,7 +146,7 @@ runs each via `Runtime.run(cid)`, which re-projects and resumes at
 | Hash-chain problem | Reported in `RecoveryReport.chain_problems`, never repaired (`recovery.py:1363-1373`) |
 | Single lineage throws | Logged as `UNRECOVERABLE`; sweep continues (`recovery.py:1426-1437`) |
 | Requeue fails | Logged non-fatal; ledger already open; next sweep retries (`recovery.py:2012-2017`) |
-| Workspace missing | Logged warning, no drift recorded (`recovery.py:1819-1822`) |
+| Workspace missing | Logged warning, no drift recorded (`recovery.py:1822-1825`) |
 | No checkpoint taken | Nothing can have drifted (`recovery.py:1811-1817`) |
 
 ## Persistence
