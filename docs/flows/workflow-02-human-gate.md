@@ -88,7 +88,7 @@ On `HUMAN_GATE_REJECTED` → `policy_decision` set, phase `BLOCKED` via
 
 ## Recovery behavior
 
-`RecoveryEngine.recover_correlation()` (`recovery.py:1032`):
+`RecoveryEngine.recover_correlation()` (`recovery.py:1478`):
 - `projection.phase is AWAITING_HUMAN` → `PARKED_HUMAN`, left waiting
   (`recovery.py:1157`). Never auto-cleared.
 

@@ -205,7 +205,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-04-08 | Low | consistency / testing | ledger.store, ledger.replay | `src/paa/ledger/store.py:608-634` (`save_snapshot` — no callers in `src`; only t | confirmed | not individually verified | OPEN |
 | F-04-09 | Low | consistency | ledger.recovery, coder.journal | `src/paa/ledger/recovery.py:675-690` (`_payload_text(payload, "session_id")` on  | confirmed | not individually verified | OPEN |
 | F-04-10 | Low | consistency / roadmap gap | ledger.replay, ledger.recovery, memory.t | `src/paa/ledger/replay.py:375-446` (`apply_tier_event` — consumers are tests onl | confirmed | not individually verified | OPEN |
-| F-04-11 | Low | performance | ledger.recovery, memory.tier | `src/paa/ledger/recovery.py:1098` (`project()` reads the whole tier lineage), `1 | confirmed | not individually verified | OPEN |
+| F-04-11 | Low | performance | ledger.recovery, memory.tier | `src/paa/ledger/recovery.py:1094` (`project()` reads the whole tier lineage), `1 | confirmed | not individually verified | OPEN |
 | F-04-12 | Low | correctness | ledger.recovery | `src/paa/ledger/recovery.py:1926` (`"restored_step_index": min(projection.comple | confirmed | not individually verified | OPEN |
 | F-05-09 | Low | consistency | coder/runtime_tools.py + memory/touch.py | src/paa/coder/runtime_tools.py:86-97 (`recall_facts` in `READ_ONLY_TOOLS`) and : | confirmed | not individually verified | OPEN |
 | F-05-10 | Low | security | agents/policy.py + core/types.py | src/paa/core/types.py:570-571 (SAFE excludes FILE_DELETE/SCHEMA_MIGRATE/EXTERNAL | confirmed | not individually verified | OPEN |
@@ -300,7 +300,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-20-08 | Low | performance / ux | tui.chat.wiring / memory.facts | `src/paa/tui/chat/wiring.py:250` (`facts = await repo.query_facts(limit=200)` —  | confirmed | not individually verified | OPEN |
 | F-20-09 | Low | performance / storage growth | storage.relational.database / storage.qu | `src/paa/storage/relational/database.py:547-555` (`Database.vacuum()` exists; gr | confirmed | not individually verified | OPEN |
 | F-20-10 | Low | performance | daemon / storage.queue / storage.relatio | `src/paa/daemon.py:164-168` (`_dispatch_loop` → `_claim_and_run` every 0.5 s; `c | confirmed | not individually verified | OPEN |
-| F-20-13 | Low | performance / ux | chat.session / tui.chat.screens | `src/paa/chat/session.py:534-566` (`list_sessions`: one `events_since` scan for  | confirmed | not individually verified | OPEN |
+| F-20-13 | Low | performance / ux | chat.session / tui.chat.screens | `src/paa/chat/session.py:690-722` (`list_sessions`: one `events_since` scan for  | confirmed | not individually verified | OPEN |
 | F-21-08 | Low | testing | src/paa/ledger/store.py | tests/ledger/test_store.py:153-172 (`asyncio.gather` — interleaving on one event | confirmed | not individually verified | OPEN |
 | F-21-09 | Low | testing | tests/conftest.py | tests/conftest.py:110-121 (`ClassVar[dict[str, bytes]]`, docstring says the shar | confirmed | not individually verified | OPEN |
 | F-21-10 | Low | testing | tests/conftest.py | tests/conftest.py:160 (`logging.disable(logging.WARNING)` in an autouse fixt | confirmed | not individually verified | OPEN |
