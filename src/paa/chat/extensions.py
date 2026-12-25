@@ -436,6 +436,7 @@ class ChatExtensionSurface:
         allow_unverified: bool = False,
         mandate_permissions: frozenset[Permission] | None = None,
         harness_attached: bool = False,
+        always_gate_risk_profile: float = 0.90,
     ) -> None:
         from paa.marketplace.installer import PackageInstaller
 
@@ -446,6 +447,11 @@ class ChatExtensionSurface:
         self._permission_mode = permission_mode
         self._mandate_permissions = mandate_permissions
         self._harness_attached = harness_attached
+        # The always-gate threshold every dispatch this surface mints gates
+        # on (usa.py step 3.5). Default mirrors
+        # PolicySettings.always_gate_risk_profile; hosts that own settings
+        # pass the configured value through.
+        self._always_gate_risk_profile = always_gate_risk_profile
         # The signature gate's own rule, passed through unchanged: a
         # local skill directory is unsigned, and installing one is an
         # explicit opt-in the operator makes — never a default this
@@ -1004,7 +1010,11 @@ class ChatExtensionSurface:
             adapter = self._claw
         elif contract.provider == "marketplace":
             adapter = self._marketplace
-        return UnifiedSkillAdapter(self._registry, [adapter] if adapter else [])
+        return UnifiedSkillAdapter(
+            self._registry,
+            [adapter] if adapter else [],
+            always_gate_risk_profile=self._always_gate_risk_profile,
+        )
 
     def _grants(self) -> frozenset[Permission]:
         """The ``mandate ∩ policy`` legs, tighten-only (the adapter's rule)."""

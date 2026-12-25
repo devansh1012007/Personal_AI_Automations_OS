@@ -117,7 +117,10 @@ short-circuits on CRITICAL or structural failure; never acts on "mostly valid"
 - Anti-goals: cosine similarity ≥ 0.82 (vector) or phrase match (fallback)
   blocks the task (`policy.py:262`).
 - Risk score [0,1] decides human-gate need; `always_gate_risk_profile=0.90`
-  (`config.py:410`).
+  (`config.py:494`). The threshold is enforced at skill dispatch too
+  (`skills/usa.py` step 3.5): a skill's effective risk is its declared value
+  raised by the derived permission/provider floors (`skills/risk_gate.py`),
+  so metadata cannot lower it below the gate.
 
 ### 11. Delegation safety
 

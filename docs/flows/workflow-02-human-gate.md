@@ -22,6 +22,15 @@ Two gate points in the built-in pipeline's `run()`:
 3. **Post-execution** (`src/paa/pipelines/builtin.py:793`): after `_execute_steps`, if
    `state.phase is AWAITING_HUMAN`, return (`src/paa/pipelines/builtin.py:793`).
 
+A fourth gate point sits on the skill door, outside the pipeline loop: a skill
+whose *effective* risk (declared value raised by the derived permission and
+provider floors of `src/paa/skills/risk_gate.py`) reaches
+`always_gate_risk_profile` is denied at dispatch (`src/paa/skills/usa.py`
+step 3.5) unless a bound approval callback grants it. Denials are journalled
+as `TOOL_CALL_DENIED` by the dispatch door (`src/paa/chat/extensions.py`),
+keyed by skill identity, version and provider — so a high-risk skill cannot
+reach its adapter without an explicit decision in any mode.
+
 The `TaskProjection.phase` becomes `AWAITING_HUMAN`; `is_resumable` is
 **False** (`ledger/replay.py:62`) — recovery will park it, never auto-clear
 (`recovery.py:1156`).

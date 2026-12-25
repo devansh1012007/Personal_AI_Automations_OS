@@ -140,7 +140,7 @@ working. `backend_coldlake` likewise takes `"s3"` or the alias `"minio"`. The
 | `mode` | `ASK` | `PermissionMode.ASK` |
 | `anti_goal_threshold` | `0.82` | Cosine similarity kill threshold |
 | `auto_confidence_floor` | `0.80` | AUTO mode gate skip |
-| `always_gate_risk_profile` | `0.90` | Belt-and-braces human gate |
+| `always_gate_risk_profile` | `0.90` | Belt-and-braces human gate; enforced at skill dispatch (usa.py step 3.5) + derived floors (skills/risk_gate.py) |
 | `latency_budget_ms` | `50.0` | Logged, not fatal |
 
 ### `SandboxSettings`

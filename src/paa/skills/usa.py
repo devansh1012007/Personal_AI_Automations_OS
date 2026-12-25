@@ -11,6 +11,13 @@ which walks the RFC §8.2 pipeline in a fixed order:
    subset of the active mode's grants, or dispatch is refused *before a sandbox
    boots*. A skill needing ``NET_EGRESS`` under ``LOCKDOWN`` is a hard stop, not
    a downgrade;
+3.5. **always-gate risk threshold** — the contract's *effective* risk (see
+   :mod:`paa.skills.risk_gate`:
+   ``max(declared, permission_floor, provider_floor)`` — metadata can never
+   lower it) is compared against the always-gate threshold. At or above it,
+   dispatch pauses for a bound approval callback, or is refused when none is
+   available — still before a sandbox boots and, like every refusal here,
+   before the skill's reliability is touched;
 4. **sandbox mount + invoke** — hand off to the adapter for the contract's
    provider;
 5. **secret proxy** — the skill reaches credentials only through a host-bound
@@ -52,15 +59,24 @@ from paa.core.errors import (
 )
 from paa.core.types import Permission, PermissionMode
 from paa.skills.contracts import SkillResult
+from paa.skills.risk_gate import RiskGateVerdict, evaluate_risk_gate
 from paa.validation.schema_validator import SchemaValidator
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from paa.sandbox.base import Sandbox
     from paa.skills.adapters.base import SkillAdapter
     from paa.skills.adapters.base import SkillResult as AdapterResult
     from paa.skills.contracts import SkillContract
     from paa.skills.registry import SkillRegistry, SkillVectorStore
     from paa.skills.secrets import SecretBroker, SecretValue
+
+    #: The approval seam a host may bind: called only when a contract's
+    #: effective risk reaches the always-gate threshold, awaited to a boolean
+    #: decision. ``None`` (the default) means refuse — the ledger records the
+    #: refusal.
+    GateCallback = Callable[[SkillContract, RiskGateVerdict], Awaitable[bool]]
 
 __all__ = ["UnifiedSkillAdapter"]
 
@@ -72,6 +88,12 @@ log = structlog.get_logger(__name__)
 #: constrained ``reliability_weight`` column, which the registry clamps to [0,1].
 _RELIABILITY_UP = 0.05
 _RELIABILITY_DOWN = 0.10
+
+#: The default always-gate threshold, mirroring
+#: :attr:`paa.config.PolicySettings.always_gate_risk_profile`. Hosts that own
+#: settings pass the configured value through the constructor (the chat
+#: extension surface threads it); the default keeps a bare USA honest.
+_DEFAULT_ALWAYS_GATE_RISK_PROFILE = 0.90
 
 
 class _BoundSecretProxy:
@@ -148,12 +170,21 @@ class UnifiedSkillAdapter:
         validator: SchemaValidator | None = None,
         reliability_up: float = _RELIABILITY_UP,
         reliability_down: float = _RELIABILITY_DOWN,
+        always_gate_risk_profile: float = _DEFAULT_ALWAYS_GATE_RISK_PROFILE,
+        gate_callback: GateCallback | None = None,
     ) -> None:
         self._registry = registry
         self._adapters: dict[str, SkillAdapter] = {a.provider: a for a in adapters}
         self._validator = validator or SchemaValidator()
         self._reliability_up = reliability_up
         self._reliability_down = reliability_down
+        self._always_gate_risk_profile = always_gate_risk_profile
+        # ``None`` = refuse-and-record: a contract at or above the threshold is
+        # denied before execution and the denial lands in the ledger through
+        # the dispatch door's journal. A host that owns a synchronous human
+        # UX (the coder loop's ``_confirm`` is the template) binds a callback
+        # here and answers the gate itself.
+        self._gate_callback = gate_callback
 
     @property
     def registry(self) -> SkillRegistry:
@@ -185,7 +216,10 @@ class UnifiedSkillAdapter:
         :raises SkillContractError: the skill is unknown/inactive, its contract
             is invalid, or no adapter services its provider.
         :raises PermissionDeniedError: the contract requires a permission the
-            active ``mode`` does not grant.
+            active ``mode`` does not grant, or its effective risk (declared
+            risk raised by the permission/provider floors of
+            :mod:`paa.skills.risk_gate`) reaches
+            ``always_gate_risk_profile`` and no approval was granted.
         """
         # -- step 1: discovery (resolve the concrete contract) ---------------
         contract = await self._registry.get(skill_name)
@@ -217,6 +251,52 @@ class UnifiedSkillAdapter:
             )
             raise PermissionDeniedError(
                 missing=[p.value for p in missing], mode=mode.value
+            )
+
+        # -- step 3.5: the always-gate risk threshold ------------------------
+        # RFC §8.2's missing half of step 3: the mode's grants clear what a
+        # skill may *declare*, the threshold clears what it can *cost*. The
+        # effective risk is ``max(declared, permission_floor, provider_floor)``
+        # (risk_gate.py — floors can only raise it, so missing or untrusted
+        # metadata cannot slip a skill under the gate), compared "at or above"
+        # like the plan-side precedent in agents/policy.py. Ordered after the
+        # permission check so LOCKDOWN keeps its honest air-gap error.
+        verdict = evaluate_risk_gate(contract, self._always_gate_risk_profile)
+        if verdict.gate_demanded:
+            approved = False
+            if self._gate_callback is not None:
+                approved = bool(await self._gate_callback(contract, verdict))
+            if not approved:
+                # Refusal before execution: raised (not returned) so the skill
+                # is never scored, and the dispatch door's journal records it
+                # as TOOL_CALL_DENIED keyed by skill identity, version,
+                # provider and the derivation that triggered it.
+                log.warning(
+                    "skills.usa.risk_gate_denied",
+                    skill=skill_name,
+                    provider=contract.provider,
+                    version=contract.version,
+                    mode=mode.value,
+                    declared_risk=contract.risk_profile,
+                    effective_risk=verdict.effective_risk,
+                    threshold=verdict.threshold,
+                )
+                raise PermissionDeniedError(
+                    missing=[
+                        f"risk profile {verdict.effective_risk:.2f} >= always-gate "
+                        f"threshold {self._always_gate_risk_profile:.2f} "
+                        f"(skill={skill_name}, version={contract.version}, "
+                        f"provider={contract.provider}, "
+                        f"declared={contract.risk_profile:.2f}, "
+                        f"source=deterministic_rule)"
+                    ],
+                    mode=mode.value,
+                )
+            log.info(
+                "skills.usa.risk_gate_approved",
+                skill=skill_name,
+                effective_risk=verdict.effective_risk,
+                threshold=verdict.threshold,
             )
 
         adapter = self._adapters.get(contract.provider)
