@@ -1362,7 +1362,8 @@ def tui(
         "--theme",
         help="Palette the dashboard renders through — a builtin (default, "
         "high-contrast, light, dracula, paper, solarized-dark) or a "
-        "PAA_HOME/themes/<name>.toml override.",
+        "PAA_HOME/themes/<name>.toml override. A persisted "
+        "PAA_CHAT__THEME (the shared --theme door's key) also applies.",
     ),
 ) -> None:
     """Run the interactive dashboard until you quit."""

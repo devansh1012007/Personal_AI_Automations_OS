@@ -292,8 +292,8 @@ _COMMANDS: Final[tuple[_CommandSpec, ...]] = (
     ),
     _CommandSpec(
         name="/theme",
-        help_text="show or switch the palette; switch with /theme <name>",
-        display="theme — show, or set via /theme <name>",
+        help_text="show, set, or save the palette; save persists it (opt-in)",
+        display="theme — show, set, or save the palette",
         slash=lambda chat, argument: chat.theme_command(argument),
         palette=_palette_theme,
     ),
@@ -1517,7 +1517,7 @@ class ChatApp(App[None]):
         )
 
     def theme_command(self, argument: str) -> None:
-        """/theme — show the palette in use, or switch to a named one.
+        """/theme — show the palette in use, switch to a named one, or save.
 
         The bare form names the current palette and where it came from
         (builtin or the file that won the name). ``/theme <name>``
@@ -1528,14 +1528,19 @@ class ChatApp(App[None]):
         does not resolve is the loader's own refusal, which lists every
         selectable name. The switch is live: the new palette is registered
         under the primary id, F2's pair member is re-registered for it,
-        and the next frame renders through it.
+        and the next frame renders through it. ``/theme save`` persists
+        the choice as ``PAA_CHAT__THEME`` behind the same opt-in gate as
+        ``/model save`` (issue #61's persistence half).
         """
+        if argument == "save":
+            self._save_theme_choice()
+            return
         if not argument:
             self.system_line(
                 f"theme: {self._data_theme.name} (from {self._data_theme.source}) — "
                 "switch with /theme <name> (a builtin or a "
-                "PAA_HOME/themes/<name>.toml override); F2 toggles "
-                "high-contrast"
+                "PAA_HOME/themes/<name>.toml override); /theme save "
+                "persists the choice; F2 toggles high-contrast"
             )
             return
         try:
@@ -1578,6 +1583,44 @@ class ChatApp(App[None]):
         self._data_theme = data
         self.theme = HC_THEME_NAME if self.theme == CHAT_THEME_NAME else CHAT_THEME_NAME
         self.theme = CHAT_THEME_NAME
+
+    def _save_theme_choice(self) -> None:
+        """/theme save — persist the current palette as PAA_CHAT__THEME.
+
+        The ``/model save`` shape exactly (issue #56): the write goes
+        through :func:`paa.config.set_env_key` — one key, atomic, nothing
+        else in the file touched — gated on the opt-in flag; the
+        confirmation names the exact file written, the CWD ``.env`` the
+        boot door reads on the next start. The key the boot door reads
+        (:func:`paa.cli.chat.resolve_theme_option`) is the same one, so
+        the very next ``paa chat`` starts on the saved palette unless a
+        ``--theme`` flag overrides it.
+        """
+        if not self._wiring.settings.save_theme_choice:
+            self.system_line(
+                "theme persistence is opt-in: set PAA_CHAT__SAVE_THEME_CHOICE=1 "
+                "(env or .env) and retry. Nothing was written."
+            )
+            return
+        from pathlib import Path
+
+        from paa.config import CHAT_THEME_ENV_KEY, set_env_key
+
+        path = Path.cwd() / ".env"
+        try:
+            set_env_key(path, CHAT_THEME_ENV_KEY, self._data_theme.name)
+        except OSError as exc:
+            self.system_line(microcopy(ErrorKind.STORAGE, exc))
+            return
+        self.system_line(
+            f"saved theme {self._data_theme.name} to {path} as "
+            f"{CHAT_THEME_ENV_KEY} — the next `paa chat` boots with it"
+        )
+        self.journal.log(
+            "ui.theme_saved",
+            theme=self._data_theme.name,
+            path=str(path),
+        )
 
     async def show_doctor(self) -> None:
         """/doctor — the checks this surface can actually run, honestly labelled."""

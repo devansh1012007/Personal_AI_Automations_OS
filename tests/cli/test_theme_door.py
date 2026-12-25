@@ -277,3 +277,126 @@ class TestThePlainCombination:
         out = _plain(result.stdout)
         assert "--theme picks the palette" in out
         assert "Drop --plain" in out
+
+
+class TestThePersistedKey:
+    """``PAA_CHAT__THEME`` — the key ``/theme save`` writes (issue #61's
+    persistence half): a start with no ``--theme`` flag resolves the
+    persisted palette exactly like the flag, the ``--model`` precedence
+    shape (flag over key, key over default), through the one resolver
+    both doors share.
+    """
+
+    def test_the_key_alone_boots_the_named_palette(
+        self,
+        captured: dict[str, Any],
+        fake_chat_runner: None,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # The chat door probes for Textual before the runner this fixture
+        # captures — same gate as the flag tests above.
+        pytest.importorskip(
+            "textual",
+            reason="the chat door refuses before the captured runner without "
+            "the [tui] extra; gate (dev)/(all) install it",
+        )
+        from paa.tui.theme import LIGHT_THEME
+
+        monkeypatch.setenv("PAA_CHAT__THEME", "light")
+        result = runner.invoke(app, ["chat"])
+        assert result.exit_code == 0
+        # Identity: the key resolved the same builtin object the flag does.
+        assert captured["theme"] is LIGHT_THEME
+
+    def test_the_key_alone_boots_the_dashboard_too(
+        self,
+        captured: dict[str, Any],
+        fake_tui_runner: None,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from paa.tui.theme import HIGH_CONTRAST_THEME
+
+        monkeypatch.setenv("PAA_CHAT__THEME", "high-contrast")
+        result = runner.invoke(app, ["tui"])
+        assert result.exit_code == 0
+        assert captured["theme"] is HIGH_CONTRAST_THEME
+
+    def test_the_flag_beats_the_key(
+        self,
+        captured: dict[str, Any],
+        fake_tui_runner: None,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The explicit flag wins — the ``--model`` precedence shape."""
+        from paa.tui.theme import HIGH_CONTRAST_THEME
+
+        monkeypatch.setenv("PAA_CHAT__THEME", "light")
+        result = runner.invoke(app, ["tui", "--theme", "high-contrast"])
+        assert result.exit_code == 0
+        assert captured["theme"] is HIGH_CONTRAST_THEME
+
+    def test_a_blank_key_is_not_a_choice(
+        self,
+        captured: dict[str, Any],
+        fake_tui_runner: None,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Blank is "not persisted", not a name to resolve (or refuse)."""
+        from paa.tui.theme import DEFAULT_THEME
+
+        monkeypatch.setenv("PAA_CHAT__THEME", "")
+        result = runner.invoke(app, ["tui"])
+        assert result.exit_code == 0
+        assert captured["theme"] is DEFAULT_THEME
+
+    def test_a_typo_in_the_key_refuses_like_the_flag(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The key resolves through the loader's own door: a typo costs a
+        named refusal (exit 1, the selectable list), not a silent default
+        — the flag's rule, unchanged."""
+        monkeypatch.setenv("PAA_CHAT__THEME", "nope")
+        result = runner.invoke(app, ["tui"])
+        assert result.exit_code == 1
+        out = _plain(result.stdout)
+        assert "no theme named 'nope'" in out
+        assert _SELECTABLE in out
+
+    def test_a_per_user_file_named_by_the_key_wins(
+        self,
+        captured: dict[str, Any],
+        fake_tui_runner: None,
+        home: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The key resolves against ``PAA_HOME`` too — a user file with the
+        key's name wins over the builtin of the same name, loudly."""
+        themes = home / "themes"
+        themes.mkdir(parents=True, exist_ok=True)
+        dusk = themes / "dusk.toml"
+        dusk.write_text('[theme]\n"chat.memory" = "#ff00ff"\n', encoding="utf-8")
+        monkeypatch.setenv("PAA_CHAT__THEME", "dusk")
+        result = runner.invoke(app, ["tui"])
+        assert result.exit_code == 0
+        theme = captured["theme"]
+        assert theme.name == "dusk"
+        assert theme.source == str(dusk)
+        assert theme.colour("chat.memory") == "#ff00ff"
+
+    def test_the_settings_shape_pins_the_key_and_the_gate(self) -> None:
+        """``ChatSettings`` defaults: nothing persisted, the gate closed —
+        and the constant names the exact ``.env`` key both halves spell."""
+        from paa.config import CHAT_THEME_ENV_KEY, ChatSettings
+
+        chat = ChatSettings()
+        assert chat.theme is None
+        assert chat.save_theme_choice is False
+        assert CHAT_THEME_ENV_KEY == "PAA_CHAT__THEME"
+
+    def test_the_chat_help_names_the_persisted_key(self) -> None:
+        """The door's own vocabulary: the flag's help says a key persists
+        a choice, not just the flag today."""
+        result = runner.invoke(app, ["chat", "--help"])
+        assert result.exit_code == 0
+        help_text = _plain(result.stdout)
+        assert "PAA_CHAT__THEME" in help_text

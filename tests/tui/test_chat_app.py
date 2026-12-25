@@ -34,7 +34,7 @@ from textual.widgets import Footer, Static
 
 from paa.chat.loop import ChatReply, EchoChatModel
 from paa.chat.session import CHAT_CHANNEL, CHAT_EVENT_TYPES
-from paa.config import CHAT_MODEL_ENV_KEY, ChatSettings
+from paa.config import CHAT_MODEL_ENV_KEY, CHAT_THEME_ENV_KEY, ChatSettings
 from paa.core.errors import PolicyViolation
 from paa.core.types import PermissionMode
 from paa.ledger.store import LedgerStore
@@ -2217,3 +2217,139 @@ async def test_the_palette_theme_picker_switches_the_palette(
         assert any(
             "theme set to solarized-dark" in note for note in _system_messages(chat)
         )
+
+
+# ---------------------------------------------------------------------------
+# Issue #61's persistence half: /theme save writes PAA_CHAT__THEME to the
+# CWD .env through the /model save shape (issue #56) — opt-in gate, one key
+# via set_env_key, the confirmation naming the file — and the boot door
+# (paa.cli.chat.resolve_theme_option) reads the same key, so the saved
+# palette is the next start's palette unless a --theme flag overrides it.
+# ---------------------------------------------------------------------------
+
+
+async def test_bare_theme_command_advertises_the_save_door(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """The bare form names the persistence door alongside the switch."""
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        await app._dispatch_slash("/theme")
+        await pilot.pause()
+        chat = app.chat_screen
+        assert chat is not None
+        notes = _system_messages(chat)
+        assert any(
+            "theme: default (from builtin)" in note and "/theme save" in note
+            for note in notes
+        )
+        await _wait_for_setup(app)
+
+
+async def test_theme_save_with_opt_in_persists_the_choice(
+    paa_home: Path,
+    db: Database,
+    ledger: LedgerStore,
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """/theme save writes PAA_CHAT__THEME to the CWD .env and confirms.
+
+    The write goes through :func:`paa.config.set_env_key` — one key,
+    atomic, nothing else in the file touched — gated on the opt-in flag;
+    the confirmation names the exact file, and the journal records the
+    save with the palette and the path.
+    """
+    monkeypatch.chdir(tmp_path)
+    wiring = _wiring(ledger, db, paa_home, tmp_path)
+    settings = wiring.settings.model_copy(update={"save_theme_choice": True})
+    app = ChatApp(dataclasses.replace(wiring, settings=settings))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        await app._dispatch_slash("/theme dracula")
+        await pilot.pause()
+        await app._dispatch_slash("/theme save")
+        await pilot.pause()
+        chat = app.chat_screen
+        assert chat is not None
+        notes = _system_messages(chat)
+        assert any(
+            "saved theme dracula" in note and CHAT_THEME_ENV_KEY in note
+            for note in notes
+        )
+        assert any(
+            row.get("event") == "ui.theme_saved" and row.get("theme") == "dracula"
+            for row in app.journal.ring
+        )
+        await _wait_for_setup(app)
+
+    env = tmp_path / ".env"
+    assert env.is_file(), "the opt-in save must write the CWD .env"
+    assert dotenv_values(env)[CHAT_THEME_ENV_KEY] == "dracula"
+
+
+async def test_theme_save_without_opt_in_writes_nothing(
+    paa_home: Path,
+    db: Database,
+    ledger: LedgerStore,
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """Default off: the door refuses by name and touches no file."""
+    monkeypatch.chdir(tmp_path)
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        await app._dispatch_slash("/theme save")
+        await pilot.pause()
+        chat = app.chat_screen
+        assert chat is not None
+        notes = _system_messages(chat)
+        assert any(
+            "theme persistence is opt-in" in note
+            and "Nothing was written" in note
+            for note in notes
+        )
+        await _wait_for_setup(app)
+
+    assert not (tmp_path / ".env").exists()
+
+
+async def test_the_header_indicator_paints_each_field(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """The header row is the model/session indicator (#61): the session id
+    in the session colour, the model in the memory accent, the policy in
+    trust, the separators muted.
+
+    The accents are cosmetic — the plain content is unchanged (pinned by
+    the header tests above), colour never carrying meaning alone: these
+    spans assert the *decoration* the default palette paints, read from
+    the header's own Text so the pin is the render's, not the model's.
+    """
+    from rich.color import Color
+
+    from paa.tui.theme import DEFAULT_THEME
+
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test():
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        content = chat.header.content
+        assert isinstance(content, Text)
+        styled = {content.plain[span.start : span.end]: span.style for span in content.spans}
+
+        def _colour(prefix: str) -> Color:
+            style = next(style for text, style in styled.items() if text.startswith(prefix))
+            assert style.color is not None
+            return style.color
+
+        assert _colour("paa chat ") == Color.parse(DEFAULT_THEME.colours["chat.muted"])
+        assert _colour("session ") == Color.parse(
+            DEFAULT_THEME.colours["chat.session"]
+        )
+        assert _colour(" · model:") == Color.parse(DEFAULT_THEME.colours["chat.memory"])
+        assert _colour(" · policy:") == Color.parse(DEFAULT_THEME.colours["chat.trust"])
+        await _wait_for_setup(app)
