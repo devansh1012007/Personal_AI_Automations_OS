@@ -9,8 +9,8 @@ sandbox. Handing the worker the planner's packet would place the user's
 long-horizon thinking inside the process most likely to be compromised.
 
 So the split is a security boundary, not an optimisation, and
-:class:`WorkerContextBuilder` enforces it by dropping every narrative domain
-outright rather than trusting a prompt to stay on topic.
+:class:`WorkerContextBuilder` enforces it — when it runs — by dropping every
+narrative domain outright; the built-in pipeline never dispatches it today.
 
 On "context builder uses AI"
 ----------------------------

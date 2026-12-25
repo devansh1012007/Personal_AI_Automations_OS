@@ -179,7 +179,7 @@ Not reviewed (delegated to their owning agents, cited only where cross-cutting):
 - Component: tui.chat.wiring / memory.facts
 - Location: `src/paa/tui/chat/wiring.py:250` (`facts = await repo.query_facts(limit=200)` — no `entity_id`, no `max_scan` override), `src/paa/memory/facts.py:1296-1301` (`LIMIT max_scan` = default 10_000) and `:1306–1309` (a pydantic `Fact` built per row before the Python-side cut to `limit`), plus `wiring.py:227` (`ContradictionDetector.open_conflicts()` per dashboard open).
 - Root cause: `query_facts` cannot push `min_confidence` or ranking into SQL by design (facts.py:25-26, 1270–1273), so every caller pays the full scan; the dashboard is the only UI-path caller that needs none of the pool.
-- Trigger: opening `/memory` (or the plain `/memory` print, plain.py:438) on a mature store.
+- Trigger: opening `/memory` (or the plain `/memory` print, plain.py:637) on a mature store.
 - Expected: the display query stops at 200 candidates (an importance-ordered SQL `LIMIT` is exactly what `query_facts` refuses for *ranking* reasons, but the dashboard re-sorts in the table anyway).
 - Actual: up to 10k row reads + 10k `Fact` validations per dashboard open, on the UI thread's event loop.
 - Impact: a perceptible pause when opening the dashboard on a large store; bounded and operator-triggered, hence Low.
