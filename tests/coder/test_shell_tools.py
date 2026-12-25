@@ -16,6 +16,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -97,6 +98,64 @@ class TestShellArgv:
         assert isinstance(argv, tuple)
         assert argv[-1] == "echo hi; rm -rf /"
         assert all(isinstance(p, str) and p for p in argv)
+
+
+class TestWindowsEnforcementDecisions:
+    """The Windows half of the protected-path enforcement, pinned off-host.
+
+    The windows-latest job runs the real pwsh suite; the *decisions* that
+    broke it — the enforcement gate reading the platform and refusing
+    every call, and the window chmod'ing directories whose mark the OS
+    will not enforce — are pure Python, so folding the gate's platform
+    read / the ``IS_WINDOWS`` constant pins them from any host and a
+    regression cannot wait for a Windows runner to be named again.
+    """
+
+    def test_enforcement_gate_passes_on_an_nt_fold(
+        self, monkeypatch: Any
+    ) -> None:
+        # The gate reads ``os.name`` through this module's own global, so
+        # the fold is contained to it: pathlib picks WindowsPath per
+        # construction from the *real* ``os.name``, so patching the os
+        # module itself would poison the whole pytest process instead of
+        # just the gate under test.
+        monkeypatch.setattr(st, "os", SimpleNamespace(name="nt"))
+        assert st._enforcement_supported() is True
+
+    async def test_windows_fold_runs_the_tool_not_a_blanket_refusal(
+        self, tmp_path: Path, monkeypatch: Any
+    ) -> None:
+        monkeypatch.setattr(st, "IS_WINDOWS", True)
+        dry = DryRunSandbox(stdout="hi")
+        tool = st.BashTool(_ws(tmp_path), sandbox=dry)
+        payload = _payload(await tool.run({"command": "echo hi"}))
+        assert payload["ok"] is True
+        assert payload["protected_paths_enforced"] is True
+        assert dry.invocations[0]["command"][0] == "pwsh"
+
+    def test_window_plan_drops_directory_pairs_on_windows(
+        self, tmp_path: Path, monkeypatch: Any
+    ) -> None:
+        root = tmp_path / "ws"
+        root.mkdir()
+        git_dir = root / ".git"
+        git_dir.mkdir()
+        (git_dir / "config").write_bytes(b"[core]\n")
+        obj = st._ProtectedObject(
+            reason=st._PROTECTED_GIT_REASON,
+            resolved=git_dir,
+            outside_workspace=False,
+            label=".git",
+        )
+        monkeypatch.setattr(st, "IS_WINDOWS", True)
+        assert st._window_chmod_plan(obj) == [
+            (git_dir / "config", st._READONLY_FILE_MODE)
+        ]
+        monkeypatch.setattr(st, "IS_WINDOWS", False)
+        assert st._window_chmod_plan(obj) == [
+            (git_dir, st._READONLY_DIR_MODE),
+            (git_dir / "config", st._READONLY_FILE_MODE),
+        ]
 
 
 class TestArgumentValidation:

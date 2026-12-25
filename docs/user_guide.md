@@ -380,7 +380,10 @@ cannot touch them while the call runs, and a post-call drift check fails the cal
 the protected set changed. The enforcement flag is on (`PROTECTED_PATHS_ENFORCED`),
 and every refusal names a greppable reason (`PROTECTED_PATH_REFERENCE`,
 `PROTECTED_PATH_UNENFORCEABLE`, `PROTECTED_PATH_DRIFT`). The guarantee is scoped to
-the subprocess backend on POSIX — container backends are not covered by that claim.
+the subprocess backend: on POSIX the read-only window blocks file writes and
+directory membership; on Windows the window blocks file writes (read-only
+attribute) while directory-level changes are caught by the post-call drift
+check — container backends are not covered by that claim.
 
 **Gates default to reject.** Policy parks a task at a gate; you answer it. The
 default answer is refusal (section 3), so an unattended `paa gate` cannot approve
