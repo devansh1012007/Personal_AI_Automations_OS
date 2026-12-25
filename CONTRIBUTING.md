@@ -21,6 +21,9 @@ See [AGENTS.md](AGENTS.md) for the invariants (ledger first, replayability, sche
 - A host needs `python` on a system path, or some sandbox tests fail.
 - If you add or remove tests, run `.venv/bin/python scripts/status.py` to refresh the README
   status block; CI checks it.
+- If you flip a row in `docs/Audit/remediation/findings-ledger.csv`, run
+  `.venv/bin/python scripts/remediation_progress.py --write` to refresh
+  `docs/Audit/remediation/progress.md`; CI checks it.
 - If you change dependencies, run `uv lock` and commit the result.
 
 ## Commits and pull requests
