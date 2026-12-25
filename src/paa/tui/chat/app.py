@@ -695,15 +695,16 @@ class ChatApp(App[None]):
         the signal payload (``facade.remember`` stamps it), empty for rows
         written before it was stamped.
 
-        The scan is the facade's own contract (``ChatTurnFacade._read_episodic``
-        in :mod:`paa.chat.loop`): the channel is walked newest-first with
-        **no row limit**, stopping at ``max_matches`` *session* matches. A
-        newest-N row window would cut across all sessions — once other
-        sessions had written newer turns, this session's history would
-        silently vanish from the resume transcript and from ``/context``,
-        and the surfaces would disagree with what a real turn's episodic
-        read packs. The matched-count break bounds the walk; the ledger
-        and the cold lake keep the full record either way.
+        One session-filtered query bounded by ``max_matches`` (#107): the
+        scan asks storage for this session's k newest rows on the channel,
+        under the composite ``(channel, session_id, received_at DESC, id
+        DESC)`` index — all four terms, so the engine cuts at ``k`` from
+        the index alone. The channel walk this replaced read every row of
+        every session newer than this session's k-th-newest match, because
+        session identity lived only inside the payload — the bounded
+        newest-N row window this file once shipped (and F-18-16 removed)
+        cut across sessions, so the walk was the workaround for having no
+        session predicate in storage: same filter, same order, same k-cut — bounded now.
         """
         signals = self._wiring.signals
         if signals is None or self._session_id is None or max_matches <= 0:
@@ -711,7 +712,10 @@ class ChatApp(App[None]):
         wanted = str(self._session_id)
         found: list[tuple[str, str, str]] = []
         try:
-            async for signal in signals.iter_by_channel(CHAT_CHANNEL, newest_first=True):
+            rows = await signals.recent_by_session(
+                CHAT_CHANNEL, wanted, limit=max_matches
+            )
+            for signal in reversed(rows):  # newest-first query, oldest-first scan
                 try:
                     payload: Any = json.loads(signal.raw_payload)
                 except ValueError:
@@ -725,12 +729,9 @@ class ChatApp(App[None]):
                     found.append(
                         (str(role), text, turn_id if isinstance(turn_id, str) else "")
                     )
-                if len(found) >= max_matches:
-                    break
         except Exception as exc:
             self.journal.log(error_event, error=str(exc))
             return []
-        found.reverse()
         return found
 
     async def _stop_turn(self) -> None:

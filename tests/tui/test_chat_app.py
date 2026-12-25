@@ -204,6 +204,54 @@ async def test_transcript_scans_outside_any_row_window(
     assert [row["text"] for row in recent] == ["old user 1", "old user 2", "old user 3"]
 
 
+async def test_transcript_scan_is_bounded_by_the_session_filter(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """Issue #107: the transcript read touches at most the window's rows.
+
+    The scan used to walk the whole ``chat.turn`` channel (every row of every
+    session) and filter by session in Python; with the session predicate in
+    storage, the read is the window it serves — 200 unrelated rows from
+    other sessions must not cross the boundary.
+    """
+    monkeypatch.setattr("paa.tui.chat.app._RESUME_WINDOW", 3)
+    wiring = _wiring(ledger, db, paa_home, tmp_path)
+    signals = wiring.signals
+    assert signals is not None
+    session = uuid.uuid4()
+    noise = uuid.uuid4()
+    for index in range(3):
+        await _record_turn(signals, session, "user", f"mine {index}")
+    for index in range(200):
+        await _record_turn(signals, noise, "user", f"noise {index}")
+
+    rows_read = 0
+    original = db.fetch_all
+
+    async def counting(sql: str, params: Any = ()) -> list[Any]:
+        nonlocal rows_read
+        out = await original(sql, params)
+        if "cold_lake_signals" in sql:
+            rows_read += len(out)
+        return out
+
+    monkeypatch.setattr(db, "fetch_all", counting)
+
+    app = ChatApp(wiring)  # never mounted: the scan needs no screen
+    app._session_id = session
+
+    transcript = await app._load_transcript()
+    recent = await app._recent_turns(3)
+
+    assert transcript == [("user", "mine 0"), ("user", "mine 1"), ("user", "mine 2")]
+    assert [row["text"] for row in recent] == ["mine 0", "mine 1", "mine 2"]
+    assert rows_read <= 3 + 3, (
+        f"transcript/context reads touched {rows_read} cold-lake rows with "
+        "200 unrelated signals in the channel"
+    )
+
+
 # ---------------------------------------------------------------------------
 # /context's query derivation (PR #210 review F-5): the reconstructed packet
 # is scored by the message of the turn the ledger's last result describes —
