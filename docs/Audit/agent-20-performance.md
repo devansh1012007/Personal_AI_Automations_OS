@@ -158,7 +158,7 @@ Not reviewed (delegated to their owning agents, cited only where cross-cutting):
 - Root cause: the virtualized stream keeps every message block for the session's lifetime, and the streaming refresh path does a linear list search plus a linear prefix-sum fix-up per flush.
 - Trigger: one long-running chat session (thousands of messages/notes); every streamed reply.
 - Expected: per-flush UI work bounded (constant or O(log n)); resident memory bounded or trimmable.
-- Actual: with n blocks, each ~30 ms flush was O(n) twice in Python when filed (a 10k-block session did ~660k list operations per second of streaming; #125 removed both walks); memory holds every message text until `/new` or session switch (`clear()` at widgets.py:401-407).
+- Actual: with n blocks, each ~30 ms flush was O(n) twice in Python when filed (a 10k-block session did ~660k list operations per second of streaming; #125 removed both walks); memory holds every message text until `/new` or session switch (`clear()` at widgets.py:390-401).
 - Impact: streaming replies get visibly laggier as the conversation grows, and a long-running session's RSS grows without bound on a 4 GB host. The resume path is correctly bounded (`_RESUME_WINDOW = 500`, src/paa/tui/chat/app.py:130) — only the live session is exposed.
 - Recommended fix: store the streaming block's index at append instead of `index()`; replace the per-flush prefix-sum fix-up with per-block counts and lazy absolute offsets; optionally trim blocks beyond a window with an elision marker.
 - Missing test: a widget test asserting `_refresh_block` performs no `list.index` scan and no O(n) loop as block count grows (or a profile assertion at 5k blocks).

@@ -260,7 +260,7 @@ def _secret_findings_for_row(table: str, index: int, row_text: str) -> None:
     of truth: duplicating the regexes here would drift from the one place
     that already maintains them.
     """
-    from paa.attest.bundle import _secret_findings
+    from paa.attest.redaction import _secret_findings
 
     findings = _secret_findings(row_text)
     if findings:
