@@ -103,6 +103,12 @@ SESSION_NAME_MAX_CHARS: Final = 80
 NAME_SOURCE_USER: Final = "user"
 NAME_SOURCE_MODEL: Final = "model"
 
+#: The same budget and vocabulary under their private spellings (#62): the
+#: bound applied inside ``_bound_reason``'s naming sibling and the closed
+#: ``source`` vocabulary the fold validates against.
+_MAX_NAME_CHARS: Final = 80
+_NAME_SOURCES: Final[frozenset[str]] = frozenset({"user", "model"})
+
 #: List budget for ``fact_ids`` / ``signal_ids`` payloads. ``recall_k`` is
 #: small, but the payload bound must not depend on a caller honouring it.
 _MAX_ID_LIST: Final = 100
@@ -122,6 +128,7 @@ CHAT_EVENT_TYPES: Final[frozenset[EventType]] = frozenset(
         EventType.CHAT_SESSION_STARTED,
         EventType.CHAT_SESSION_NAMED,
         EventType.CHAT_SESSION_ENDED,
+        EventType.CHAT_SESSION_NAMED,
         EventType.CHAT_TURN_PROPOSED,
         EventType.CHAT_TURN_COMPLETED,
         EventType.CHAT_TURN_FAILED,
@@ -234,7 +241,11 @@ class ChatSessionRecord:
     follows the *last* session-scoped marker: an ``ENDED`` after which more
     turns arrive reads ``active`` again, because that is what the lineage
     says happened — the session has activity, whatever a previous close
-    claimed. The record is a view, not a gate.
+    claimed. The record is a view, not a gate. ``name``/``name_source``
+    (#62) follow the same rule at the field level: the *last*
+    ``CHAT_SESSION_NAMED`` row wins, the fold keeps the previous name
+    when a naming row's payload is malformed, and ``None`` names a
+    session nobody ever named — the fold's default, not a stored blank.
     """
 
     session_id: uuid.UUID
@@ -283,6 +294,8 @@ def fold_session(events: Iterable[LedgerEvent]) -> ChatSessionRecord | None:
     cross_session_episodic = False
     status = STATUS_ACTIVE
     stopped_reason: str | None = None
+    name: str | None = None
+    name_source: str | None = None
     proposed = completed = failed = cancelled = 0
     tokens = 0
     version = 0
@@ -322,6 +335,15 @@ def fold_session(events: Iterable[LedgerEvent]) -> ChatSessionRecord | None:
         elif etype is EventType.CHAT_SESSION_ENDED:
             status = STATUS_ENDED
             stopped_reason = _safe_str(payload.get("stopped_reason"))
+        elif etype is EventType.CHAT_SESSION_NAMED:
+            # Last usable name wins; a malformed row (crash-written, older
+            # schema) must not un-name an already-named session — the fold
+            # keeps the previous name the way it keeps a malformed STARTED's
+            # previous scope.
+            named = _safe_str(payload.get("name"))
+            if named is not None:
+                name = named
+                name_source = _safe_str(payload.get("source"))
         elif etype is EventType.CHAT_TURN_PROPOSED:
             status = STATUS_ACTIVE
             stopped_reason = None
@@ -486,6 +508,37 @@ class ChatSessionJournal:
             "tokens_consumed": tokens_consumed,
         }
         return await self._append(EventType.CHAT_SESSION_ENDED, payload, "session-ended")
+
+    async def session_named(self, *, name: str, source: str) -> LedgerEvent:
+        """Append CHAT_SESSION_NAMED — the session's display name (#62).
+
+        The name is operator/model *display metadata*, the same class of
+        field ``scope`` and ``mandate_ref`` are (bounded free text, never
+        message text), so it rides a payload under this journal's own name
+        cap — a session name has no business approaching the generic
+        200-char reason budget, let alone the 8 KB inline limit. The
+        discriminator embeds the name's digest (the recall precedent), so
+        re-setting the same name dedupes under the ADR-0008 key while two
+        different names are two distinct rows — the lineage keeps its
+        naming history append-only, and "rename" is one more row, never a
+        delete.
+        """
+        bounded = name.strip()[:_MAX_NAME_CHARS]
+        if not bounded:
+            raise ValueError(
+                f"session name must be non-empty under the {_MAX_NAME_CHARS}-char cap,"
+                f" got {name!r}"
+            )
+        if source not in _NAME_SOURCES:
+            raise ValueError(f"unknown session name source {source!r}")
+        payload: dict[str, Any] = {
+            "v": 1,
+            "session_id": str(self._session_id),
+            "name": bounded,
+            "source": source,
+        }
+        discriminator = f"session-named:{text_sha256(bounded)[:12]}"
+        return await self._append(EventType.CHAT_SESSION_NAMED, payload, discriminator)
 
     # -- turns ---------------------------------------------------------------
 

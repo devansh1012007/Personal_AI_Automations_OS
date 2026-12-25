@@ -21,7 +21,7 @@ What is pinned here
   the record is a view, not a gate.
 * The fold is total: malformed payloads, unknown event types and empty
   lineages fold without raising.
-* Replay properties (hypothesis): any ordering of the eight chat event types
+* Replay properties (hypothesis): any ordering of the nine chat event types
   projects with no unknown events and no attempts, and folds to a record whose
   counters are exactly the multiset of what the stream carried.
 """
@@ -55,6 +55,7 @@ CHAT_EVENT_TYPES = (
     EventType.CHAT_SESSION_STARTED,
     EventType.CHAT_SESSION_NAMED,
     EventType.CHAT_SESSION_ENDED,
+    EventType.CHAT_SESSION_NAMED,
     EventType.CHAT_TURN_PROPOSED,
     EventType.CHAT_TURN_COMPLETED,
     EventType.CHAT_TURN_FAILED,
@@ -104,6 +105,8 @@ def _stream(cid: uuid.UUID, etypes: list[EventType]) -> list[LedgerEvent]:
             )
         elif etype is EventType.CHAT_SESSION_ENDED:
             payload["stopped_reason"] = "user"
+        elif etype is EventType.CHAT_SESSION_NAMED:
+            payload.update({"name": "names were here", "source": "user"})
         events.append(_event(etype, cid, i + 1, **payload))
     return events
 
@@ -439,6 +442,12 @@ class TestReplayProperties:
         assert record.turns_failed == seq.count(EventType.CHAT_TURN_FAILED)
         assert record.turns_cancelled == seq.count(EventType.CHAT_TURN_CANCELLED)
         assert record.tokens_consumed == 7 * seq.count(EventType.CHAT_TURN_COMPLETED)
+        # #62: a naming row lands the name wherever it sits in the ordering
+        # (last-wins with a single distinct name), and its absence leaves
+        # the fold's default — an unnamed session reads None, never blank.
+        named = EventType.CHAT_SESSION_NAMED in seq
+        assert record.name == ("names were here" if named else None)
+        assert record.name_source == ("user" if named else None)
 
         started_or_ended = [
             i

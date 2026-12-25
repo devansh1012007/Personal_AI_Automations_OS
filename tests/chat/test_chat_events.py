@@ -26,6 +26,12 @@ The ninth type is ``CHAT_SESSION_NAMED`` (#62, ADR-0064): the session-name
 row whose golden lives here like every other's, with the one deliberate
 difference the module's own docstring states — a *name* is chosen display
 text, carried bounded-verbatim, never attested-only like a message.
+
+* The vocabulary's whole blast radius (#62): every type in this tuple is
+  claimed by all three frozensets that classify it — ``CHAT_EVENT_TYPES``
+  (the journal's own), recovery's ``_CHAT_EVENT_TYPES`` (the chat-only
+  lineage rule) and replay's ``_NO_PHASE_CHANGE`` — so a new member cannot
+  land half-wired.
 """
 
 from __future__ import annotations
@@ -40,6 +46,7 @@ from hypothesis import settings as hyp_settings
 from hypothesis import strategies as st
 
 from paa.chat.session import (
+    CHAT_EVENT_TYPES,
     NAME_SOURCE_USER,
     ChatSessionJournal,
     session_record,
@@ -52,6 +59,7 @@ from paa.ledger.events import (
     compute_idempotency_key,
 )
 from paa.ledger.recovery import (
+    _CHAT_EVENT_TYPES,
     RecoveryEngine,
     RecoveryOutcome,
     close_interrupted_chat_turns,
@@ -69,6 +77,7 @@ CHAT_TYPES = (
     EventType.CHAT_SESSION_STARTED,
     EventType.CHAT_SESSION_NAMED,
     EventType.CHAT_SESSION_ENDED,
+    EventType.CHAT_SESSION_NAMED,
     EventType.CHAT_TURN_PROPOSED,
     EventType.CHAT_TURN_COMPLETED,
     EventType.CHAT_TURN_FAILED,
@@ -89,6 +98,8 @@ NAME_ID = "bb7e1f22-33c4-4d5e-af01-2b3c4d5e6f7a"
 HELLO_SHA = hashlib.sha256(b"hello").hexdigest()
 HELLO_PREVIEW = f"<str len=5 sha256={HELLO_SHA[:8]}>"
 HI_SHA = hashlib.sha256(b"hi there").hexdigest()
+APOLLO_NAME = "apollo planning"
+APOLLO_NAME_SHA = hashlib.sha256(APOLLO_NAME.encode()).hexdigest()
 
 GOLDEN_PAYLOADS: dict[EventType, dict] = {
     EventType.CHAT_SESSION_STARTED: {
@@ -114,6 +125,12 @@ GOLDEN_PAYLOADS: dict[EventType, dict] = {
         "turns_failed": 0,
         "turns_cancelled": 1,
         "tokens_consumed": 44,
+    },
+    EventType.CHAT_SESSION_NAMED: {
+        "v": 1,
+        "session_id": SID,
+        "name": APOLLO_NAME,
+        "source": "user",
     },
     EventType.CHAT_TURN_PROPOSED: {
         "v": 1,
@@ -187,6 +204,9 @@ EMITTERS = {
         turns_cancelled=1,
         tokens_consumed=44,
     ),
+    EventType.CHAT_SESSION_NAMED: lambda j: j.session_named(
+        name=APOLLO_NAME, source="user"
+    ),
     EventType.CHAT_TURN_PROPOSED: lambda j: j.turn_proposed(TURN, "hello"),
     EventType.CHAT_TURN_COMPLETED: lambda j: j.turn_completed(
         TURN,
@@ -214,6 +234,7 @@ DISCRIMINATORS = {
     EventType.CHAT_SESSION_STARTED: "session-started",
     EventType.CHAT_SESSION_NAMED: f"named:{NAME_ID}",
     EventType.CHAT_SESSION_ENDED: "session-ended",
+    EventType.CHAT_SESSION_NAMED: f"session-named:{APOLLO_NAME_SHA[:12]}",
     EventType.CHAT_TURN_PROPOSED: f"{TURN}:PROPOSED",
     EventType.CHAT_TURN_COMPLETED: f"{TURN}:COMPLETED",
     EventType.CHAT_TURN_FAILED: f"{TURN}:FAILED",
@@ -419,6 +440,21 @@ class TestPhaseInertness:
             assert etype not in TERMINAL_EVENTS, (
                 f"{etype.value} must never close a lineage"
             )
+
+    def test_all_nine_are_claimed_by_every_frozenset(self) -> None:
+        """The vocabulary's whole blast radius, one pin (#62).
+
+        A new chat EventType must land in the journal's own set, the
+        recovery sweep's chat-only-lineage rule and replay's no-phase set
+        the *same* commit: a member missing from recovery reclassifies a
+        chat lineage as resumable work, one missing from replay becomes a
+        phase mover. The test tuple in ``test_sessions.py`` is the fourth
+        copy; this pin keeps the three in ``src`` equal to it.
+        """
+        claimed = frozenset(CHAT_TYPES)
+        assert claimed <= CHAT_EVENT_TYPES
+        assert claimed <= _CHAT_EVENT_TYPES
+        assert claimed <= _NO_PHASE_CHANGE
 
     @pytest.mark.parametrize("etype", list(CHAT_TYPES))
     def test_single_chat_event_leaves_projection_alone(self, etype: EventType) -> None:

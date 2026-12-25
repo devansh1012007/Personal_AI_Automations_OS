@@ -209,7 +209,7 @@ class RecoveryOutcome(str, enum.Enum):
     W4 (the N2.3 exemption's mirror) — a lineage carrying only chat and
     memory-consult audit events (``CHAT_*``, ``MEMORY_RECALL_CONSULTED``,
     ``MEMORY_SIGNAL_EXTRACTED``) projects to the initial phase and is
-    never terminal, because all eight types are ``_NO_PHASE_CHANGE``.
+    never terminal, because all nine types are ``_NO_PHASE_CHANGE``.
     Without the exemption the sweep would re-queue every open chat
     session as a task on every boot — and a session that ended still
     reads non-terminal, so it would be re-queued forever. It is never
@@ -485,12 +485,15 @@ _CODER_NEUTRAL_TYPES = frozenset({EventType.RECOVERY_REPLAY_COMPLETED})
 
 #: W4 — the chat-session / memory-consult audit vocabulary. A lineage of
 #: only these is conversation, never task work (see
-#: :attr:`RecoveryOutcome.SKIPPED_CHAT_LINEAGE`).
+#: :attr:`RecoveryOutcome.SKIPPED_CHAT_LINEAGE`). CHAT_SESSION_NAMED (#62)
+#: rides here too: a named chat lineage is still conversation, and a
+#: missing member would reclassify a named session as resumable work.
 _CHAT_EVENT_TYPES = frozenset(
     {
         EventType.CHAT_SESSION_STARTED,
         EventType.CHAT_SESSION_NAMED,
         EventType.CHAT_SESSION_ENDED,
+        EventType.CHAT_SESSION_NAMED,
         EventType.CHAT_TURN_PROPOSED,
         EventType.CHAT_TURN_COMPLETED,
         EventType.CHAT_TURN_FAILED,
@@ -1556,7 +1559,7 @@ class RecoveryEngine:
 
         if _is_chat_only_lineage(kinds):
             # Chat/memory-consult audit only (W4): never task work, for the
-            # same reason a coder lineage is not — all eight types are
+            # same reason a coder lineage is not — all nine types are
             # phase-inert, so without the exemption every open session
             # would be re-queued as a task on every boot, forever. No
             # workspace reconcile (a conversation never had one), no
