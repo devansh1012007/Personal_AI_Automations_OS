@@ -168,7 +168,9 @@ TYPE_CHECKING_CLASSES: dict[str, str] = {
     "paa.agents.invocation": "E",
     "paa.agents.orchestrator": "C",
     "paa.chat.extensions": "E",
+    "paa.chat.native_tools": "C",
     "paa.chat.service": "C",
+    "paa.chat.work_tools": "E",
     "paa.cli.acp": "C",
     "paa.cli.attest": "E",
     "paa.cli.chat": "E",
@@ -270,6 +272,19 @@ TYPE_CHECKING_NOTES: dict[str, str] = {
         "names paa.chat.extensions (the extension surface — marketplace, "
         "skills, sandbox), which the plain chat product loads nowhere else: "
         "+45.9 ms"
+    ),
+    "paa.chat.native_tools": (
+        "names paa.chat.extensions (the extension surface) and paa.runtime "
+        "(the runtime boot) for the registrar's annotation-only parameters; "
+        "the surface and the boot stay out of the registrar's module import "
+        "so a chat boot pays for them only where the registration actually "
+        "runs: +56.2 ms (paa.runtime, measured on the wave host)"
+    ),
+    "paa.chat.work_tools": (
+        "names paa.coder.workspace, paa.ledger and paa.sandbox.base for the "
+        "door's annotation-only seams — paa.coder.journal, paa.coder.loop and "
+        "paa.coder.permissions are already runtime imports here, so every "
+        "named module is on the module's import path by other routes: ~0 ms"
     ),
     "paa.cli.attest": (
         "names paa.attest.bundle.Approval for the approval parser's return "
