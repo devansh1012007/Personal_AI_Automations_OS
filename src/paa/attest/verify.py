@@ -151,6 +151,20 @@ _OBSERVE_SCHEMA = "paa-observe-bundle/1"
 #: is embedded without importing the recorder into the verifier.
 _RECORD_SCHEMA = "paa-record/1"
 
+#: The redaction rule document's schema tag and target vocabulary, mirrored
+#: as literals the same way: the redaction door validates the signed summary
+#: without importing the producer-side redaction module into the verifier.
+#: The producer's constants are pinned equal to these by the redaction tests.
+_REDACTION_SCHEMA = "paa-redaction-rules/1"
+_REDACTION_V = 1
+_REDACTION_TARGETS = (
+    "transcript",
+    "diff",
+    "git_status",
+    "evidence_file",
+    "argv",
+)
+
 # -- the §6.3 report-state vocabulary ---------------------------------------
 # The spec's six unambiguous states (NEW_PRODUCT_SPEC.md §6.3). They are a
 # *verifier output*, never a bundle field: the artifact is unchanged, and the
@@ -524,6 +538,103 @@ def _consistency_check(
     )
 
 
+def _redaction_check(redaction_raw: object) -> tuple[CheckResult, list[str]]:
+    """Validate the signed redaction summary and derive its warnings.
+
+    The summary rides the signed header, so a *tampered* ledger breaks the
+    signature before this door ever runs; what this door catches is a
+    *producer-side* inconsistency that was signed as-is — an omission
+    entry citing a rule the manifest never declared, a target outside the
+    closed vocabulary, a foreign schema tag. Those refuse by name: a
+    summary a reader cannot interpret is the same failure mode as an
+    anonymous evidence row.
+
+    Returns the named check plus the warnings the summary owes the
+    reviewer: the omissions are disclosed, and the absence of redacted
+    material is stated as *omitted by rule*, never as proof that no
+    activity occurred. An absent block (no rules supplied at build) runs
+    no door at all — the pre-#111 verdict shape is unchanged.
+    """
+    block = _mapping(redaction_raw)
+    problems: list[str] = []
+    if redaction_raw is None or not isinstance(redaction_raw, dict):
+        problems.append("the redaction summary is not a JSON object")
+        block = {}
+    if block.get("schema") != _REDACTION_SCHEMA:
+        problems.append(
+            f"the redaction summary's schema is not {_REDACTION_SCHEMA!r}"
+        )
+    if block.get("v") != _REDACTION_V:
+        problems.append("the redaction summary's version is not 1")
+    rules = block.get("rules")
+    declared_ids: set[str] = set()
+    if not isinstance(rules, list) or not rules:
+        problems.append("the redaction summary declares no rules")
+    else:
+        for item in rules:
+            rule = _mapping(item)
+            rule_id = str(rule.get("id") or "")
+            target = str(rule.get("target") or "")
+            if not rule_id:
+                problems.append("a declared redaction rule carries no id")
+            elif rule_id in declared_ids:
+                problems.append(f"redaction rule id {rule_id[:24]!r} is declared twice")
+            else:
+                declared_ids.add(rule_id)
+            if target not in _REDACTION_TARGETS:
+                problems.append(
+                    f"rule {rule_id[:24]!r} targets {target[:24]!r}, outside the "
+                    "closed vocabulary"
+                )
+    omissions = block.get("omissions")
+    omission_rows = _rows(omissions) if isinstance(omissions, list) else []
+    if not isinstance(omissions, list):
+        problems.append("the omission ledger is not an array")
+    else:
+        for entry in omission_rows:
+            rule_id = str(entry.get("rule") or "")
+            target = str(entry.get("target") or "")
+            if rule_id and rule_id not in declared_ids:
+                problems.append(
+                    f"an omission cites rule {rule_id[:24]!r}, which the "
+                    "summary does not declare"
+                )
+            if target and target not in _REDACTION_TARGETS:
+                problems.append(
+                    f"an omission targets {target[:24]!r}, outside the closed "
+                    "vocabulary"
+                )
+            if not rule_id or not str(entry.get("where") or ""):
+                problems.append("an omission entry carries no rule or no where")
+            matches = entry.get("matches")
+            if not isinstance(matches, int) or isinstance(matches, bool) or matches < 0:
+                problems.append("an omission entry carries a non-count 'matches'")
+    if problems:
+        return CheckResult("redaction", False, _summary(problems)), []
+    rule_ids = [str(_mapping(item).get("id") or "") for item in rules or []]
+    total = sum(
+        int(entry.get("matches") or 0) for entry in omission_rows
+    )
+    warnings: list[str] = []
+    if omission_rows:
+        shown = ", ".join(rule_ids[:5]) + (
+            f" (+{len(rule_ids) - 5} more)" if len(rule_ids) > 5 else ""
+        )
+        warnings.append(
+            f"evidence was redacted before signing: {len(omission_rows)} "
+            f"omission(s) ({total} replacement(s)) under {len(rule_ids)} "
+            f"rule(s) ({shown}); the redacted material is omitted by rule — "
+            "its absence is not proof that no activity occurred"
+        )
+    detail = (
+        f"{len(rule_ids)} rule(s) in force, {len(omission_rows)} omission(s) "
+        "recorded"
+        if omission_rows
+        else f"{len(rule_ids)} rule(s) in force, no omissions recorded"
+    )
+    return CheckResult("redaction", True, detail), warnings
+
+
 def _derive_state(
     ok: bool,
     warnings: tuple[str, ...],
@@ -828,6 +939,13 @@ def verify_bundle(
         "notes": _mapping(raw.get("notes")),
         "signature_claims": claims,
     }
+    # The signed redaction summary (#111): inside the signed bytes exactly
+    # when the manifest carries it. A rule-less bundle has no key at all,
+    # so this recomputation stays byte-identical to the pre-#111 form for
+    # every existing bundle; a manifest that grows a redaction block (or
+    # loses one) after signing breaks ``signed_over`` here.
+    if "redaction" in raw:
+        signed_header["redaction"] = raw.get("redaction")
     signed_bytes = canonical_json(signed_header).encode("utf-8")
     signed_over = hashlib.sha256(signed_bytes).hexdigest()
     signature_problems: list[str] = []
@@ -909,6 +1027,14 @@ def verify_bundle(
     if expect_head is not None:
         checks.append(_expected_head_check(parsed_sections, expect_head))
 
+    # -- the redaction door (#111): the signed omission ledger ---------------
+    # Runs only when the manifest carries a redaction block — a rule-less
+    # bundle keeps the pre-#111 verdict shape, check-for-check.
+    redaction_warnings: list[str] = []
+    if "redaction" in raw:
+        redaction_check, redaction_warnings = _redaction_check(raw.get("redaction"))
+        checks.append(redaction_check)
+
     # -- the summary, so the verdict quotes what it verified ----------------
     test_entries = _rows((parsed_sections.get("tests") or {}).get("entries"))
     command_entries = _rows((parsed_sections.get("commands") or {}).get("entries"))
@@ -942,6 +1068,12 @@ def verify_bundle(
             "the run is T1-only: observe bundles (T1) witnessed it, but no "
             "recorded flight record (paa-record/1, the T2 capture) is embedded"
         )
+    # A redacted bundle is a caveat-bearing bundle: the omission ledger
+    # itself is integrity-checked (it is inside the signature), and the
+    # reviewer is told what it means — omitted by rule, never absent
+    # because nothing happened. The warning is derived from signed facts
+    # only, so it cannot be stripped without breaking the signature.
+    warnings.extend(redaction_warnings)
     # The builder's honesty caveats are signed in the diff section. A green
     # integrity verdict must still tell the reviewer that git was absent or
     # the diff was empty — integrity says the caveat is genuine, not that it
