@@ -35,7 +35,7 @@ import os
 import posixpath
 import sys
 from collections.abc import Mapping
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -730,7 +730,7 @@ def child_search_path() -> str:
 def build_child_env(
     spec: SandboxSpec,
     *,
-    workspace: Path | None = None,
+    workspace: Path | PurePath | None = None,
     recursion_ceiling: int = 4,
 ) -> dict[str, str]:
     """Construct the child environment from scratch.

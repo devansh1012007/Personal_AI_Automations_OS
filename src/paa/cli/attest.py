@@ -535,9 +535,13 @@ def _md_command(bundle_dir: Path) -> str:
     """The verification command as a fenced block the path cannot escape."""
     from paa.report.escape import _longest_backtick_run, _plain_text
 
-    text = _plain_text(str(bundle_dir))
     # The path is operator input, not bundle data, but a path containing a
     # backtick fence would still close the block when the body is pasted.
+    # ``as_posix`` because the fence is a ``bash`` block a reader pastes
+    # into a shell: a concrete Path would render with the *host's*
+    # separators (backslashes on Windows) and the pasted command would
+    # name a different tree than the example promises.
+    text = _plain_text(bundle_dir.as_posix())
     fence = "`" * max(3, _longest_backtick_run(text) + 1)
     return "\n".join(
         (f"{fence}bash", f"paa verify {text} --trust <signer-public-key>", fence)

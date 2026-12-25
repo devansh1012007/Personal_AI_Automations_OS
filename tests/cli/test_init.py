@@ -96,16 +96,28 @@ def _console() -> tuple[Console, TextIO]:
 def _fresh_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """A machine with nothing configured: every wizard key unset everywhere.
 
-    ``HOME`` is pointed at a throwaway directory so the default-home
-    resolution lands inside the test's ``tmp_path`` — the suite's
-    established isolation for tests that exercise ``Path.home()``
-    (``tests/coder/test_git_tools.py`` does the same) — and the model keys
-    stay unset because constructing the default providers performs no I/O
+    ``HOME`` and ``USERPROFILE`` are pointed at a throwaway directory so the
+    default-home resolution lands inside the test's ``tmp_path`` on every
+    platform: ``Path.home()`` is ``Path("~").expanduser()`` and the
+    platform expanduser's disagree about which variable is ``~`` —
+    posixpath reads ``HOME`` while ntpath reads ``USERPROFILE`` (with
+    ``HOMEDRIVE``+``HOMEPATH`` only as its fallback) and never consults
+    ``HOME``. Pinning ``HOME`` alone therefore moved the home on POSIX but
+    left a Windows run resolving the real profile — the wizard's default
+    ``~/.paa`` landed on the runner's ``C:\\Users\\<user>\\.paa`` and the
+    tests met it in the written ``.env``. Pinning both makes the answer
+    identical everywhere (on POSIX ``USERPROFILE`` is inert; on Windows it
+    is the authoritative one), the same belt-and-braces the suite already
+    uses for home-sensitive isolation (``tests/coder/test_git_tools.py``
+    pins the same variable family). The model keys stay unset because
+    constructing the default providers performs no I/O
     (``models/__init__.py``): the probe runs on the honest defaults a real
     first-run machine has.
     """
     real_home = tmp_path / "realhome"
     monkeypatch.setenv("HOME", str(real_home))
+    # The Windows half of the pin: ~ resolves from the profile, not HOME.
+    monkeypatch.setenv("USERPROFILE", str(real_home))
     for key in _WIZARD_KEYS:
         monkeypatch.delenv(key, raising=False)
     return real_home
