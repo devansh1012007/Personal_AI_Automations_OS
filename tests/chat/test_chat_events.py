@@ -77,7 +77,6 @@ CHAT_TYPES = (
     EventType.CHAT_SESSION_STARTED,
     EventType.CHAT_SESSION_NAMED,
     EventType.CHAT_SESSION_ENDED,
-    EventType.CHAT_SESSION_NAMED,
     EventType.CHAT_TURN_PROPOSED,
     EventType.CHAT_TURN_COMPLETED,
     EventType.CHAT_TURN_FAILED,
@@ -125,12 +124,6 @@ GOLDEN_PAYLOADS: dict[EventType, dict] = {
         "turns_failed": 0,
         "turns_cancelled": 1,
         "tokens_consumed": 44,
-    },
-    EventType.CHAT_SESSION_NAMED: {
-        "v": 1,
-        "session_id": SID,
-        "name": APOLLO_NAME,
-        "source": "user",
     },
     EventType.CHAT_TURN_PROPOSED: {
         "v": 1,
@@ -231,7 +224,6 @@ DISCRIMINATORS = {
     EventType.CHAT_SESSION_STARTED: "session-started",
     EventType.CHAT_SESSION_NAMED: f"named:{NAME_ID}",
     EventType.CHAT_SESSION_ENDED: "session-ended",
-    EventType.CHAT_SESSION_NAMED: f"session-named:{APOLLO_NAME_SHA[:12]}",
     EventType.CHAT_TURN_PROPOSED: f"{TURN}:PROPOSED",
     EventType.CHAT_TURN_COMPLETED: f"{TURN}:COMPLETED",
     EventType.CHAT_TURN_FAILED: f"{TURN}:FAILED",

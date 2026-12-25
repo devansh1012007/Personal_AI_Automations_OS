@@ -26,6 +26,7 @@ twice:
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable
 from typing import Any
 
@@ -253,7 +254,9 @@ class TestChatKillChaos:
         # The operator names the interrupted session, then the boot sweep
         # runs again (the rename happened between two boots).
         journal = ChatSessionJournal(harness.ledger, session_id)
-        await journal.session_named(name="apollo blocker", source="user")
+        await journal.session_named(
+            "apollo blocker", source="user", name_id=str(uuid.uuid4())
+        )
         count_after_rename = await harness.ledger.count()
 
         events = await harness.ledger.read_correlation(session_id)
