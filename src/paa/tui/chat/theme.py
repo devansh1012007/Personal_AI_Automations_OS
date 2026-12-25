@@ -79,9 +79,10 @@ _CHAT_TOKENS: tuple[str, ...] = (
 )
 
 #: The builtin names whose palettes read best with Textual's ``dark``
-#: flag off (today's rule: the high-contrast variant and the light theme;
-#: every other theme keeps the dark flag, the dark-terminal assumption).
-_NOT_DARK_NAMES: frozenset[str] = frozenset({"high-contrast", "light"})
+#: flag off (today's rule: the light-reading themes — high-contrast, the
+#: ``light`` builtin and its warm sibling ``paper``; every other theme
+#: keeps the dark flag, the dark-terminal assumption).
+_NOT_DARK_NAMES: frozenset[str] = frozenset({"high-contrast", "light", "paper"})
 
 
 def _variable(theme: DataTheme, token: str) -> str:
@@ -144,6 +145,20 @@ def _textual_theme(data: DataTheme, *, name: str) -> Theme:
             "surface": surface,
             "muted": muted,
             "footer-key-foreground": memory,
+            # The composer's block cursor (issue #61): without these, Textual
+            # derives them from the theme's foreground/background — both
+            # ``ansi_default`` here — and the caret cell renders
+            # default-on-default, invisible on every terminal. The accent
+            # carries the block (the ``$primary`` rule for the app's own
+            # chrome), near-black text rides it (the light-accent family
+            # every dark palette uses reads against it), and the no-style
+            # row is pinned explicitly so the pair describes itself.
+            # Textual's own nord/flexoki themes set the same three for the
+            # same reason. (``dark=False`` palettes never reach these — the
+            # TextArea's ``:light`` cursor rule draws its own colours.)
+            "input-cursor-background": memory,
+            "input-cursor-foreground": "#0b0b0b",
+            "input-cursor-text-style": "none",
         },
     )
 
