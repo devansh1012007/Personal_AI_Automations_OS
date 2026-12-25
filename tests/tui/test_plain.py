@@ -628,8 +628,8 @@ def _turn_result(fact_id: str) -> SimpleNamespace:
         signal_ids=(),
         bundle_tokens=0,
         skill_calls=(),
-            skill_outcomes=(),
-            token_ceiling=0,
+        skill_outcomes=(),
+        token_ceiling=0,
     )
 
 
@@ -910,35 +910,6 @@ class _ToolUsingService:
         )
 
 
-class _ToolRefusingService:
-    """A service whose turn died mid-dispatch on the first tool call."""
-
-    async def create_session(self) -> uuid.UUID:
-        return uuid.uuid4()
-
-    async def send(self, session_id: Any, text: str, on_delta: Any = None) -> Any:
-        return SimpleNamespace(
-            turn_id="turn-refused",
-            status=PipelineStatus.FAILED.value,
-            reply="",
-            error="PermissionDeniedError: missing ['PERM_SANDBOX_RUN']",
-            recalled_fact_ids=(),
-            signal_ids=(),
-            tokens_consumed=1,
-            bundle_tokens=0,
-            token_ceiling=0,
-            skill_calls=("greeter",),
-            skill_outcomes=(),
-        )
-
-
-# ---------------------------------------------------------------------------
-# Session naming (#62): /rename, /naming, /new <name>, the boot --name, the
-# named /sessions listing, and the auto-naming note — the plain surface's
-# half of the feature the TUI carries.
-# ---------------------------------------------------------------------------
-
-
 class _NamingService:
     """A service fake that records the naming doors the loop calls."""
 
@@ -980,8 +951,8 @@ class _NamingService:
             tokens_consumed=1,
             bundle_tokens=0,
             skill_calls=(),
-            skill_outcomes=(),
-            token_ceiling=0,
+        skill_outcomes=(),
+        token_ceiling=0,
             session_name=named_this_turn,
         )
 

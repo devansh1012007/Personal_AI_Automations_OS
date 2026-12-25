@@ -47,8 +47,6 @@ import hashlib
 import uuid
 from typing import TYPE_CHECKING, Any
 
-import structlog
-
 from paa.chat.extensions import _MAX_RESULT_CHARS
 from paa.coder.journal import (
     LedgerToolJournal,
@@ -69,7 +67,6 @@ if TYPE_CHECKING:
 
 __all__ = ["ChatWorkTools", "build_work_catalogue"]
 
-log = structlog.get_logger(__name__)
 
 
 class ChatWorkTools:
