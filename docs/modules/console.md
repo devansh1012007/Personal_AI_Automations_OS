@@ -39,7 +39,7 @@ No new event type and no new gate: mutations ride the extension surface's own `E
 
 ### `screens.py` — the screen and its modals
 
-`ConsoleScreen` (`src/paa/tui/chat/screens.py:1060`) binds the keys: `i` inspect (the declaration read out, `src/paa/tui/chat/screens.py:1236`), `c` conformance, `f` fork, `d` install, `a` activate, `r` refresh. Its modals:
+`ConsoleScreen` (`src/paa/tui/chat/screens.py:1060`) binds the keys: `i` inspect (the declaration read out, `src/paa/tui/chat/screens.py:1242`), `c` conformance, `f` fork, `d` install, `a` activate, `r` refresh. Its modals:
 
 - `ConsoleInspectModal` (`src/paa/tui/chat/screens.py:782`) — one pipeline's declaration as text, the facts `paa pipeline inspect` prints.
 - `ConformanceModal` (`src/paa/tui/chat/screens.py:799`) — the standard's own one-page report, verdict per check.

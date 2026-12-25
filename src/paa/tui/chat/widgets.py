@@ -42,7 +42,7 @@ from rich.markdown import Markdown
 from rich.segment import Segment
 from rich.style import Style
 from rich.text import Text
-from textual.app import ComposeResult
+from textual.app import ComposeResult, RenderResult
 from textual.containers import VerticalScroll
 from textual.geometry import Size
 from textual.scroll_view import ScrollView
@@ -66,8 +66,6 @@ from paa.tui.chat.render import (
 _NO_STYLE: Final = Style()
 
 if TYPE_CHECKING:
-    from textual.app import RenderResult
-
     from paa.chat.session import ChatSessionRecord
 
 __all__ = [
