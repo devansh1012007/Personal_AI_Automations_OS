@@ -30,6 +30,14 @@ and this module is the seam that picks the front-end:
   conformance), with Esc climbing back to the conversation. It is a TUI
   screen, so it refuses the ``--plain`` combination rather than silently
   opening a surface the plain loop does not have.
+* ``--workspace`` (issue #64) is the tool door's opt-in: a path bound as the
+  jailed tree for the coder work catalogue (file read/edit, shell, git),
+  offered to the agent only when the flag is given. ``--mode`` names the
+  coder policy's own mode for that door (``ask`` | ``accept_edits`` |
+  ``plan``) and requires ``--workspace``; the runtime-wide policy mode is
+  untouched. ASK confirmations are answered interactively on both surfaces
+  (the TUI's modal, the plain loop's y/N read) — a headless host never
+  sees one, because the door denies by default.
 
 The module-level ``app`` is the standard typer sub-app export, wired into the
 root CLI by the orchestrator (see ``paa.cli.main``).
@@ -254,12 +262,16 @@ async def _run_tui(
     start_on_console: bool = False,
     theme: Theme | None = None,
     model_source: str | None = None,
+    workspace: Path | None = None,
+    work_mode: str | None = None,
 ) -> None:
     """Build the runtime, wire the chat surface, run the Textual app.
 
     ``theme`` is the resolved data theme the app renders through; ``None``
     is the app's own default (the shipped palette), so the no-``--theme``
     start and the explicit ``--theme default`` start are identical.
+    ``workspace``/``work_mode`` are the M3 tool door's opt-in (see the
+    module docstring); ``None`` keeps chat exactly what it was.
     """
     from paa.runtime import Runtime
     from paa.tui.chat.app import ChatApp
@@ -268,7 +280,11 @@ async def _run_tui(
     runtime = await Runtime.build(settings)
     try:
         wiring = ChatWiring.from_runtime(
-            runtime, settings=settings.chat, model_source=model_source
+            runtime,
+            settings=settings.chat,
+            model_source=model_source,
+            workspace=workspace,
+            work_mode=work_mode,
         )
         _redirect_runtime_logs_to_file(wiring.home)
         chat_app = ChatApp(
@@ -354,6 +370,19 @@ def chat(
         "high-contrast, light) or a PAA_HOME/themes/<name>.toml override. "
         "F2 still toggles the high-contrast escape hatch.",
     ),
+    workspace: str | None = typer.Option(
+        None,
+        "--workspace",
+        help="Jailed working tree for the agent's file/shell/git tools "
+        "(issue #64). Opt-in: without it chat offers no work tool at all.",
+    ),
+    work_mode: str | None = typer.Option(
+        None,
+        "--mode",
+        help="Coder policy mode for the --workspace tool door: ask (confirm "
+        "anything risky), accept_edits (auto-allow workspace edits), plan "
+        "(read-only: every mutating tool is refused). Requires --workspace.",
+    ),
 ) -> None:
     """Open the chat surface: the TUI by default, or --plain."""
     if ctx.invoked_subcommand is not None:
@@ -382,6 +411,25 @@ def chat(
     settings, model_source = _resolved_settings(model)
     _check_model(settings)
 
+    # The tool door's flag checks, before anything is built (the --theme
+    # rule: a flag typo costs a check, not a boot).
+    if work_mode is not None and workspace is None:
+        console.print(
+            "[red]--mode tunes the --workspace tool door[/red] — give a "
+            "workspace to jail the tools into, or drop --mode."
+        )
+        raise typer.Exit(2)
+    resolved_workspace: Path | None = None
+    if workspace is not None:
+        from paa.coder.workspace import resolve_workspace
+        from paa.core.errors import PaaError
+
+        try:
+            resolved_workspace = resolve_workspace(workspace)
+        except PaaError as exc:
+            console.print(f"[red]invalid workspace[/red] {escape(exc.message)}")
+            raise typer.Exit(1) from exc
+
     if plain:
         # The plain door's own refusal arm (issue #127): run_plain_session
         # builds the runtime inside the loop thread and re-raises substrate
@@ -399,7 +447,11 @@ def chat(
 
         try:
             run_plain_session(
-                settings, session_id=parsed_session, model_source=model_source
+                settings,
+                session_id=parsed_session,
+                model_source=model_source,
+                workspace=resolved_workspace,
+                work_mode=work_mode,
             )
         except KeyboardInterrupt:
             console.print("[dim]left paa chat[/dim]")
@@ -443,6 +495,8 @@ def chat(
                 start_on_console=open_console,
                 theme=selected_theme,
                 model_source=model_source,
+                workspace=resolved_workspace,
+                work_mode=work_mode,
             )
         )
     except KeyboardInterrupt:  # pragma: no cover — the TUI handles Ctrl+C itself

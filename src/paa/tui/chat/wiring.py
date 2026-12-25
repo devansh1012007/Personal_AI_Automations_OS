@@ -51,6 +51,7 @@ from paa.tui.chat.resilience import (
 
 if TYPE_CHECKING:
     from paa.chat.extensions import ChatExtensionSurface
+    from paa.chat.work_tools import ChatWorkTools
     from paa.memory.facts import Fact
     from paa.runtime import Runtime
     from paa.sandbox.base import Sandbox
@@ -59,6 +60,52 @@ if TYPE_CHECKING:
 __all__ = ["ChatWiring"]
 
 log = structlog.get_logger(__name__)
+
+
+def _work_tools_door(
+    runtime: Runtime, workspace: Path | None, work_mode: str | None
+) -> ChatWorkTools | None:
+    """The M3 door, built only when the host bound a workspace (opt-in).
+
+    Lazy imports: the door and the coder policy are workspace-shaped
+    machinery, and a plain chat boot (the default) must not pay for them.
+    ``work_mode`` is the coder policy's own mode for this door — parsed
+    here so a typo is a named refusal at the wiring boundary, not a bare
+    ValueError inside a boot. The blob store degrades exactly as the
+    coder CLI's own build does: a misconfigured cold lake costs the
+    journal its size-offload leg, not the door.
+    """
+    if workspace is None:
+        return None
+    from paa.chat.work_tools import ChatWorkTools
+    from paa.coder.permissions import PermissionMode as CoderPermissionMode
+    from paa.coder.permissions import ToolPermissionPolicy
+    from paa.coder.workspace import Workspace
+
+    if work_mode is None:
+        mode = CoderPermissionMode.ASK
+    else:
+        try:
+            mode = CoderPermissionMode(work_mode.lower())
+        except ValueError:
+            raise PaaError(
+                f"unknown work mode {work_mode!r} — expected one of "
+                f"{', '.join(m.value for m in CoderPermissionMode)}"
+            ) from None
+    blob_store = None
+    try:
+        from paa.storage.coldlake import get_blob_store
+
+        blob_store = get_blob_store(runtime.settings.storage)
+    except PaaError:
+        blob_store = None
+    return ChatWorkTools(
+        runtime.ledger,
+        Workspace(root=workspace),
+        policy=ToolPermissionPolicy(mode=mode),
+        sandbox=runtime.sandbox,
+        blob_store=blob_store,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +134,11 @@ class ChatWiring:
     #: The extension surface the service's turns dispatch through (C8.4).
     #: ``None`` is the no-catalogue degrade — see :func:`_extension_surface`.
     extensions: ChatExtensionSurface | None = None
+    #: The workspace-bound coder door (issue #64, M3): the fs/shell/git
+    #: catalogues behind the coder gate order, offered only when the host
+    #: opted in with a workspace. ``None`` is the no-workspace default —
+    #: chat without a jailed tree offers no mutating tool at all.
+    work_tools: ChatWorkTools | None = None
     #: The context settings the service was built with (the runtime's turn
     #: token ceiling). Carried on the wiring itself so :meth:`with_model` —
     #: a ``/model`` switch — can rebuild the service without silently
@@ -105,6 +157,8 @@ class ChatWiring:
         runtime: Runtime,
         *,
         settings: ChatSettings | None = None,
+        workspace: Path | None = None,
+        work_mode: str | None = None,
         attempts: int = DEFAULT_ATTEMPTS,
         backoff: tuple[float, ...] = DEFAULT_BACKOFF,
         model_source: str | None = None,
@@ -115,6 +169,13 @@ class ChatWiring:
         :meth:`paa.chat.service.ChatService.from_runtime` builds its own —
         through the blob-store factory, degrading to ``None`` — so the UI and
         the service agree on whether episodic recall exists.
+
+        ``workspace`` is the M3 opt-in: a path bound as the jailed tree for
+        the coder work catalogue (fs/shell/git). ``None`` (the default)
+        keeps chat exactly what it was — no work tools offered or
+        dispatched. ``work_mode`` names the coder policy's own mode for
+        that door (``ask`` | ``accept_edits`` | ``plan``); the runtime-wide
+        policy mode stays untouched, governing the skills door.
         """
         signals = _build_signals(runtime)
         resolved = settings if settings is not None else runtime.settings.chat
@@ -138,6 +199,7 @@ class ChatWiring:
             build_chat_model(resolved), attempts=attempts, backoff=backoff
         )
         extensions = _extension_surface(runtime)
+        work_tools = _work_tools_door(runtime, workspace, work_mode)
         service = ChatService(
             ledger=runtime.ledger,
             db=runtime.db,
@@ -148,6 +210,7 @@ class ChatWiring:
             model=resilient,
             signals=signals,
             extensions=extensions,
+            work_tools=work_tools,
         )
         return cls(
             service=service,
@@ -161,6 +224,7 @@ class ChatWiring:
             resilient=resilient,
             sandbox=runtime.sandbox,
             extensions=extensions,
+            work_tools=work_tools,
             context_settings=runtime.settings.context,
             model_source=model_source,
         )
@@ -181,6 +245,7 @@ class ChatWiring:
         backoff: tuple[float, ...] = DEFAULT_BACKOFF,
         sandbox: Sandbox | None = None,
         extensions: ChatExtensionSurface | None = None,
+        work_tools: ChatWorkTools | None = None,
         context_settings: ContextSettings | None = None,
         model_source: str | None = None,
     ) -> ChatWiring:
@@ -188,7 +253,8 @@ class ChatWiring:
 
         ``context_settings`` is optional and backward compatible: ``None``
         (the default) keeps the service's own fallback to the global
-        settings, so existing callers see no change.
+        settings, so existing callers see no change. ``work_tools`` is the
+        M3 door: ``None`` (the default) keeps the no-workspace posture.
         """
         inner = model if model is not None else build_chat_model(settings)
         resilient = ResilientChatModel(inner, attempts=attempts, backoff=backoff)
@@ -202,6 +268,7 @@ class ChatWiring:
             model=resilient,
             signals=signals,
             extensions=extensions,
+            work_tools=work_tools,
         )
         return cls(
             service=service,
@@ -215,6 +282,7 @@ class ChatWiring:
             resilient=resilient,
             sandbox=sandbox,
             extensions=extensions,
+            work_tools=work_tools,
             context_settings=context_settings,
             model_source=model_source,
         )
@@ -237,6 +305,7 @@ class ChatWiring:
             model=resilient,
             signals=self.signals,
             extensions=self.extensions,
+            work_tools=self.work_tools,
         )
         return ChatWiring(
             service=service,
@@ -250,6 +319,7 @@ class ChatWiring:
             resilient=resilient,
             sandbox=self.sandbox,
             extensions=self.extensions,
+            work_tools=self.work_tools,
             # The switch changes the model, nothing else — the wiring's own
             # ceiling must ride along, or the *second* ``/model`` would read
             # ``None`` here and hand the new service the process-wide

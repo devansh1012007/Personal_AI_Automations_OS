@@ -2100,3 +2100,57 @@ async def test_failed_turns_system_line_names_the_attempted_tool(
             "turn failed" in note and "tools 1 attempted (greeter)" in note
             for note in notes
         ), notes
+
+
+async def test_the_tool_confirm_modal_answers_an_ask(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """The work door's ASK is answered by the modal: one bool out.
+
+    The TUI binds its modal as the door's confirm at mount; the modal
+    shows the tool and the policy's reason (never raw args — the ledger's
+    redacted preview rides in), ``y`` dismisses True, ``n`` dismisses
+    False, and the awaiting dispatch coroutine gets exactly that answer.
+    """
+    from paa.chat.work_tools import ChatWorkTools
+    from paa.coder.permissions import ToolPermissionPolicy as CoderPolicy
+    from paa.coder.workspace import Workspace
+    from paa.tui.chat.screens import ToolConfirmModal
+
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    door = ChatWorkTools(ledger, Workspace(ws), policy=CoderPolicy())
+    wiring = ChatWiring.from_parts(
+        ledger=ledger,
+        db=db,
+        creator=MemoryCreator(db),
+        settings=ChatSettings(),
+        signals=SignalRepository(db, ContentAddressedStore(tmp_path / "cold")),
+        home=paa_home,
+        permission_mode=PermissionMode.ASK,
+        model=EchoChatModel(),
+        work_tools=door,
+    )
+    app = ChatApp(wiring)
+    async with app.run_test() as pilot:
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if await wiring.service.list_sessions():
+                break
+        _wait = asyncio.create_task(
+            app._confirm_tool_call("bash", {"command": "ls"}, "ask mode")
+        )
+        await pilot.pause()
+        assert isinstance(app.screen, ToolConfirmModal)
+        assert (
+            str(app.screen.query_one("#tool-confirm-tool", Static).render()) == "bash"
+        )
+        await pilot.press("y")
+        assert await asyncio.wait_for(_wait, 10) is True
+
+        _wait = asyncio.create_task(app._confirm_tool_call("bash", {}, ""))
+        await pilot.pause()
+        assert isinstance(app.screen, ToolConfirmModal)
+        await pilot.press("n")
+        assert await asyncio.wait_for(_wait, 10) is False

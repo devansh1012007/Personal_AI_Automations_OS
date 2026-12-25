@@ -620,3 +620,108 @@ class TestTheWorkDoor:
             assert rows and all(r["session_id"] == str(sid) for r in rows)
         finally:
             await runtime.close()
+
+
+class TestTheWiringDoor:
+    """The wiring builds the door only when the host bound a workspace.
+
+    ``ChatWiring.from_runtime`` is the CLI path; ``from_parts`` is the
+    tests'/hosts' path; ``with_model`` (the ``/model`` switch) must carry
+    the door across the rebuilt service — a model switch silently
+    dropping the work catalogue would be a silent capability change.
+    """
+
+    async def test_no_workspace_builds_no_door(self, tmp_path: Path) -> None:
+        from paa.tui.chat.wiring import ChatWiring
+
+        runtime = await _build_runtime(tmp_path / "home")
+        try:
+            wiring = ChatWiring.from_runtime(runtime, settings=ChatSettings())
+            assert wiring.work_tools is None
+            assert wiring.service.work_tools is None
+        finally:
+            await runtime.close()
+
+    async def test_a_workspace_builds_the_door_default_ask(
+        self, tmp_path: Path
+    ) -> None:
+        from paa.coder.permissions import PermissionMode as CoderMode
+        from paa.tui.chat.wiring import ChatWiring
+
+        ws = tmp_path / "workspace"
+        ws.mkdir()
+        runtime = await _build_runtime(tmp_path / "home")
+        try:
+            wiring = ChatWiring.from_runtime(
+                runtime, settings=ChatSettings(), workspace=ws
+            )
+            door = wiring.work_tools
+            assert door is not None
+            assert wiring.service.work_tools is door
+            assert door.policy.mode is CoderMode.ASK
+            assert door.workspace_root.root == ws.resolve()
+        finally:
+            await runtime.close()
+
+    async def test_work_mode_names_the_door_policy(self, tmp_path: Path) -> None:
+        from paa.coder.permissions import PermissionMode as CoderMode
+        from paa.tui.chat.wiring import ChatWiring
+
+        ws = tmp_path / "workspace"
+        ws.mkdir()
+        runtime = await _build_runtime(tmp_path / "home")
+        try:
+            wiring = ChatWiring.from_runtime(
+                runtime, settings=ChatSettings(), workspace=ws, work_mode="plan"
+            )
+            assert wiring.work_tools is not None
+            assert wiring.work_tools.policy.mode is CoderMode.PLAN
+        finally:
+            await runtime.close()
+
+    async def test_an_unknown_work_mode_is_a_named_refusal(
+        self, tmp_path: Path
+    ) -> None:
+        from paa.core.errors import PaaError
+        from paa.tui.chat.wiring import ChatWiring
+
+        ws = tmp_path / "workspace"
+        ws.mkdir()
+        runtime = await _build_runtime(tmp_path / "home")
+        try:
+            with pytest.raises(PaaError, match="unknown work mode"):
+                ChatWiring.from_runtime(
+                    runtime,
+                    settings=ChatSettings(),
+                    workspace=ws,
+                    work_mode="yolo",
+                )
+        finally:
+            await runtime.close()
+
+    def test_with_model_carries_the_door_across_the_rebuild(
+        self, tmp_path: Path
+    ) -> None:
+        from paa.chat.work_tools import ChatWorkTools
+        from paa.coder.permissions import ToolPermissionPolicy as CoderPolicy
+        from paa.coder.workspace import Workspace
+        from paa.tui.chat.wiring import ChatWiring
+
+        class _Ledger:
+            pass
+
+        door = ChatWorkTools(
+            _Ledger(),  # type: ignore[arg-type]
+            Workspace(tmp_path),
+            policy=CoderPolicy(),
+        )
+        wiring = ChatWiring.from_parts(
+            ledger=_Ledger(),  # type: ignore[arg-type]
+            db=object(),  # type: ignore[arg-type]
+            creator=object(),  # type: ignore[arg-type]
+            settings=ChatSettings(),
+            model=_PlainModel(),
+            work_tools=door,
+        )
+        assert wiring.service.work_tools is door
+        assert wiring.with_model("echo").service.work_tools is door

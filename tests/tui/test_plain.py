@@ -957,3 +957,68 @@ def test_a_failed_turn_names_the_attempted_tool(loop_thread: Any) -> None:
     chat._dispatch_slash("/details full")
     rendered = out.getvalue()
     assert "▸ tool greeter — attempted (turn failed)" in rendered
+
+
+class _FakeDoor:
+    """The work door surface run() touches: the late-bound confirm."""
+
+    def __init__(self) -> None:
+        self.confirm: Any = None
+
+    def bind_confirm(self, confirm: Any) -> None:
+        self.confirm = confirm
+
+
+class _DoorAwareService:
+    """create_session works; the service exposes a work-tools door."""
+
+    def __init__(self) -> None:
+        self.work_tools = _FakeDoor()
+
+    async def create_session(self) -> uuid.UUID:
+        return uuid.uuid4()
+
+    async def list_sessions(self) -> list[Any]:
+        return []
+
+
+def test_run_binds_the_plain_consent_to_the_work_door(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A workspace-bound wiring means the plain loop owns the ASK half:
+    run() binds its y/N read as the door's confirm before serving turns."""
+    service = _DoorAwareService()
+    chat = _chat(loop_thread, service)
+    _feed(monkeypatch, ["/quit"])
+
+    chat.run()
+
+    assert service.work_tools.confirm == chat._confirm_tool_call
+
+
+def test_the_plain_consent_reads_y_and_n(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bound read answers the ASK: y/yes allow, anything else (and an
+    unreadable prompt) refuses — a prompt that cannot be answered must
+    not silently approve."""
+    chat = _chat(loop_thread, _DoorAwareService())
+
+    async def ask(answer: str | None) -> bool:
+        if answer is None:
+            monkeypatch.setattr(
+                "builtins.input",
+                lambda *_a, **_k: (_ for _ in ()).throw(EOFError),
+            )
+        else:
+            _feed(monkeypatch, [answer])
+        return await chat._confirm_tool_call("bash", {"command": "ls"}, "ask mode")
+
+    assert asyncio.run_coroutine_threadsafe(ask("y"), loop_thread).result(10)
+    assert asyncio.run_coroutine_threadsafe(ask("yes"), loop_thread).result(10)
+    assert not asyncio.run_coroutine_threadsafe(ask("n"), loop_thread).result(10)
+    assert not asyncio.run_coroutine_threadsafe(ask(""), loop_thread).result(10)
+    assert not asyncio.run_coroutine_threadsafe(ask(None), loop_thread).result(10)
+    out = chat._console.file.getvalue()
+    assert "bash wants to run" in out
+    assert "allow? [y/N]" in out

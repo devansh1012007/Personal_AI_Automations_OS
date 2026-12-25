@@ -226,6 +226,14 @@ class PlainChat:
             policy=self._wiring.permission_mode.value,
         )
         readline_active = _prime_readline(self._wiring.home)
+        # The work door's ASK half (issue #64, M3): when the host bound a
+        # workspace, this surface owns the confirm — a y/N read. The
+        # getattr is the duck-typed fake wiring the tests build (the
+        # journal's own duck-typing rule); a wiring without the door is
+        # just the no-workspace posture.
+        work = getattr(self._wiring.service, "work_tools", None)
+        if work is not None:
+            work.bind_confirm(self._confirm_tool_call)
         try:
             try:
                 self._submit(self._setup_session()).result()
@@ -456,6 +464,32 @@ class PlainChat:
         """Await ``task`` to completion on the loop thread, outcome swallowed."""
         with contextlib.suppress(BaseException):
             await task
+
+    async def _confirm_tool_call(
+        self, tool: str, args: dict[str, Any], reason: str
+    ) -> bool:
+        """The work door's ASK, answered by a y/N read (the plain consent).
+
+        Runs on the loop thread — printing here is the same thread every
+        turn line already prints from — but the read must not block the
+        loop the turns run on, so it happens on a worker thread. The args
+        are shown through the ledger's own redaction vocabulary (never
+        the raw values), the same rule the TOOL_CALL rows follow. EOF or
+        any read error is a refusal: a prompt that cannot be answered
+        must not silently approve.
+        """
+        from paa.coder.journal import args_preview_redacted
+
+        self._print_dim(
+            f"? {tool} wants to run — {reason or 'policy asks for confirmation'}"
+        )
+        self._print_dim(f"  args: {args_preview_redacted(tool, args)}")
+        self._write_raw("  allow? [y/N] ")
+        try:
+            answer = await asyncio.to_thread(input)
+        except (EOFError, OSError):
+            return False
+        return answer.strip().lower() in {"y", "yes"}
 
     async def _drive(self, text: str) -> TurnResult:
         """The turn coroutine (loop thread): send, then print the outcome lines.
@@ -832,6 +866,8 @@ def run_plain_session(
     journal: Journal | None = None,
     console: Console | None = None,
     model_source: str | None = None,
+    workspace: Path | None = None,
+    work_mode: str | None = None,
 ) -> None:
     """Run the plain chat REPL to completion (Ctrl+C at prompt / Ctrl+D / /quit).
 
@@ -844,6 +880,10 @@ def run_plain_session(
     cancels the turn and is consumed by the turn wait; a second one in the
     cancel window lands at this same door and also just leaves — it is not
     re-raised to the caller.
+
+    ``workspace``/``work_mode`` are the tool door's opt-in (issue #64, the
+    CLI's ``--workspace``/``--mode``); ``None`` keeps chat exactly what it
+    was — no work tools offered or dispatched.
     """
     loop = asyncio.new_event_loop()
     thread = threading.Thread(
@@ -856,7 +896,11 @@ def run_plain_session(
             _build_runtime(settings), loop
         ).result()
         wiring = ChatWiring.from_runtime(
-            runtime, settings=settings.chat, model_source=model_source
+            runtime,
+            settings=settings.chat,
+            model_source=model_source,
+            workspace=workspace,
+            work_mode=work_mode,
         )
         chat = PlainChat(
             wiring, loop, session_id=session_id, journal=journal, console=console
