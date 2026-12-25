@@ -47,6 +47,7 @@ from rich.console import Console
 from paa import __version__
 from paa.chat.loop import build_chat_model
 from paa.chat.session import SessionNotFoundError
+from paa.chat.status import format_phase
 from paa.core.errors import PaaError
 from paa.memory.facts import FactRepository
 from paa.models.registry import UnknownProviderError
@@ -63,7 +64,7 @@ from paa.tui.chat.render import (
 from paa.tui.chat.wiring import ChatWiring
 
 if TYPE_CHECKING:
-    from collections.abc import Coroutine
+    from collections.abc import Coroutine, Mapping
 
     from paa.chat.service import TurnResult
     from paa.config import Settings
@@ -463,30 +464,46 @@ class PlainChat:
         only closes the streaming line and re-raises — the microcopy note
         and the ``chat.turn_error`` journal row are written once, by
         :meth:`_run_turn`, never twice.
+
+        The turn's live phases (issue #57) print as dim one-line notes
+        through the same :meth:`_note` every other system note takes —
+        readable while the turn runs, never part of the reply text. The
+        reply label is written lazily, at the first delta, so a phase note
+        that lands before any reply text never strands an empty
+        ``assistant: `` line.
         """
         session_id = self._session_id
         if session_id is None:
             raise PaaError("no session yet — setup has not run")
-        self._write_raw(_REPLY_LABEL)
         sanitizer = TerminalSanitizer()
         started = time.monotonic()
         first_delta_seen = False
 
         async def sink(delta: str) -> None:
-            # First delta only: if the provider call outlasted
-            # _THINKING_AFTER_SECONDS, own the silence on the reply line
+            # First delta only: the reply label lands here (lazily — see the
+            # docstring), then, if the provider call outlasted
+            # _THINKING_AFTER_SECONDS, the wait is owned on the reply line
             # itself — same line, no flicker; a fast model never sees the
-            # prefix. Never the word "streaming": nothing is streaming yet.
+            # prefix. Never the word "streaming": until this delta, nothing
+            # was streaming.
             nonlocal first_delta_seen
             if not first_delta_seen:
                 first_delta_seen = True
+                self._write_raw(_REPLY_LABEL)
                 if time.monotonic() - started > _THINKING_AFTER_SECONDS:
                     self._write_raw(_THINKING_PREFIX)
             self._write_raw(sanitizer.feed(delta))
 
+        async def on_status(phase: str, detail: Mapping[str, Any]) -> None:
+            # One dim note per phase transition, in the house shape; the
+            # note helper closes an open reply line first, so a phase that
+            # lands mid-stream (a skill round) starts on its own line
+            # instead of over the reply.
+            self._note(format_phase(phase, detail))
+
         try:
             result = await self._wiring.service.send(
-                session_id, text, on_delta=sink
+                session_id, text, on_delta=sink, on_status=on_status
             )
         except asyncio.CancelledError:
             raise  # the service already recorded CHAT_TURN_CANCELLED, shielded

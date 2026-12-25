@@ -29,6 +29,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
+from paa.chat.status import RetrySink
 from paa.core.errors import PaaError
 from paa.tui.chat.errors import ErrorKind, classify
 
@@ -136,13 +137,21 @@ class ResilientChatModel:
         self._open_until = 0.0
 
     async def reply(
-        self, prompt: str, *, on_delta: DeltaSink | None = None
+        self,
+        prompt: str,
+        *,
+        on_delta: DeltaSink | None = None,
+        on_retry: RetrySink | None = None,
     ) -> ChatReply:
         """One reply, retried on retryable failures, breaker-gated.
 
         A failure after deltas were emitted is *not* retried, because the
         caller already holds those bytes; a second stream would duplicate
-        them.
+        them. ``on_retry`` — when the host handed one through the facade's
+        status channel (issue #57) — is fired only when a retry is actually
+        about to happen, with the upcoming attempt's number and the total
+        attempt budget; it is never fired for the failure that ends the
+        turn, which the loop journals and the surface reports exactly once.
         """
         if self.breaker_open:
             raise CircuitOpenError(
@@ -183,6 +192,16 @@ class ResilientChatModel:
                     if model_failure:
                         self._count_failure()
                     raise
+                if on_retry is not None:
+                    # Issue #57: a retry is invisible in the ledger (by this
+                    # module's own contract) and used to be invisible to the
+                    # operator too — the wait read as a hang. One hook per
+                    # retry that actually happens, never for the final
+                    # failure: that is the outcome path's to report. The
+                    # number is the upcoming attempt's 1-based position
+                    # (attempt 2 of 3 = the first retry), matching how the
+                    # rendered phase reads.
+                    await on_retry(attempt + 2, self._attempts)
                 await asyncio.sleep(self._backoff[min(attempt, len(self._backoff) - 1)])
                 continue
             self._consecutive_failures = 0

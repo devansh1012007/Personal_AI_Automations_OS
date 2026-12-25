@@ -25,6 +25,7 @@ import pytest
 
 from paa.chat.extensions import ChatExtensionSurface, _read_frontmatter, render_capability_lines
 from paa.chat.loop import ChatReply, _DirectiveGate
+from paa.chat.status import PHASE_SKILL_KEY, PHASE_TOOL_CALL
 from paa.core.errors import SkillContractError
 from paa.core.types import EventType, PermissionMode
 from paa.ledger.store import LedgerStore
@@ -637,7 +638,9 @@ def test_staged_version_key_obeys_full_semver_precedence() -> None:
 
 
 class TestDirectiveStreaming:
-    """Directive text never reaches the user's stream; status does."""
+    """Directive text never reaches the user's stream; the status does not
+    either — it rides the status channel (issue #57), so the reply stream
+    carries reply text and nothing else."""
 
     async def test_the_directive_is_not_streamed_and_a_repeat_is_not_rerun(
         self, tmp_path: Path, db: Database, ledger: LedgerStore, chat
@@ -655,19 +658,28 @@ class TestDirectiveStreaming:
                 return ChatReply(text=text, tokens_used=1)
 
         seen: list[str] = []
+        statuses: list[tuple[str, dict[str, Any]]] = []
 
         async def on_delta(delta: str) -> None:
             seen.append(delta)
 
+        async def on_status(phase: str, detail: Any) -> None:
+            statuses.append((phase, dict(detail)))
+
         h = chat(model=_StuckModel(), extensions=surface)
         sid = await h.service.create_session()
-        result = await h.service.send(sid, "greet Ada", on_delta=on_delta)
+        result = await h.service.send(
+            sid, "greet Ada", on_delta=on_delta, on_status=on_status
+        )
 
         streamed = "".join(seen)
         assert result.status == "completed"
         assert result.skill_calls == ("greeter",)
         assert "@use-skill" not in streamed
-        assert "running skill greeter" in streamed
+        # The skill status migrated to the channel (issue #57): the stream
+        # carries the reply alone, and the tool-call phase names the skill.
+        assert "running skill" not in streamed
+        assert (PHASE_TOOL_CALL, {PHASE_SKILL_KEY: "greeter"}) in statuses
         assert "hello Ada" in result.reply
         assert streamed.endswith(result.reply)
 

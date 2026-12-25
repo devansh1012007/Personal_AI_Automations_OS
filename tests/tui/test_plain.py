@@ -115,7 +115,9 @@ class _ParkingService:
     async def create_session(self) -> uuid.UUID:
         return uuid.uuid4()
 
-    async def send(self, session_id: Any, text: str, on_delta: Any = None) -> Any:
+    async def send(
+        self, session_id: Any, text: str, on_delta: Any = None, on_status: Any = None
+    ) -> Any:
         if on_delta is not None:
             await on_delta("partial reply")
         self.parked.set()
@@ -209,7 +211,9 @@ class _HealedByNewService:
     async def list_sessions(self) -> list[Any]:
         return []
 
-    async def send(self, session_id: Any, text: str, on_delta: Any = None) -> Any:
+    async def send(
+        self, session_id: Any, text: str, on_delta: Any = None, on_status: Any = None
+    ) -> Any:
         if on_delta is not None:
             await on_delta(f"echo: {text}")
         return SimpleNamespace(
@@ -363,7 +367,9 @@ class _StreamShapeService:
     async def create_session(self) -> uuid.UUID:
         return uuid.uuid4()
 
-    async def send(self, session_id: Any, text: str, on_delta: Any = None) -> Any:
+    async def send(
+        self, session_id: Any, text: str, on_delta: Any = None, on_status: Any = None
+    ) -> Any:
         await asyncio.sleep(self._delay)
         if on_delta is not None:
             await on_delta("the late reply")
@@ -424,6 +430,81 @@ def test_instant_first_delta_stays_clean(loop_thread: Any) -> None:
     rendered = out.getvalue()
     assert "thinking" not in rendered
     assert "assistant: the late reply" in rendered
+
+
+# ---------------------------------------------------------------------------
+# Issue #57: the turn's live phases print as dim one-line notes, and the
+# reply label is written lazily so a pre-reply note never strands an empty
+# "assistant: " line.
+# ---------------------------------------------------------------------------
+
+
+class _PhaseFiringService:
+    """A turn that fires the plain phase flow around one streamed reply."""
+
+    async def create_session(self) -> uuid.UUID:
+        return uuid.uuid4()
+
+    async def send(
+        self, session_id: Any, text: str, on_delta: Any = None, on_status: Any = None
+    ) -> Any:
+        if on_status is not None:
+            await on_status("retrieving", {})
+            await on_status("consulting_context", {})
+            await on_status("thinking", {})
+        if on_delta is not None:
+            await on_delta("the streamed reply")
+        if on_status is not None:
+            await on_status("writing_memory", {})
+        return SimpleNamespace(
+            turn_id="turn-1",
+            status=PipelineStatus.COMPLETED.value,
+            reply="the streamed reply",
+            error=None,
+            recalled_fact_ids=(),
+            signal_ids=(),
+            tokens_consumed=1,
+            bundle_tokens=0,
+            token_ceiling=0,
+        )
+
+
+def test_live_phases_print_as_dim_notes_and_the_reply_line_stays_whole(
+    loop_thread: Any,
+) -> None:
+    chat, out = _chat_with_output(loop_thread, _PhaseFiringService())
+    chat._session_id = uuid.uuid4()
+
+    chat._run_turn("hello")
+
+    rendered = out.getvalue()
+    # Every phase of the turn's flow printed as its own note line.
+    for note in (
+        "retrieving memory",
+        "consulting context",
+        "thinking",
+        "writing memory",
+    ):
+        assert note in rendered
+    # The reply label is written at the first delta, so the pre-reply notes
+    # never strand an empty "assistant: " line: the label and the reply text
+    # share one line.
+    assert "assistant: the streamed reply" in rendered
+
+
+def test_a_turn_without_a_status_sink_prints_no_phase_notes(
+    loop_thread: Any,
+) -> None:
+    """The old shape — no ``on_status`` — renders exactly the reply it did."""
+    chat, out = _chat_with_output(loop_thread, _StreamShapeService(delay=0.0))
+    chat._session_id = uuid.uuid4()
+
+    chat._run_turn("hello")
+
+    rendered = out.getvalue()
+    assert "retrieving memory" not in rendered
+    assert "consulting context" not in rendered
+    assert "writing memory" not in rendered
 
 
 def test_sanitize_removes_c1_controls_and_keeps_readable_whitespace() -> None:
