@@ -40,7 +40,7 @@ import uuid
 from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import Future
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from rich.console import Console
 
@@ -443,13 +443,14 @@ class PlainChat:
             )
             self._note(f"session naming: {current} — {detail}")
             return
-        mode = argument.strip().lower()
-        if mode not in ("manual", "auto"):
+        requested = argument.strip().lower()
+        if requested not in ("manual", "auto"):
             self._note(
                 f"unknown naming mode '{argument}' — manual or auto. The setting "
                 "lives in PAA_CHAT__SESSION_NAMING."
             )
             return
+        mode = cast(Literal["manual", "auto"], requested)
         try:
             self._wiring = self._wiring.with_naming(mode)
         except Exception as exc:

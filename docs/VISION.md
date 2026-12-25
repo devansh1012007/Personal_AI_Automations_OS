@@ -241,7 +241,7 @@ trustworthy.*
 - **Mandate events**: `MANDATE_GRANTED` / `MANDATE_REFUSED` (with policy version) are
   done — every task records *why it was allowed* (`ledger/mandate.py`, ADR-0046).
   `TRIGGER_RECEIVED` and `ELIGIBILITY_DECIDED` (with strength and matched rules)
-  landed with the 2026-12-18 campaign (ADR-0061 — src/paa/core/types.py:598-599).
+  landed with the 2026-12-18 campaign (ADR-0061 — src/paa/core/types.py:578-580).
 - Asynchronous tool calls with cancellation: done (`coder/loop.py` stops running work
   and writes the cancellation event); accepting new input mid-run is still open.
 - Drive a task with a real frontier model end to end.

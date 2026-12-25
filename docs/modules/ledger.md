@@ -120,9 +120,9 @@ only (`src/paa/effects/registry.py:83`) and orders them by the row's
 `state_version`, never by `owner.seq` — on the facade lineage the two
 journals' seq counters are independent. The boot sweep's window-2 carry is
 the payload-contract consequence: `close_interrupted_calls`
-(`src/paa/ledger/recovery.py:825`) writes the v2 FAILED shape and copies
+(`src/paa/ledger/recovery.py:823`) writes the v2 FAILED shape and copies
 the PROPOSED's `effect` through the total reader (`_carried_effect`,
-`src/paa/ledger/recovery.py:714`) — a malformed or fact-id-smuggling
+`src/paa/ledger/recovery.py:712`) — a malformed or fact-id-smuggling
 effect reads as absent and is never copied verbatim.
 
 The producer's capture seam and the loop ordering live in
@@ -169,7 +169,7 @@ stays `EXECUTING` until all steps are done (`ledger/replay.py:240`). This is ADR
 from that version.
 
 ### `recovery.py` — crash recovery
-`RecoveryEngine.boot_sweep()` (`recovery.py:1171`):
+`RecoveryEngine.boot_sweep()` (`recovery.py:1168`):
 1. `verify_all_chains()` — reports chain problems, never auto-repairs
    (`recovery.py:1173-1183`).
 2. `open_correlations()` from head projection (never the queue — `recovery.py:
@@ -182,7 +182,7 @@ from that version.
 5. `_requeue()` enqueues to `StreamName.ORCHESTRATOR_CORE`; failure logged,
    non-fatal (`recovery.py:1699-1704`).
 6. `_record_sweep()` appends `RECOVERY_REPLAY_COMPLETED`, suppressed if the
-   latest event is already one (idempotent sweeps; `src/paa/ledger/recovery.py:1482`).
+   latest event is already one (idempotent sweeps; `src/paa/ledger/recovery.py:1479`).
 
 `RecoveryOutcome`: `RESUMED`, `ROLLED_BACK`, `PARKED_HUMAN`, `ABANDONED`,
 `UNRECOVERABLE`, `ALREADY_TERMINAL` (`src/paa/ledger/recovery.py:162-178`).
@@ -203,8 +203,8 @@ from that version.
 |---|---|---|---|
 | `ChiefOrchestrator` | calls `LedgerStore.append` | Emits every state transition | `src/paa/agents/orchestrator.py:410` |
 | `Runtime.build` | constructs `LedgerStore`, `RecoveryEngine` | Composition root | `runtime.py:1395` |
-| `RecoveryEngine` | uses `LedgerStore`, `Database` | Replay and reconcile | `recovery.py:1145` |
-| `replay.project` | reads `LedgerStore.read_correlation` | Build TaskProjection | `ledger/replay.py:599` |
+| `RecoveryEngine` | uses `LedgerStore`, `Database` | Replay and reconcile | `recovery.py:1143` |
+| `replay.project` | reads `LedgerStore.read_correlation` | Build TaskProjection | `ledger/replay.py:600` |
 | `API /ledger/{id}` | calls `read_correlation` | Explainability endpoint | `api/app.py:298` |
 | `CLI paa ledger` | calls `read_correlation` + `verify_chain` | Terminal explainability | `cli/main.py:454` |
 | `Database` | used by `LedgerStore` | SQLite persistence | `storage/relational/database.py:111` |
