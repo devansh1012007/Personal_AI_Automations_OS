@@ -41,7 +41,7 @@ interval and drains nothing (`daemon.py:182`).
 
 ## 2. Recovery boot sweep
 
-`RecoveryEngine.boot_sweep()` (`recovery.py:1296`), invoked by
+`RecoveryEngine.boot_sweep()` (`recovery.py:1297`), invoked by
 `ChiefOrchestrator.boot()` (`src/paa/agents/orchestrator.py:1373`) and by `Runtime.build()`
 (`runtime.py:1238`) and `Daemon.start()` (`daemon.py:108`):
 
@@ -56,10 +56,10 @@ interval and drains nothing (`daemon.py:182`).
    - `attempts >= max_attempts` → `TASK_ABANDONED` (`recovery.py:1644-1652`).
    - `_reconcile_workspace()` — compare disk vs checkpoint manifest; on drift,
      `STATE_ROLLBACK_TRIGGERED` + restore + `ROLLED_BACK`; else `RESUMED`
-     (`recovery.py:1795`).
+     (`recovery.py:1798`).
    - `_requeue()` — enqueue to `StreamName.ORCHESTRATOR_CORE` with `resume_phase`
      and `resume_step_index`; enqueue failure is logged, non-fatal
-     (`recovery.py:1965`).
+     (`recovery.py:1966`).
    - `_record_sweep()` — appends `RECOVERY_REPLAY_COMPLETED` audit event,
      suppressed if the latest event is already one (idempotent sweeps;
      `src/paa/ledger/recovery.py:1741`).
