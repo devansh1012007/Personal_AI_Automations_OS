@@ -48,7 +48,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from inspect import isawaitable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, cast
 
 import structlog
 from textual.app import App
@@ -1637,13 +1637,14 @@ class ChatApp(App[None]):
                 "or /naming auto."
             )
             return
-        mode = argument.strip().lower()
-        if mode not in ("manual", "auto"):
+        requested = argument.strip().lower()
+        if requested not in ("manual", "auto"):
             self.system_line(
                 f"unknown naming mode '{argument}' — manual or auto. The setting "
                 "lives in PAA_CHAT__SESSION_NAMING."
             )
             return
+        mode = cast(Literal["manual", "auto"], requested)
         try:
             self._wiring = self._wiring.with_naming(mode)
         except Exception as exc:
