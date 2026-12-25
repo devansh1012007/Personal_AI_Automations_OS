@@ -78,14 +78,14 @@ Optional extras, each with a fallback if skipped:
 ```bash
 uv pip install -e ".[vector]"       # Qdrant embedded, otherwise NumPy brute force
 uv pip install -e ".[graph]"        # KuzuDB, otherwise SQLite recursive CTEs
-uv pip install -e ".[embeddings]"   # real embeddings, otherwise a hash embedder
+uv pip install -e ".[embeddings]"   # real embeddings; the Docker default builds them in (ADR-0064)
 uv pip install -e ".[api]"          # FastAPI ingestion
 uv pip install -e ".[tui]"          # the chat TUI (Textual); `paa chat --plain` works without it
 ```
 
 For a tool-style install of the same thing: `uv tool install "paa[tui]"`.
 
-No Docker, server, or GPU is required for the lightweight local setup. Stronger isolation backends may require WSL2 or Docker; see the platform limitations below.
+No Docker, server, or GPU is required for the lightweight local setup — and in the Docker deployment the defaults are already the strong ones: `docker compose up -d --build` builds the derived embeddings image for the runtime service, so the chat TUI and real embeddings are the out-of-the-box experience there ([ADR-0064](docs/adr/0064-compose-defaults-embeddings-image.md)); the base image stays lean and torch-free. Stronger isolation backends may require WSL2 or Docker; see the platform limitations below.
 
 ## Architecture
 
