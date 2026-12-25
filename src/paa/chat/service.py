@@ -85,7 +85,19 @@ class TurnResult:
     skill_calls: tuple[str, ...] = ()
     """The capabilities this turn ran through the extension surface
     (C8.4), in call order — the tool-call audit lives on the TOOL_CALL_*
-    lineages; this is the caller-facing summary of what the turn used."""
+    lineages; this is the caller-facing summary of what the turn used. On
+    a failed turn this carries the calls *attempted* before the failure
+    (a dispatch refusal raises out of the turn), so the surface can name
+    the skill that was in flight."""
+
+    skill_outcomes: tuple[tuple[str, str], ...] = ()
+    """``(skill, outcome)`` per dispatched call, in call order — the
+    outcome is ``"completed"`` or ``"failed""
+    (:func:`~paa.chat.loop.skill_call_outcome`, read off the rendered
+    result the door returned). A call that failed *as a skill* (a refusal
+    or invalid output rendered as a failed result) is visible here even
+    on an otherwise-completed turn — the status surfaces render these so
+    a failed tool call never hides behind a successful conversation."""
 
 
 class ChatService:
@@ -349,4 +361,9 @@ class ChatService:
             bundle_tokens=int(metrics.get("bundle_tokens", 0)),
             token_ceiling=int(metrics.get("token_ceiling", 0)),
             skill_calls=tuple(metrics.get("skill_calls", ())),
+            skill_outcomes=tuple(
+                pair
+                for pair in metrics.get("skill_outcomes", ())
+                if isinstance(pair, tuple) and len(pair) == 2
+            ),
         )

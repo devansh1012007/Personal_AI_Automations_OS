@@ -687,3 +687,84 @@ class TestDirectiveGate:
             await gate(char)
         await gate.release()
         assert "".join(seen) == text
+
+
+# ---------------------------------------------------------------------------
+# Issue #64, M1: the turn-level outcome record. The service-level dispatch
+# tests above pin the door's own rows; these pin what the *turn* carries
+# out — per-call outcomes on a completed turn, and the attempted call on a
+# turn that died mid-dispatch (a refusal raises out of the turn).
+# ---------------------------------------------------------------------------
+
+
+class TestTurnLevelToolOutcomes:
+    """``TurnResult.skill_outcomes`` and the attempted-call record."""
+
+    async def test_a_failed_skill_call_is_carried_on_a_completed_turn(
+        self, tmp_path: Path, db: Database, ledger: LedgerStore, chat
+    ) -> None:
+        """A skill that exits fine and returns garbage fails the output gate:
+        the turn completes (the failure is a result, fed back to the model),
+        and the caller-facing summary shows the call *failed* — not a bare
+        success-shaped count."""
+        entrypoint = 'import json, sys\nprint(json.dumps({"wrong": True}))\n'
+        hub = _make_hub(tmp_path, entrypoint=entrypoint)
+        surface = _surface(ledger, db, tmp_path / "home")
+        report = await surface.install((await surface.discover(hub))[0])
+        assert report.installed  # the smoke gate needs a JSON object only
+
+        model = _DirectiveModel()
+        h = chat(model=model, extensions=surface)
+        sid = await h.service.create_session()
+        result = await h.service.send(sid, "greet Ada")
+
+        assert result.status == "completed"
+        assert result.skill_calls == ("greeter",)
+        # The rendered failure the model read is the outcome the caller sees.
+        assert result.skill_outcomes == (("greeter", "failed"),)
+
+    async def test_a_refusal_names_the_attempted_call_on_the_failed_turn(
+        self, tmp_path: Path, db: Database, ledger: LedgerStore, chat
+    ) -> None:
+        """The mandate refusal raises out of the dispatch: the turn fails
+        with the reason, and the failed result still names the skill that
+        was in flight — a surface can show which call was refused."""
+        from paa.core.errors import PermissionDeniedError
+
+        hub = _make_hub(tmp_path)
+        surface = _surface(ledger, db, tmp_path / "home")
+        report = await surface.install((await surface.discover(hub))[0])
+        assert report.installed
+
+        gated = ChatExtensionSurface(
+            ledger=ledger,
+            db=db,
+            home=tmp_path / "home",
+            sandbox=SubprocessSandbox(),
+            scanner=AstSecurityScanner(),
+            permission_mode=PermissionMode.ASK,
+            allow_unverified=True,
+            mandate_permissions=frozenset(),  # the tightened cap: nothing
+        )
+        model = _DirectiveModel()
+        h = chat(model=model, extensions=gated)
+        sid = await h.service.create_session()
+        result = await h.service.send(sid, "greet Ada")
+
+        assert result.status == "failed"
+        assert result.skill_calls == ("greeter",)  # attempted, not run
+        assert result.skill_outcomes == ()
+        assert "PermissionDeniedError" in (result.error or "")
+        # The refusal itself is journalled TOOL_CALL_DENIED on the door.
+        kinds = [
+            row["event_type"]
+            for row in await db.fetch_all(
+                "SELECT event_type FROM system_state_ledger "
+                "WHERE event_type LIKE 'TOOL_CALL%' ORDER BY sequence_id"
+            )
+        ]
+        assert "TOOL_CALL_DENIED" in kinds
+        with pytest.raises(PermissionDeniedError):  # the door agrees
+            assert await gated.dispatch_skill(
+                "greeter", {"name": "Ada"}, session_id=uuid.uuid4()
+            )

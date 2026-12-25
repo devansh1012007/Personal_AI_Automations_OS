@@ -1369,6 +1369,19 @@ class ChatSettings(BaseModel):
     #: the fence worked.
     cross_session_episodic: bool = False
 
+    #: Whether a chat turn may call tools through the ``@use-skill`` door:
+    #: the built-in read-only catalogue (ledger/memory reads registered as
+    #: ``native`` provider skills) and, when a workspace is bound, the coder
+    #: work catalogue (file edits, shell, git) behind the coder permission
+    #: policy (issue #64). Default off — the same opt-in posture every
+    #: risky feature in this tree ships with (``allow_unverified``,
+    #: ``cross_session_episodic``): a conversational surface that can read
+    #: the runtime and edit files is the operator's word, never a default.
+    #: Lifting it changes the turn's prompt (the ``[capabilities]`` section
+    #: gains lines) and nothing else — the dispatch itself already crosses
+    #: the USA's permission check, the risk gate and the coder journal.
+    tools_enabled: bool = False
+
     #: Stream reply deltas to the caller's callback. The ledger records the
     #: final reply either way; this only shapes the transport surface.
     streaming: bool = True

@@ -58,6 +58,7 @@ from paa.tui.chat.render import (
     TerminalSanitizer,
     fmt_tokens,
     sanitize,
+    tools_note,
     truncate_cells,
 )
 from paa.tui.chat.wiring import ChatWiring
@@ -501,12 +502,24 @@ class PlainChat:
             sanitizer.finish()
         self._end_reply()
         if result.status == PipelineStatus.COMPLETED.value:
+            # One ring row per dispatched tool call (issue #64): the plain
+            # journal shows what the turn used, matching the TUI's rows —
+            # the ledger's TOOL_CALL_* lineages stay the audit of record.
+            for name, outcome in result.skill_outcomes:
+                self._journal.log(
+                    "chat.tool_call",
+                    surface="plain",
+                    skill=name,
+                    outcome=outcome,
+                    turn_id=result.turn_id,
+                )
             self._journal.log(
                 "chat.turn_completed",
                 session_id=str(session_id),
                 turn_id=result.turn_id,
                 recalled=len(result.recalled_fact_ids),
                 tokens=result.tokens_consumed,
+                tools=len(result.skill_calls),
             )
             self._last_result = result
         else:
@@ -515,9 +528,13 @@ class PlainChat:
                 session_id=str(session_id),
                 turn_id=result.turn_id,
                 reason=result.error,
+                tools=len(result.skill_calls),
             )
             self._last_result = result
-            self._note(f"✗ turn failed — {result.error or 'unknown reason'}")
+            self._note(
+                f"✗ turn failed — {result.error or 'unknown reason'}"
+                f"{tools_note(result.skill_calls, result.skill_outcomes, completed=False)}"
+            )
         return result
 
     async def _print_rail(self, result: TurnResult) -> None:
@@ -591,19 +608,34 @@ class PlainChat:
             )
 
     async def _show_details(self, *, full: bool) -> None:
-        """/details — the last turn's diagnostics, on request only (#55)."""
+        """/details — the last turn's diagnostics, on request only (#55).
+
+        The tool segment (issue #64) names the skills the turn ran — or
+        attempted, when the turn failed mid-dispatch — with per-call status
+        for the calls that returned, so a refused or failed tool call is
+        visible on this surface too, not only in the ledger's
+        ``TOOL_CALL_*`` lineages.
+        """
         result = self._last_result
         if result is None:
             self._note("Details — no turn yet in this session.")
             return
+        completed = result.status == PipelineStatus.COMPLETED.value
         self._note(
             f"Details — model:{self._wiring.settings.model} · {result.status} · "
             f"recalled {len(result.recalled_fact_ids)} fact(s) · signals "
             f"{len(result.signal_ids)} · budget {result.bundle_tokens}/"
             f"{result.token_ceiling} tokens"
+            f"{tools_note(result.skill_calls, result.skill_outcomes, completed=completed)}"
         )
         if full:
             await self._print_rail(result)
+            for name, outcome in result.skill_outcomes:
+                self._print_dim(f"  ▸ tool {name} — {outcome}")
+            for name in result.skill_calls[len(result.skill_outcomes) :]:
+                # A call the dispatch raised on has no outcome row: the
+                # turn's own failure status is its outcome, named as such.
+                self._print_dim(f"  ▸ tool {name} — attempted (turn failed)")
 
     async def _show_sessions(self) -> None:
         """/sessions — every session folded from the ledger, newest first."""

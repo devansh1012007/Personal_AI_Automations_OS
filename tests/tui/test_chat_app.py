@@ -1982,3 +1982,121 @@ async def test_export_fences_markdown_in_transcript_entries(
     assert f"**user:**\n{fence}text\n{hostile_text}\n{fence}" in exported
     assert "# forged heading" in exported
     assert "**bold injection**" in exported
+
+
+# ---------------------------------------------------------------------------
+# Issue #64, M1: the post-turn system line names the tools a turn ran, with
+# per-call status for the calls that returned, and the journal carries one
+# row per dispatched call — the surfaces the extension door's outcomes were
+# never rendered on.
+# ---------------------------------------------------------------------------
+
+
+async def test_system_line_names_the_turns_tool_calls(
+    paa_home: Path,
+    db: Database,
+    ledger: LedgerStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tool-using turn says so in the system line, failed calls flagged."""
+    from paa.chat.service import TurnResult
+    from paa.pipelines.base import PipelineStatus
+
+    wiring = _wiring(ledger, db, paa_home, tmp_path)
+    outcome = TurnResult(
+        turn_id="t-tools",
+        status=PipelineStatus.COMPLETED.value,
+        reply="done",
+        error=None,
+        recalled_fact_ids=(),
+        signal_ids=(),
+        tokens_consumed=1,
+        bundle_tokens=0,
+        token_ceiling=0,
+        skill_calls=("greeter", "echo"),
+        skill_outcomes=(("greeter", "completed"), ("echo", "failed")),
+    )
+
+    async def fake_send(
+        session_id: uuid.UUID, text: str, on_delta: object = None
+    ) -> TurnResult:
+        return outcome
+
+    monkeypatch.setattr(wiring.service, "send", fake_send)
+    app = ChatApp(wiring)
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        await app.handle_input("use the tools")
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if app._turn_task is not None and app._turn_task.done():
+                break
+
+        chat = app.chat_screen
+        assert chat is not None
+        notes = _system_messages(chat)
+        assert any(
+            "tools 2 (greeter, echo: failed)" in note for note in notes
+        ), notes
+        # One journal row per dispatched call, with its outcome.
+        tool_rows = [row for row in app.journal.ring if row.get("event") == "chat.tool_call"]
+        assert [(row.get("skill"), row.get("outcome")) for row in tool_rows] == [
+            ("greeter", "completed"),
+            ("echo", "failed"),
+        ]
+        assert any(
+            row.get("event") == "chat.turn_completed" and row.get("tools") == 2
+            for row in app.journal.ring
+        )
+
+
+async def test_failed_turns_system_line_names_the_attempted_tool(
+    paa_home: Path,
+    db: Database,
+    ledger: LedgerStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal raises out of the dispatch: the failed line names the attempt."""
+    from paa.chat.service import TurnResult
+    from paa.pipelines.base import PipelineStatus
+
+    wiring = _wiring(ledger, db, paa_home, tmp_path)
+    outcome = TurnResult(
+        turn_id="t-refused",
+        status=PipelineStatus.FAILED.value,
+        reply="",
+        error="PermissionDeniedError: missing ['PERM_SANDBOX_RUN']",
+        recalled_fact_ids=(),
+        signal_ids=(),
+        tokens_consumed=1,
+        bundle_tokens=0,
+        token_ceiling=0,
+        skill_calls=("greeter",),
+    )
+
+    async def fake_send(
+        session_id: uuid.UUID, text: str, on_delta: object = None
+    ) -> TurnResult:
+        return outcome
+
+    monkeypatch.setattr(wiring.service, "send", fake_send)
+    app = ChatApp(wiring)
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        await app.handle_input("use the tools")
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if app._turn_task is not None and app._turn_task.done():
+                break
+
+        chat = app.chat_screen
+        assert chat is not None
+        notes = _system_messages(chat)
+        assert any(
+            "turn failed" in note and "tools 1 attempted (greeter)" in note
+            for note in notes
+        ), notes

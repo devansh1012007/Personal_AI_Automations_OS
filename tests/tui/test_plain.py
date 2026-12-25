@@ -222,6 +222,8 @@ class _HealedByNewService:
             tokens_consumed=1,
             bundle_tokens=0,
             token_ceiling=0,
+            skill_calls=(),
+            skill_outcomes=(),
         )
 
 
@@ -377,6 +379,8 @@ class _StreamShapeService:
             tokens_consumed=1,
             bundle_tokens=0,
             token_ceiling=0,
+            skill_calls=(),
+            skill_outcomes=(),
         )
 
 
@@ -856,3 +860,100 @@ def test_conversation_logging_is_quieted_unless_debugging(
     )
     paa_logging.quiet_for_conversation(ObservabilitySettings(log_level=level))
     assert seen == ([expected] if expected else [])
+
+
+# ---------------------------------------------------------------------------
+# Issue #64, M1: /details names the tools the last turn ran — with
+# per-call status on ``full`` — and the failed-turn note names the attempted
+# call. Same helper as the TUI's system line (render.tools_note), so the
+# two surfaces cannot disagree about what a tool-using turn looks like.
+# ---------------------------------------------------------------------------
+
+
+class _ToolUsingService:
+    """A service whose completed turn ran two tools, one of which failed."""
+
+    async def create_session(self) -> uuid.UUID:
+        return uuid.uuid4()
+
+    async def send(self, session_id: Any, text: str, on_delta: Any = None) -> Any:
+        return SimpleNamespace(
+            turn_id="turn-tools",
+            status=PipelineStatus.COMPLETED.value,
+            reply="done",
+            error=None,
+            recalled_fact_ids=(),
+            signal_ids=(),
+            tokens_consumed=1,
+            bundle_tokens=0,
+            token_ceiling=0,
+            skill_calls=("greeter", "echo"),
+            skill_outcomes=(("greeter", "completed"), ("echo", "failed")),
+        )
+
+
+class _ToolRefusingService:
+    """A service whose turn died mid-dispatch on the first tool call."""
+
+    async def create_session(self) -> uuid.UUID:
+        return uuid.uuid4()
+
+    async def send(self, session_id: Any, text: str, on_delta: Any = None) -> Any:
+        return SimpleNamespace(
+            turn_id="turn-refused",
+            status=PipelineStatus.FAILED.value,
+            reply="",
+            error="PermissionDeniedError: missing ['PERM_SANDBOX_RUN']",
+            recalled_fact_ids=(),
+            signal_ids=(),
+            tokens_consumed=1,
+            bundle_tokens=0,
+            token_ceiling=0,
+            skill_calls=("greeter",),
+            skill_outcomes=(),
+        )
+
+
+def test_details_names_the_turns_tool_calls_with_status(
+    loop_thread: Any,
+) -> None:
+    """/details carries the tools segment; ``full`` lists per-call status."""
+    chat, out = _chat_with_output(loop_thread, _ToolUsingService())
+    chat._session_id = uuid.uuid4()
+
+    chat._run_turn("use the tools")
+
+    chat._dispatch_slash("/details")
+    rendered = out.getvalue()
+    assert "tools 2 (greeter, echo: failed)" in rendered
+
+    chat._dispatch_slash("/details full")
+    rendered = out.getvalue()
+    assert "▸ tool greeter — completed" in rendered
+    assert "▸ tool echo — failed" in rendered
+    # One journal row per dispatched call, with its outcome.
+    tool_rows = [row for row in chat._journal.ring if row.get("event") == "chat.tool_call"]
+    assert [(row.get("skill"), row.get("outcome")) for row in tool_rows] == [
+        ("greeter", "completed"),
+        ("echo", "failed"),
+    ]
+    assert any(
+        row.get("event") == "chat.turn_completed" and row.get("tools") == 2
+        for row in chat._journal.ring
+    )
+
+
+def test_a_failed_turn_names_the_attempted_tool(loop_thread: Any) -> None:
+    """A refusal raises out of the dispatch: the failure note names the call."""
+    chat, out = _chat_with_output(loop_thread, _ToolRefusingService())
+    chat._session_id = uuid.uuid4()
+
+    chat._run_turn("use the tools")
+
+    rendered = out.getvalue()
+    assert "✗ turn failed — PermissionDeniedError" in rendered
+    assert "tools 1 attempted (greeter)" in rendered
+
+    chat._dispatch_slash("/details full")
+    rendered = out.getvalue()
+    assert "▸ tool greeter — attempted (turn failed)" in rendered

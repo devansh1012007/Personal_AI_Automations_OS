@@ -88,7 +88,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Component: memory/creator.py (consumed by chat + mcp)
 - Location: src/paa/chat/loop.py:672-700 and src/paa/mcp/server.py:977-992 call `process_signal(payload_mapping)`; src/paa/memory/creator.py:1842 → 1712–1730 (`_envelope_from_row`, `signal_id = str(row["id"])` at 1730)
 - Root cause: `process_signal` accepts `Mapping`, but `_load` treats every non-envelope mapping as a *cold-lake row*: it reads `row["id"]` unconditionally. The chat/MCP degrade payloads (`{"session_id","turn_id","role","text"[,"provenance"]}`) have no `id` key, so the call raises `KeyError('id')` before extraction ever runs.
-- Trigger: any remember when `SignalRepository` construction failed (`chat/service.py:158-164`) or the MCP server was built without signals — the exact "degrade-never-raise" branch both callers document.
+- Trigger: any remember when `SignalRepository` construction failed (`chat/service.py:170-176`) or the MCP server was built without signals — the exact "degrade-never-raise" branch both callers document.
 - Expected: per the docstrings, "the semantic path still runs on the bare payload envelope" — text extracted, facts written, outcome reported.
 - Actual: the memory write dies with an unexpected KeyError; chat turn / MCP tool errors; the assertion is lost.
 - Impact: silent memory loss plus a confusing crash precisely in the degraded configuration where operators have no cold lake; contradicts the degrade-never-raise contract both call sites state.
@@ -119,7 +119,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Root cause: quarantine writes both records into `hot_serving_unresolved_buffer` and degrades the incumbent, but no CLI command, API route, TUI action or curator phase ever calls `resolve`. The buffer only ever drains if someone edits the DB by hand. Worse, `resolve`'s `"challenger"` branch (and the challenger half of `"both"`) restores/deletes the incumbent but **never writes the challenger fact** — the challenger exists only as a JSON blob in the buffer row (`_challenger_of` gives it `id=None`, src/paa/memory/creator.py:2429-2444), so even a manual tie-break for the challenger leaves memory with the incumbent degraded to 0.2 and no challenger anywhere.
 - Trigger: any quarantined contradiction (the RFC §4.2 protocol's step 4).
 - Expected: a human can enact the tie-break; the chosen record ends up in hot serving.
-- Actual: the human has no tool; the buffer grows unboundedly; the degraded incumbent sits at 0.2 forever; quarantined-incumbent ids are excluded from chat semantic recall (chat/loop.py:772-779) while remaining visible to every other recall surface.
+- Actual: the human has no tool; the buffer grows unboundedly; the degraded incumbent sits at 0.2 forever; quarantined-incumbent ids are excluded from chat semantic recall (chat/loop.py:797-804) while remaining visible to every other recall surface.
 - Impact: the contradiction protocol terminates only outside the system; "the runtime never picks a winner" is honoured, but nobody can pick one either — quarantine becomes a one-way trap.
 - Recommended fix: wire `resolve` to a CLI command (`paa memory conflicts`/`resolve`) or an API route; implement the `challenger`/`both` branches by re-materialising the challenger through the creator (which also re-runs containment), not by raw SQL.
 - Missing test: any test calling `resolve` — there are none.

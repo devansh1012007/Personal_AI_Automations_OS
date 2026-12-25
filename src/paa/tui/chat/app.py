@@ -79,7 +79,7 @@ from paa.tui.chat.errors import (
     microcopy,
 )
 from paa.tui.chat.journal import Journal, journal_for_home
-from paa.tui.chat.render import TerminalSanitizer, truncate_cells
+from paa.tui.chat.render import TerminalSanitizer, tools_note, truncate_cells
 from paa.tui.chat.screens import (
     ChatScreen,
     ConsoleScreen,
@@ -943,23 +943,39 @@ class ChatApp(App[None]):
                 f"recalled {len(result.recalled_fact_ids)} fact(s) · signals "
                 f"{len(result.signal_ids)} · budget {result.bundle_tokens}/"
                 f"{result.token_ceiling} tokens"
+                f"{tools_note(result.skill_calls, result.skill_outcomes, completed=True)}"
             )
+            # One ring row per dispatched tool call (issue #64: a turn that
+            # used tools is visible in the journal, not only in the ledger
+            # TOOL_CALL_* lineages) — the same shape the plain loop journals.
+            for name, outcome in result.skill_outcomes:
+                self.journal.log(
+                    "chat.tool_call",
+                    skill=name,
+                    outcome=outcome,
+                    turn_id=result.turn_id,
+                )
             self.journal.log(
                 "chat.turn_completed",
                 session_id=str(self._session_id),
                 turn_id=result.turn_id,
                 recalled=len(result.recalled_fact_ids),
                 tokens=result.tokens_consumed,
+                tools=len(result.skill_calls),
             )
             self._announce("assistant reply ready", result.reply[:80])
         else:
             chat.stream.finalize_streaming("")
-            self.system_line(f"✗ turn failed — {result.error or 'unknown reason'}")
+            self.system_line(
+                f"✗ turn failed — {result.error or 'unknown reason'}"
+                f"{tools_note(result.skill_calls, result.skill_outcomes, completed=False)}"
+            )
             self.journal.log(
                 "chat.turn_failed",
                 session_id=str(self._session_id),
                 turn_id=result.turn_id,
                 reason=result.error,
+                tools=len(result.skill_calls),
             )
 
     def _make_sink(self) -> Any:

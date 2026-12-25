@@ -99,6 +99,7 @@ __all__ = [
     "build_chat_model",
     "parse_skill_directive",
     "render_chat_prompt",
+    "skill_call_outcome",
 ]
 
 log = structlog.get_logger(__name__)
@@ -193,6 +194,12 @@ _PROBE_STRIP: Final = ".,!?:;\"'()"
 #: package's, and the two patterns drifting apart is what the tests pin.
 _SKILL_NAME_OK: Final = re.compile(r"^[a-z0-9_\-.]+$")
 
+#: The two outcomes a dispatched skill call can carry into the caller-facing
+#: summary (see :func:`skill_call_outcome`). Closed vocabulary on purpose:
+#: the status surfaces render these words verbatim.
+_SKILL_OUTCOME_COMPLETED: Final = "completed"
+_SKILL_OUTCOME_FAILED: Final = "failed"
+
 
 @dataclass(frozen=True, slots=True)
 class ChatReply:
@@ -270,6 +277,24 @@ class SkillDirective:
 
     name: str
     arguments: dict[str, Any]
+
+
+def skill_call_outcome(name: str, rendered: str) -> str:
+    """One dispatched call's outcome, read off the text the door returned.
+
+    The dispatcher protocol hands the loop the *rendered* result
+    (:func:`~paa.chat.extensions.render_skill_result` — the shipped door's
+    only producer), and that render has exactly two shapes:
+    ``"<name> ok: …"`` and ``"<name> failed: …"``. The prefix therefore
+    decides the outcome without parsing the body, and a rendered failure
+    is surfaced as one — a turn whose skill call failed but completed
+    otherwise must show that failure, not a bare call count. A dispatcher
+    that returns free text completed its round-trip (a refusal raises),
+    so anything unrecognised reads ``completed``, never a guessed failure.
+    """
+    if rendered.startswith(f"{name} failed:"):
+        return _SKILL_OUTCOME_FAILED
+    return _SKILL_OUTCOME_COMPLETED
 
 
 def parse_skill_directive(text: str) -> SkillDirective | None:
@@ -1092,6 +1117,11 @@ class ChatLoop:
         collected: list[str] = []
         user_delta = task.params.get("on_delta")
         sink: DeltaSink | None = None
+        # Initialised before the try so the failure handler below can report
+        # the calls already attempted: a refusal raises out of the dispatch
+        # mid-turn, and the failed result must still name the skill in flight.
+        skill_calls: list[str] = []
+        skill_outcomes: list[tuple[str, str]] = []
         if facade.streaming and user_delta is not None:
 
             async def sink(delta: str) -> None:
@@ -1163,7 +1193,6 @@ class ChatLoop:
             # was); the skill's own TOOL_CALL_* rows ride their own
             # lineages through the coder journal, so this session's
             # event vocabulary is unchanged by the rounds.
-            skill_calls: list[str] = []
             skill_results: list[str] = []
             previous: SkillDirective | None = None
             while (
@@ -1189,6 +1218,9 @@ class ChatLoop:
                     await user_delta(f"[running skill {directive.name}…]\n")
                 skill_calls.append(directive.name)
                 result_text = await facade.use_skill(directive.name, directive.arguments)
+                skill_outcomes.append(
+                    (directive.name, skill_call_outcome(directive.name, result_text))
+                )
                 skill_results.append(result_text)
                 prompt = render_chat_prompt(
                     persona=packed_persona,
@@ -1248,6 +1280,7 @@ class ChatLoop:
                     "bundle_tokens": bundle.packet.allocated_tokens,
                     "token_ceiling": bundle.token_ceiling,
                     "skill_calls": tuple(skill_calls),
+                    "skill_outcomes": tuple(skill_outcomes),
                 },
                 artifacts=[
                     PipelineArtifact(kind="chat_reply", sha256=text_sha256(reply))
@@ -1269,7 +1302,10 @@ class ChatLoop:
             return PipelineResult(
                 status=PipelineStatus.FAILED,
                 summary=reason,
-                metrics={"turn_id": turn_id},
+                # The attempted calls ride the failed result too (a refusal
+                # raises out of the dispatch): a turn that died mid-skill
+                # shows which skill was in flight, not a bare reason.
+                metrics={"turn_id": turn_id, "skill_calls": tuple(skill_calls)},
             )
 
     def _turn_facade(self, ctx: _FacadeProtocol) -> ChatTurnFacade:
