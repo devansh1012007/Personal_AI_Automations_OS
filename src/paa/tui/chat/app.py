@@ -106,9 +106,12 @@ from paa.tui.chat.widgets import (
 )
 from paa.tui.chat.wiring import ChatWiring
 from paa.tui.theme import (
+    BUILTIN_THEME_NAMES,
     DEFAULT_THEME,
     HIGH_CONTRAST_THEME,
     Theme,
+    ThemeError,
+    resolve_theme,
 )
 
 if TYPE_CHECKING:
@@ -170,6 +173,30 @@ def _palette_model(chat: ChatApp) -> Callable[[], Any]:
 
     def run() -> None:
         chat.run_worker(chat.model_command(""), exclusive=True)
+        chat.back_to_chat()
+
+    return run
+
+
+def _theme_entry_action(chat: ChatApp, name: str) -> Callable[[], Any]:
+    """One palette theme-picker entry: switch the palette, then hand the
+    prompt back (the palette closes on its own; the pop is the same
+    recovery ``_palette_model`` performs)."""
+
+    def run() -> None:
+        chat.theme_command(name)
+        chat.back_to_chat()
+
+    return run
+
+
+def _palette_theme(chat: ChatApp) -> Callable[[], Any]:
+    """Ctrl+P's /theme: the bare form with the prompt focused, so the
+    operator types ``/theme <name>`` right there (the picker entries in
+    :func:`_palette_actions` are the same switch without the typing)."""
+
+    def run() -> None:
+        chat.theme_command("")
         chat.back_to_chat()
 
     return run
@@ -264,6 +291,13 @@ _COMMANDS: Final[tuple[_CommandSpec, ...]] = (
         palette=_palette_model,
     ),
     _CommandSpec(
+        name="/theme",
+        help_text="show or switch the palette; switch with /theme <name>",
+        display="theme — show, or set via /theme <name>",
+        slash=lambda chat, argument: chat.theme_command(argument),
+        palette=_palette_theme,
+    ),
+    _CommandSpec(
         name="/doctor",
         help_text="chat-surface checks",
         display="doctor — surface checks",
@@ -339,14 +373,21 @@ def _context_query(
 def _palette_actions(chat: ChatApp) -> list[tuple[str, str, Callable[[], Any]]]:
     """(display, help, callable) triples — the palette's whole surface.
 
-    Every slash command in the table plus the two function keys; because
-    both surfaces derive from :data:`_COMMANDS`, they cannot drift apart
-    (issue #124). The palette invokes entries through ``call_later``,
-    which awaits coroutine callables, so ``/quit`` may be the app's async
-    ``action_quit`` directly. The turn-driving entries stay synchronous
-    closures and hand their async work to :meth:`run_worker` from inside.
+    Every slash command in the table, one picker entry per builtin theme
+    (issue #61 — the entry's help column spells ``/theme`` so the palette's
+    slash surface stays exactly :data:`SLASH_COMMANDS`), and the two
+    function keys; because the slash surface derives from
+    :data:`_COMMANDS`, the two surfaces cannot drift apart (issue #124).
+    The palette invokes entries through ``call_later``, which awaits
+    coroutine callables, so ``/quit`` may be the app's async ``action_quit``
+    directly. The turn-driving entries stay synchronous closures and hand
+    their async work to :meth:`run_worker` from inside.
     """
     triples = [(spec.display, spec.name, spec.palette(chat)) for spec in _COMMANDS]
+    triples.extend(
+        (f"theme: {name}", "/theme", _theme_entry_action(chat, name))
+        for name in BUILTIN_THEME_NAMES
+    )
     triples.append(("toggle high-contrast theme", "F2", chat.action_toggle_theme))
     triples.append(("log drawer", "F12", chat.show_log_drawer))
     return triples
@@ -1474,6 +1515,69 @@ class ChatApp(App[None]):
             model=self._wiring.settings.model,
             path=str(path),
         )
+
+    def theme_command(self, argument: str) -> None:
+        """/theme — show the palette in use, or switch to a named one.
+
+        The bare form names the current palette and where it came from
+        (builtin or the file that won the name). ``/theme <name>``
+        resolves through the loader's own door —
+        :func:`paa.tui.theme.resolve_theme` against the wiring's home, so
+        a per-user ``themes/<name>.toml`` wins over a builtin exactly as
+        the ``--theme`` flag's boot-time lookup does — and a name that
+        does not resolve is the loader's own refusal, which lists every
+        selectable name. The switch is live: the new palette is registered
+        under the primary id, F2's pair member is re-registered for it,
+        and the next frame renders through it.
+        """
+        if not argument:
+            self.system_line(
+                f"theme: {self._data_theme.name} (from {self._data_theme.source}) — "
+                "switch with /theme <name> (a builtin or a "
+                "PAA_HOME/themes/<name>.toml override); F2 toggles "
+                "high-contrast"
+            )
+            return
+        try:
+            data = resolve_theme(argument, home=self._wiring.home)
+            # The seam re-parses every chat token with the renderer's own
+            # grammar — the register below is where it refuses a
+            # rich-only spelling (``bright_cyan``) the loader accepted.
+            self.switch_theme(data)
+        except ThemeError as exc:
+            self.system_line(f"theme refused: {exc.message}")
+            return
+        self.system_line(
+            f"theme set to {data.name} (from {data.source}) — rendered from "
+            "the next frame; F2 now toggles high-contrast from here"
+        )
+        self.journal.log("ui.theme_set", theme=data.name, requested=argument)
+
+    def switch_theme(self, data: Theme) -> None:
+        """Register one data theme under the primary id and apply it.
+
+        The construction-time pairing is re-created for the new selection:
+        F2's member is the builtin high-contrast palette unless the new
+        selection *is* high-contrast (then the default), exactly as at
+        boot. Both registers happen before any state moves so a refusal
+        from the seam leaves the app untouched.
+
+        The ``theme`` reactive does not re-fire when the name does not
+        change, and the switch reuses the two fixed ids, so the
+        re-registration is applied by bouncing through the pair member:
+        both hops activate real, registered themes and the app always
+        lands on the newly selected palette.
+        """
+        f2_target = (
+            DEFAULT_THEME
+            if data.name == HIGH_CONTRAST_THEME.name
+            else HIGH_CONTRAST_THEME
+        )
+        self.register_theme(chat_theme(data))
+        self.register_theme(chat_theme_hc(f2_target))
+        self._data_theme = data
+        self.theme = HC_THEME_NAME if self.theme == CHAT_THEME_NAME else CHAT_THEME_NAME
+        self.theme = CHAT_THEME_NAME
 
     async def show_doctor(self) -> None:
         """/doctor — the checks this surface can actually run, honestly labelled."""

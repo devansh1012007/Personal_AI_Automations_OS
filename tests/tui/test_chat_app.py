@@ -28,6 +28,7 @@ import pytest
 from dotenv import dotenv_values
 from rich.cells import cell_len
 from rich.text import Text
+from textual.color import Color as TextualColor
 from textual.strip import Strip
 from textual.widgets import Footer, Static
 
@@ -58,8 +59,10 @@ from paa.tui.chat.screens import (
     PolicyScreen,
     SessionsScreen,
 )
+from paa.tui.chat.theme import CHAT_THEME_NAME, HC_THEME_NAME
 from paa.tui.chat.widgets import ROLE_SYSTEM
 from paa.tui.chat.wiring import ChatWiring
+from paa.tui.theme import BUILTIN_THEME_NAMES
 
 _TURN_TIMEOUT_SECONDS = 10.0
 
@@ -2028,7 +2031,11 @@ async def test_the_caret_paints_the_accent_not_the_row(
     derived both from ``ansi_default`` foreground/background and the caret
     rendered exactly like the row (default-on-default — invisible). The
     seam now paints the memory accent as the block; the compositor's style
-    at the caret cell is the proof, read through its own accessor.
+    at the caret cell is the proof, read through its own accessor. The
+    literal accent is the value in a colour terminal; ``NO_COLOR`` runs
+    monochrome (Textual's own luma conversion), whose grey is just as
+    distinct from the row — both spellings are accepted, either world
+    holds the pin.
     """
     app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
     async with app.run_test(size=(80, 24)) as pilot:
@@ -2047,6 +2054,11 @@ async def test_the_caret_paints_the_accent_not_the_row(
         typed = app.screen._compositor.get_style_at(text_x, row)
         assert caret.bgcolor is not None
         assert caret.bgcolor != typed.bgcolor
+        # The literal accent is the value in a colour terminal; NO_COLOR
+        # runs monochrome (Textual's own luma conversion), whose grey is
+        # just as distinct from the row — both spellings accepted.
+        accent = TextualColor.parse("#31d0e0")
+        assert caret.bgcolor in (accent.rich_color, accent.monochrome.rich_color)
 
 
 async def test_the_placeholder_is_visible_in_the_prompt_row(
@@ -2066,3 +2078,142 @@ async def test_the_placeholder_is_visible_in_the_prompt_row(
         await pilot.pause()
         strips = app.screen._compositor.render_strips()
         assert "message — or / for commands" in strips[chat.prompt.region.y].text
+
+
+# ---------------------------------------------------------------------------
+# Issue #61's second half: easy theme selection. /theme is a row in the
+# single-source command table (so /help and Ctrl+P both carry it), the
+# palette adds one picker entry per builtin, and the switch is *live* —
+# the next frame renders through the new palette, and F2's pair member
+# is re-registered for the new selection exactly as at construction.
+# ---------------------------------------------------------------------------
+
+
+def _palette_by_display(app: ChatApp, display: str) -> tuple[str, str, Any]:
+    """The palette triple whose display column is ``display``.
+
+    The theme picker entries share the help column "/theme" with the
+    /theme command row, so the help-column finder cannot pick between
+    them; the display ("theme: dracula") is the unique key.
+    """
+    for entry in _palette_actions(app):
+        if entry[0] == display:
+            return entry
+    raise AssertionError(f"{display!r} is missing from the command palette")
+
+
+async def test_theme_command_switches_the_live_palette(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """/theme dracula re-registers the palette and renders through it."""
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        chat.prompt.focus()
+        await pilot.pause()
+        await pilot.press(*"hello")
+        await pilot.pause()
+        caret_x = 1 + len("hello")
+        before = app.screen._compositor.get_style_at(
+            caret_x, chat.prompt.region.y
+        ).bgcolor
+        assert before is not None
+
+        await app._dispatch_slash("/theme dracula")
+        await pilot.pause()
+
+        assert any(
+            "theme set to dracula" in note for note in _system_messages(chat)
+        )
+        # The primary id carries the new palette; F2's member is the
+        # builtin high-contrast palette from the new selection.
+        assert app.get_theme(CHAT_THEME_NAME).variables["memory"] == "#8be9fd"
+        assert app.get_theme(HC_THEME_NAME).variables["memory"] == "#5ce4f0"
+        # Applied, not just registered: the caret cell repaints with the
+        # new palette's memory accent — literally in a colour terminal, or
+        # as its luma grey under NO_COLOR (Textual's monochrome
+        # conversion) — either spelling is the expected value.
+        after = app.screen._compositor.get_style_at(
+            caret_x, chat.prompt.region.y
+        ).bgcolor
+        accent = TextualColor.parse("#8be9fd")
+        assert after is not None
+        assert after != before
+        assert after in (accent.rich_color, accent.monochrome.rich_color)
+        assert any(
+            row.get("event") == "ui.theme_set" and row.get("theme") == "dracula"
+            for row in app.journal.ring
+        )
+
+
+async def test_the_bare_theme_command_names_the_current_palette(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """/theme alone says what is active and how to switch."""
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+
+        await app._dispatch_slash("/theme")
+        await pilot.pause()
+        assert any(
+            "theme: default (from builtin)" in note
+            and "/theme <name>" in note
+            for note in _system_messages(chat)
+        )
+
+
+async def test_theme_refusal_names_the_selectable_set_and_switches_nothing(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """/theme nope is the loader's refusal; the live palette is untouched."""
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        primary_before = app.get_theme(CHAT_THEME_NAME)
+
+        await app._dispatch_slash("/theme nope")
+        await pilot.pause()
+        assert any(
+            "theme refused:" in note and "no theme named 'nope'" in note
+            for note in _system_messages(chat)
+        )
+        # Every selectable name the boot-time door lists, live-switchable.
+        assert any("dracula" in note for note in _system_messages(chat))
+        assert app.get_theme(CHAT_THEME_NAME) is primary_before
+
+
+async def test_the_palette_theme_picker_switches_the_palette(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """Ctrl+P carries one picker entry per builtin — a switch without typing.
+
+    The entries are exactly the builtin set (the same names ``--theme``
+    resolves), each spelling ``/theme`` in the help column so the
+    palette's slash surface stays the shared table's.
+    """
+    app = ChatApp(_wiring(ledger, db, paa_home, tmp_path))
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        chat = app.chat_screen
+        assert chat is not None
+        picker = [
+            entry[0]
+            for entry in _palette_actions(app)
+            if entry[1] == "/theme" and entry[0].startswith("theme: ")
+        ]
+        assert picker == [f"theme: {name}" for name in BUILTIN_THEME_NAMES]
+
+        _display, _help, action = _palette_by_display(app, "theme: solarized-dark")
+        action()
+        await pilot.pause()
+        assert app.get_theme(CHAT_THEME_NAME).variables["memory"] == "#2aa198"
+        assert any(
+            "theme set to solarized-dark" in note for note in _system_messages(chat)
+        )
