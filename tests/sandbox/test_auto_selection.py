@@ -9,11 +9,15 @@ the containment posture most runs actually get:
   implies cannot drift apart;
 * auto **never fails, it degrades** — but it degrades *loudly*: landing
   on PROCESS-level isolation emits ``sandbox.weak_isolation_selected``
-  naming the backend and pointing at ADR-0006, because a silent
+  naming the backend, the caps that actually landed (Job Objects on
+  Windows, the sampled watchdog elsewhere) and the doc that compares the
+  Windows backends for untrusted skills (#88), because a silent
   downgrade is the dangerous version of this factory;
 * an **explicitly named** backend is returned *without* a healthcheck —
   an operator who wrote ``backend="docker"`` wants a loud failure at
-  run time, not a quiet substitute weaker than they asked for.
+  run time, not a quiet substitute weaker than they asked for — and
+  without the fallback warning, which exists to announce the *walk's*
+  degradation, not a name the operator chose themselves.
 
 The healthchecks are faked per class, not per instance, so the walk
 cannot succeed by accident of which object it built; the probes record
@@ -28,8 +32,10 @@ from typing import Any
 import pytest
 import structlog
 
+import paa.sandbox
 from paa.config import SandboxSettings
 from paa.sandbox import build_backend, get_sandbox
+from paa.sandbox._win32 import IS_WINDOWS
 from paa.sandbox.base import IsolationLevel
 from paa.sandbox.docker_backend import DockerSandbox
 from paa.sandbox.dryrun_backend import DryRunSandbox
@@ -105,9 +111,10 @@ class TestTheLoudDegradation:
         """No container backend healthy → subprocess, PROCESS, and a warning.
 
         The warning is the contract: it names the backend that was
-        landed on, the isolation level that means, and the ADR that
-        explains the gap. A downgrade this visible can be acted on; a
-        silent one can only be discovered.
+        landed on, the isolation level that means, and — since #88 — the
+        caps that actually landed, the remediation and the doc that holds
+        the Windows backend comparison table. A downgrade this visible
+        can be acted on; a silent one can only be discovered.
         """
         answers = {"docker": [False], "wsl": [False]}
         _fake_healthcheck(monkeypatch, DockerSandbox, answers)
@@ -124,7 +131,55 @@ class TestTheLoudDegradation:
         assert len(warnings) == 1
         assert warnings[0]["backend"] == "subprocess"
         assert warnings[0]["isolation"] == "PROCESS"
-        assert "docs/adr/0006" in warnings[0]["detail"]
+        # The caps field names the mechanism this host degraded to. The
+        # suite runs on both platforms (the platforms CI job runs it on
+        # windows-latest too), so the expectation follows the one
+        # constant the package is allowed to consult.
+        expected_caps = (
+            "Windows Job Object caps (kernel-enforced memory, kill-on-job-close)"
+            if IS_WINDOWS
+            else "sampled-RSS watchdog caps (best-effort memory only)"
+        )
+        assert warnings[0]["caps"] == expected_caps
+        impact = warnings[0]["impact"]
+        assert "weaker than the WSL2 or Docker backends" in impact
+        assert "backend=wsl or backend=docker" in impact
+        assert "docs/modules/sandbox.md" in impact
+
+    async def test_the_windows_fallback_warning_names_job_objects(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """On Windows the warning says *job objects*, by name (#88).
+
+        The issue's finding was that the default Windows isolation is
+        "job objects plus an AST pre-scan" and nothing in the selection
+        path named that. ``PROCESS`` hides two mechanisms of different
+        strength behind one level — the Job Object is a kernel-enforced
+        ceiling, the watchdog is best-effort between samples — and the
+        operator reading the warning is deciding whether to install WSL2
+        or Docker, so the warning must name the mechanism the host
+        landed on. The suite verifies that by flipping the platform
+        constant, exactly the way ``test_win32`` contract-tests the
+        Windows branches off-Windows.
+        """
+        answers = {"docker": [False], "wsl": [False]}
+        _fake_healthcheck(monkeypatch, DockerSandbox, answers)
+        _fake_healthcheck(monkeypatch, WslSandbox, answers)
+        monkeypatch.setattr(paa.sandbox, "IS_WINDOWS", True)
+
+        with structlog.testing.capture_logs() as logs:
+            sb = await get_sandbox(SandboxSettings(backend="auto"))
+
+        assert isinstance(sb, SubprocessSandbox)
+        warnings = [
+            e for e in logs if e["event"] == "sandbox.weak_isolation_selected"
+        ]
+        assert len(warnings) == 1
+        assert warnings[0]["caps"] == (
+            "Windows Job Object caps (kernel-enforced memory, kill-on-job-close)"
+        )
+        assert "weaker than the WSL2 or Docker backends" in warnings[0]["impact"]
+        assert "docs/modules/sandbox.md" in warnings[0]["impact"]
 
     async def test_a_real_containment_pick_does_not_warn(
         self, monkeypatch: pytest.MonkeyPatch
@@ -162,6 +217,28 @@ class TestTheExplicitContract:
 
         assert isinstance(sb, DockerSandbox)
         assert probed == []
+
+    @pytest.mark.parametrize("name", ["wsl", "docker"])
+    async def test_an_explicit_real_containment_backend_is_not_warned_about(
+        self, name: str
+    ) -> None:
+        """``backend="wsl"`` / ``backend="docker"``: no fallback warning (#88).
+
+        The warning exists to announce the *auto walk's* degradation to
+        job objects. An operator who named the namespace backend chose
+        it — the loud failure at run time is what they asked for — and a
+        warning there would train operators to ignore the one that
+        matters. The selection is logged as the explicit kind instead.
+        """
+        with structlog.testing.capture_logs() as logs:
+            sb = await get_sandbox(SandboxSettings(backend=name))
+
+        assert sb.isolation_level.is_real_containment
+        assert not [e for e in logs if e["event"] == "sandbox.weak_isolation_selected"]
+        selected = [e for e in logs if e["event"] == "sandbox.backend_selected"]
+        assert selected and selected[0]["backend"] == name
+        assert selected[0]["mode"] == "explicit"
+        assert selected[0]["isolation"] in {"NAMESPACE", "VM"}
 
 
 class TestTheUnattendedRefusal:
