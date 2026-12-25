@@ -9,7 +9,7 @@
 - `src/paa/recorder/` (5 files) — hash-chained flight record, MCP policy proxy, recorder core/tools
 - `src/paa/cli/observe.py`, `src/paa/cli/record.py`
 - `tests/observability/`, `tests/observe/`, `tests/recorder/`
-- Required docs: `docs/operations/`, `docs/adr/0054`, README observe/record sections, `docs/interfaces/observe-bundle.md`, `paa-observe-demo-bundle.json`
+- Required docs: `docs/operations/`, `docs/adr/0054`, README observe/record sections, `docs/interfaces/observe-bundle.md`, `paa-observe-demo-bundle.json` (now at `examples/observe-demo/paa-observe-demo-bundle.json` — moved off the repo root by #98)
 - Cross-references: agent-13 (usage accounting dead-ends, F-13-05), agent-06 (doctor/daemon health)
 
 ## Files actually reviewed (exact list, with LOC)
@@ -35,7 +35,7 @@ In-scope source — read line by line (16 files, 5,790 LOC):
 | src/paa/cli/observe.py | 217 |
 | src/paa/cli/record.py | 307 |
 
-Supporting files read (context/cross-reference, partial unless noted): `src/paa/runtime.py` (build, run, run-row wiring), `src/paa/daemon.py` (full), `src/paa/cli/main.py` (doctor/status/serve), `src/paa/cli/chat.py` (log redirect), `src/paa/cli/pipeline.py` (run/trace doors), `src/paa/api/app.py` + `schemas.py` (health), `src/paa/coder/permissions.py`, `src/paa/models/base.py` (redact), `src/paa/core/errors.py`, `src/paa/sandbox/base.py` (SandboxSpec.env, build_child_env), `src/paa/pipelines/journal.py` (call_proposed/params_shape), `src/paa/pipelines/builtin.py` (commit/tokens), `src/paa/improvement/optimizer.py`, `src/paa/agents/orchestrator.py` + `agents/base.py`, `src/paa/config.py` (ObservabilitySettings), `schema_sqlite.sql` (runs table), `docs/interfaces/observe-bundle.md` (full), `docs/adr/0054` (partial), `README.md` (observe/record), `paa-observe-demo-bundle.json` (full).
+Supporting files read (context/cross-reference, partial unless noted): `src/paa/runtime.py` (build, run, run-row wiring), `src/paa/daemon.py` (full), `src/paa/cli/main.py` (doctor/status/serve), `src/paa/cli/chat.py` (log redirect), `src/paa/cli/pipeline.py` (run/trace doors), `src/paa/api/app.py` + `schemas.py` (health), `src/paa/coder/permissions.py`, `src/paa/models/base.py` (redact), `src/paa/core/errors.py`, `src/paa/sandbox/base.py` (SandboxSpec.env, build_child_env), `src/paa/pipelines/journal.py` (call_proposed/params_shape), `src/paa/pipelines/builtin.py` (commit/tokens), `src/paa/improvement/optimizer.py`, `src/paa/agents/orchestrator.py` + `agents/base.py`, `src/paa/config.py` (ObservabilitySettings), `schema_sqlite.sql` (runs table), `docs/interfaces/observe-bundle.md` (full), `docs/adr/0054` (partial), `README.md` (observe/record), `examples/observe-demo/paa-observe-demo-bundle.json` (full — at the repo root when read; moved by #98).
 
 ## Execution paths traced
 
@@ -228,7 +228,7 @@ Coverage verdict: the tested subsystems are genuinely tested against real implem
 
 ## Conclusions
 
-The observability package's *quality* is unusually high for its layer — the span/run-row/ledger correspondence is real and proven against a full runtime (test_correspondence.py), the T1 bundle is honest by construction (two-phase crash markers, explicit caps, `resume="none"` pinned), and the flight record's format discipline (fsynced hash chain, two-writer flock handoff, closed vocabulary) is implemented exactly as documented. The demo bundle `paa-observe-demo-bundle.json` **matches the emitted schema exactly** — verified programmatically key-by-key against `ObserveBundle.to_json()` (all eight top-level sections and every nested key equal, zero diff) — and matches `docs/interfaces/observe-bundle.md`.
+The observability package's *quality* is unusually high for its layer — the span/run-row/ledger correspondence is real and proven against a full runtime (test_correspondence.py), the T1 bundle is honest by construction (two-phase crash markers, explicit caps, `resume="none"` pinned), and the flight record's format discipline (fsynced hash chain, two-writer flock handoff, closed vocabulary) is implemented exactly as documented. The demo bundle `examples/observe-demo/paa-observe-demo-bundle.json` (repo root when audited; moved by #98) **matches the emitted schema exactly** — verified programmatically key-by-key against `ObserveBundle.to_json()` (all eight top-level sections and every nested key equal, zero diff) — and matches `docs/interfaces/observe-bundle.md`.
 
 The systemic failure is *wiring, not craft*: **nothing in production feeds the metrics registry (F-19-01) and nothing reads the run rows it writes (F-19-02)**. Observability here is strong where it produces artifacts for humans (bundles, records) and inert where it promises signals (metrics, telemetry columns, optimiser stats). The operator-question map:
 
