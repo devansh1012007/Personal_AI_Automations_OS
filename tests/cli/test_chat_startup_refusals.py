@@ -176,3 +176,30 @@ def test_substrate_failures_refuse_on_the_plain_door_too(
     assert result.exit_code == 1
     assert "chat failed to start" in _plain(result.output)
     assert not isinstance(result.exception, RuntimeError)
+
+
+def test_work_mode_requires_a_workspace() -> None:
+    """``--mode`` tunes the --workspace tool door — alone it is a refusal.
+
+    The check fires before anything is built (the --theme rule: a flag
+    typo costs a check, not a boot), on the plain path too.
+    """
+    result = runner.invoke(app, ["chat", "--plain", "--mode", "plan"])
+    assert result.exit_code == 2
+    assert "--mode tunes the --workspace tool door" in _plain(result.output)
+
+
+def test_an_invalid_workspace_is_a_named_refusal(
+    home: Path,
+) -> None:
+    """A missing --workspace target is refused before the runtime boots.
+
+    The coder door's own rule (``resolve_workspace`` never invents a
+    directory) applied at the chat boundary: the operator's filesystem
+    model is wrong, and the refusal says so with the violation's message.
+    """
+    missing = home / "no-such-workspace"
+    result = runner.invoke(app, ["chat", "--plain", "--workspace", str(missing)])
+    assert result.exit_code == 1
+    assert "invalid workspace" in _plain(result.output)
+    assert "workspace does not exist" in _plain(result.output)

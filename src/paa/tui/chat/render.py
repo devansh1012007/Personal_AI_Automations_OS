@@ -17,6 +17,7 @@ not split an escape sequence into printable fragments.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Final
 
 from rich.cells import cell_len, set_cell_size
@@ -28,6 +29,7 @@ __all__ = [
     "TerminalSanitizer",
     "fmt_tokens",
     "sanitize",
+    "tools_note",
     "truncate_cells",
 ]
 
@@ -162,6 +164,44 @@ def fmt_tokens(value: int) -> str:
     if value >= 1000:
         return f"{value / 1000:.1f}k"
     return str(value)
+
+
+def tools_note(
+    skill_calls: Sequence[str],
+    skill_outcomes: Sequence[tuple[str, str]],
+    *,
+    completed: bool,
+) -> str:
+    """The tools segment both status lines render (issue #64).
+
+    A turn that ran tools must say so in the post-turn status line, with
+    per-call status where the turn knows it: a completed turn renders
+    ``tools 2 (greeter, echo: failed)`` — only the failed calls carry the
+    suffix, a succeeded call is the default — and a failed turn renders
+    ``tools 1 attempted (greeter)`` because a refusal raises out of the
+    dispatch: the call was attempted, its outcome is the turn's failure.
+    No calls, no segment (the line stays byte-identical to the pre-#64
+    turn that used no tools).
+
+    Both surfaces shape this one string through this one helper so the TUI
+    system line and the plain ``/details`` line cannot disagree about what
+    a tool-using turn looks like — the same single-oracle rule
+    :func:`truncate_cells` states for rail statements.
+    """
+    if not skill_calls:
+        return ""
+    names = ", ".join(skill_calls)
+    if completed:
+        flagged = [
+            f"{name}: {outcome}" if outcome != "completed" else name
+            for name, outcome in skill_outcomes
+        ]
+        # Outcomes cover only the calls that returned; an attempted call
+        # whose dispatch raised is the turn's failure, named by the
+        # attempted spelling below when the whole turn failed.
+        listed = ", ".join(flagged) if flagged else names
+        return f" · tools {len(skill_calls)} ({listed})"
+    return f" · tools {len(skill_calls)} attempted ({names})"
 
 
 def truncate_cells(value: str, width: int) -> str:

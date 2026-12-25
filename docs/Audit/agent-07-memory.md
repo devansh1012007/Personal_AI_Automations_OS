@@ -88,7 +88,7 @@ Docs read as required: ADR-0022, ADR-0029, ADR-0038, ADR-0044, docs/memory-polis
 - Component: memory/creator.py (consumed by chat + mcp)
 - Location: src/paa/chat/loop.py:672-700 and src/paa/mcp/server.py:977-992 call `process_signal(payload_mapping)`; src/paa/memory/creator.py:1842 → 1712–1730 (`_envelope_from_row`, `signal_id = str(row["id"])` at 1730)
 - Root cause: `process_signal` accepts `Mapping`, but `_load` treats every non-envelope mapping as a *cold-lake row*: it reads `row["id"]` unconditionally. The chat/MCP degrade payloads (`{"session_id","turn_id","role","text"[,"provenance"]}`) have no `id` key, so the call raises `KeyError('id')` before extraction ever runs.
-- Trigger: any remember when `SignalRepository` construction failed (`chat/service.py:158-164`) or the MCP server was built without signals — the exact "degrade-never-raise" branch both callers document.
+- Trigger: any remember when `SignalRepository` construction failed (`chat/service.py:211-217`) or the MCP server was built without signals — the exact "degrade-never-raise" branch both callers document.
 - Expected: per the docstrings, "the semantic path still runs on the bare payload envelope" — text extracted, facts written, outcome reported.
 - Actual: the memory write dies with an unexpected KeyError; chat turn / MCP tool errors; the assertion is lost.
 - Impact: silent memory loss plus a confusing crash precisely in the degraded configuration where operators have no cold lake; contradicts the degrade-never-raise contract both call sites state.

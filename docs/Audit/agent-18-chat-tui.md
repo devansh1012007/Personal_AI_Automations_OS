@@ -7,7 +7,7 @@ Audit of W4-18 under /tmp/paa-full-audit/skills/agent-18-chat-tui/SKILL.md. Repo
 - `src/paa/chat/` (6 files, 3,423 LOC) — chat engine
 - `src/paa/tui/` (18 files, 7,016 LOC) — Textual chat TUI + rich dashboard TUI
 - `tests/chat/`, `tests/tui/` — test coverage inspection
-- Cross-references: wave-2 agent-08 ("deliberate floor bypass" on token budgets), agent-13 (router bypass / locality at chat/loop.py:377-389)
+- Cross-references: wave-2 agent-08 ("deliberate floor bypass" on token budgets), agent-13 (router bypass / locality at chat/loop.py:506-518)
 
 ## Files actually reviewed (exact list, with LOC)
 
@@ -49,13 +49,13 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 
 ## Execution paths traced
 
-1. **Turn drive (TUI)**: ChatScreen.on_composer_submitted (screens.py:214-235) -> ChatApp.handle_input/send_turn (src/paa/tui/chat/app.py:1003-1048: streaming guard, breaker guard, user+assistant blocks, `asyncio.create_task(_drive_turn)`) -> ChatService.send (service.py:326-402: resume fold, per-turn facade mint, extensions snapshot) -> ChatLoop.run (src/paa/chat/loop.py:1222-1431: PROPOSED -> recall -> episodic -> bundle -> think -> skill rounds -> remember x2 -> COMPLETED; CancelledError -> shielded CANCELLED; Exception -> turn_failed + FAILED result) -> UI finalize/system lines (src/paa/tui/chat/app.py:1050-1119).
-2. **Streaming sink**: src/paa/chat/loop.py:1233-1245 (collected deltas only when `facade.streaming and user_delta`) -> src/paa/tui/chat/app.py:1139-1168 throttled sink (~30 ms; the per-turn sanitizer and suffix-only flush are #125's) -> MessageStream.append_streaming (widgets.py:418-441, the sanitized-suffix append; update_streaming at widgets.py:400-416 keeps the full-replace compat path) -> finalize_streaming/mark_cancelled (widgets.py:443-470, no-op when no live block).
-3. **Cancellation**: Esc (src/paa/tui/chat/app.py:1695-1701) -> task.cancel() -> src/paa/chat/loop.py:1243-1255 shielded `turn_cancelled` -> re-raise -> src/paa/tui/chat/app.py:921-930 mark_cancelled + "stopped" microcopy. Plain-mode equivalent: plain.py:276-358 (Ctrl+C cancels the concurrent future, awaits the shielded write to completion).
-4. **Persistence/continuity**: session.py fold/list (211-289, 534-573); resume transcript from cold lake (src/paa/tui/chat/app.py:697-742, channel-wide scan bounded by session matches, not rows); plain mode deliberately does not replay (plain.py:257-261).
-5. **Memory integration call sites**: facade.recall (src/paa/chat/loop.py:625-635, MEMORY_RECALL_CONSULTED), episodic_turns fence (718-747), remember (637-716, user extracted / assistant episodic-only), _consult_semantic probes (796-825), quarantine exclusion (807-814; context_bundle.py:423-424).
-6. **Skill feedback loop**: parse_skill_directive (src/paa/chat/loop.py:275-299) -> bounded rounds (1117-1139) -> dispatch_skill (extensions.py:863-964: TOOL_CALL_PROPOSED -> USA dispatch -> TOOL_CALL_DENIED/FAILED/after) -> render_skill_result (344-363, bounded 4000 chars).
-7. **Console install/activate**: screens.py:1346-1489 (discover -> install) and screens.py:1530-1599 (activate) -> ConsoleService.install (console.py:448-465) -> ChatExtensionSurface.install (extensions.py:515-616, five gates, zero-trace refusal).
+1. **Turn drive (TUI)**: ChatScreen.on_composer_submitted (screens.py:214-235) -> ChatApp.handle_input/send_turn (src/paa/tui/chat/app.py:1003-1048: streaming guard, breaker guard, user+assistant blocks, `asyncio.create_task(_drive_turn)`) -> ChatService.send (service.py:326-402: resume fold, per-turn facade mint, extensions snapshot) -> ChatLoop.run (src/paa/chat/loop.py:1222-1431: PROPOSED -> recall -> episodic -> bundle -> think -> skill rounds -> remember x2 -> COMPLETED; CancelledError -> shielded CANCELLED; Exception -> turn_failed + FAILED result) -> UI finalize/system lines (src/paa/tui/chat/app.py:1098-1183).
+2. **Streaming sink**: src/paa/chat/loop.py:1267-1270 (collected deltas only when `facade.streaming and user_delta`) -> src/paa/tui/chat/app.py:1203-1232 throttled sink (~30 ms; the per-turn sanitizer and suffix-only flush are #125's) -> MessageStream.append_streaming (widgets.py:418-441, the sanitized-suffix append; update_streaming at widgets.py:400-416 keeps the full-replace compat path) -> finalize_streaming/mark_cancelled (widgets.py:443-470, no-op when no live block).
+3. **Cancellation**: Esc (src/paa/tui/chat/app.py:2136-2144) -> task.cancel() -> src/paa/chat/loop.py:1449-1458 shielded `turn_cancelled` -> re-raise -> src/paa/tui/chat/app.py:1110-1126 mark_cancelled + "stopped" microcopy. Plain-mode equivalent: plain.py:276-358 (Ctrl+C cancels the concurrent future, awaits the shielded write to completion).
+4. **Persistence/continuity**: session.py fold/list (211-289, 534-573); resume transcript from cold lake (src/paa/tui/chat/app.py:869-915, channel-wide scan bounded by session matches, not rows); plain mode deliberately does not replay (plain.py:257-261).
+5. **Memory integration call sites**: facade.recall (src/paa/chat/loop.py:1284-1294, MEMORY_RECALL_CONSULTED), episodic_turns fence (718-747), remember (637-716, user extracted / assistant episodic-only), _consult_semantic probes (796-825), quarantine exclusion (807-814; context_bundle.py:423-424).
+6. **Skill feedback loop**: parse_skill_directive (src/paa/chat/loop.py:338-362) -> bounded rounds (1117-1139) -> dispatch_skill (extensions.py:953-1059: TOOL_CALL_PROPOSED -> USA dispatch -> TOOL_CALL_DENIED/FAILED/after) -> render_skill_result (344-363, bounded 4000 chars).
+7. **Console install/activate**: screens.py:1354-1475 (discover -> install) and screens.py:1588-1605 (activate) -> ConsoleService.install (console.py:448-465) -> ChatExtensionSurface.install (extensions.py:565-645, five gates, zero-trace refusal).
 8. **Dashboard TUI (`paa tui`)**: run_tui loop (src/paa/tui/runner.py:850-966) -> dispatch (dispatcher.py:53-186) -> _execute gate/new/drive (672-778) -> clear_human_gate (orchestrator.py:1182-1253).
 9. **Edge traces**: 10k-turn resume (bounded transcript window, widgets virtualization, full-lineage fold per send); huge paste (render bounded at 100k chars, prompt unbounded — src/paa/chat/loop.py:1075-1081); multibyte/CJK (render.py sanitize + Text.wrap display cells); rapid Enter (screens.py:208-228 clears input, sync guard in send_turn); tool output echo (sanitize at every block boundary — except plain deltas, see F-18-04).
 
@@ -111,7 +111,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Status: **Resolved by PR #66.**
 - Category: security
 - Component: paa.tui.chat.plain
-- Location: src/paa/tui/chat/plain.py:459-477 (one incremental sanitizer is retained for the whole streamed turn); src/paa/tui/chat/render.py:46-148 (stateful parser for ESC, CSI, OSC/DCS and C1 controls); tests/tui/test_render.py (split-boundary regression coverage).
+- Location: src/paa/tui/chat/plain.py:459-477 (one incremental sanitizer is retained for the whole streamed turn); src/paa/tui/chat/render.py:48-150 (stateful parser for ESC, CSI, OSC/DCS and C1 controls); tests/tui/test_render.py (split-boundary regression coverage).
 - Original failure mode: The prior plain sink sanitized each delta independently. A terminal sequence split across two deltas could therefore evade a per-string sanitizer and reach the terminal.
 - Resolution: The plain stream now creates one `AnsiSanitizer` per turn and feeds every delta through it, preserving parser state across chunk boundaries. `finish()` discards an unterminated escape at stream end. The regression test checks every split position for CSI, OSC, DCS and C1 examples.
 - Remaining scope: This resolves the plain-terminal injection finding; the general block-count and rendering-cost observations remain tracked separately in the performance audit.
@@ -122,7 +122,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: consistency
 - Component: paa.tui.chat.app
-- Location: src/paa/tui/chat/app.py:941-967 (`switch_session` clears the stream without checking `self._turn_task`), src/paa/tui/chat/app.py:894-939 (`new_session`, same), src/paa/tui/chat/app.py:1050-1119 (`_drive_turn` completion path re-reads `self.chat_screen` and writes rail/system lines unconditionally), widgets.py:443-470 (finalize/mark no-op when no live block remains)
+- Location: src/paa/tui/chat/app.py:989-1015 (`switch_session` clears the stream without checking `self._turn_task`), src/paa/tui/chat/app.py:942-987 (`new_session`, same), src/paa/tui/chat/app.py:1098-1183 (`_drive_turn` completion path re-reads `self.chat_screen` and writes rail/system lines unconditionally), widgets.py:443-470 (finalize/mark no-op when no live block remains)
 - Root cause: The turn task is bound to neither the session nor the screen state; after a switch, `chat.stream.clear()` removes the live block, so `finalize_streaming(result.reply)` silently does nothing — the completed reply (which IS in the old session's ledger/cold lake) never appears anywhere. `_update_rail` then fills the *new* session's rail with the old turn's facts, and `self._last_result` is set for `/context` to reconstruct the wrong session's packet (src/paa/tui/chat/app.py:937, 1257-1322).
 - Trigger: Ctrl+O -> switch (or /new) while the spinner is live; or send in the new session, which is blocked with "already streaming" (src/paa/tui/chat/app.py:884-893) until the user presses Esc — which cancels the *old* session's turn.
 - Expected: Cancel-or-carry the turn on switch; or route its completion to a session-scoped buffer.
@@ -165,7 +165,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: correctness / policy
 - Component: paa.chat.loop
-- Location: src/paa/chat/loop.py:621 (`del role, budget` — `facade.think(prompt, budget=facade.tokens_budget)` at 1098-1102/1133-1137 discards it), src/paa/chat/loop.py:354-362 (`ProviderChatModel` hardcodes `max_tokens=1024`), src/paa/chat/loop.py:377-389 (`build_chat_model` resolves a provider straight from the registry — never `rt.model_router`), src/paa/tui/chat/wiring.py:104-106 (same construction on the product path)
+- Location: src/paa/chat/loop.py:757 (`del role, budget` — `facade.think(prompt, budget=facade.tokens_budget)` at 1098-1102/1133-1137 discards it), src/paa/chat/loop.py:440-489 (`ProviderChatModel` hardcodes `max_tokens=1024`), src/paa/chat/loop.py:506-518 (`build_chat_model` resolves a provider straight from the registry — never `rt.model_router`), src/paa/tui/chat/wiring.py:104-106 (same construction on the product path)
 - Root cause: The ceiling (ChatSettings.token_budget, config.py:1361) is consumed only by `build_context_bundle` (src/paa/chat/loop.py:523-525, 1068-1074). Nothing enforces it on `think`, and no routing/fallback/budget policy of the runtime's model router applies to chat turns.
 - Trigger: A provider whose completion exceeds the ceiling, or an operator who assumes the chat budget caps spend.
 - Expected: The budget line the UI advertises ("budget {used}/{ceiling} tokens", src/paa/tui/chat/app.py:933-937) to mean something about the turn's spend.
@@ -267,7 +267,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: ux / continuity
 - Component: paa.chat.loop / paa.tui.chat.app
-- Location: src/paa/chat/loop.py:1202-1206 (remember runs only after think completes — a cancelled turn never writes the user's message to the cold lake), src/paa/chat/loop.py:1243-1255 + src/paa/chat/session.py:469-489 (CANCELLED row carries hash+chars only), src/paa/tui/chat/app.py:925-927 ("the partial reply is attested there, not lost")
+- Location: src/paa/chat/loop.py:1405-1410 (remember runs only after think completes — a cancelled turn never writes the user's message to the cold lake), src/paa/chat/loop.py:1449-1458 + src/paa/chat/session.py:469-489 (CANCELLED row carries hash+chars only), src/paa/tui/chat/app.py:925-927 ("the partial reply is attested there, not lost")
 - Root cause: Persistence design (verbatim lives only in cold-lake signals, written at remember time) plus microcopy that conflates "attested" with "recoverable".
 - Trigger: Cancel a turn, quit, resume.
 - Expected: The wording to say "attested (hash), not re-playable", or the user message persisted at PROPOSED time.
@@ -281,7 +281,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: ux
 - Component: paa.tui.chat.app
-- Location: src/paa/tui/chat/app.py:697-742 (the resume scan `_scan_session_turns`: `iter_by_channel(CHAT_CHANNEL, newest_first=True)` walked channel-wide with `limit=_RESUME_WINDOW * 2` when filed — it now breaks at `max_matches` session matches, which is the fix this finding asked for), same pattern at src/paa/tui/chat/app.py:1325-1335 for `/context` turns (`_recent_turns`)
+- Location: src/paa/tui/chat/app.py:869-915 (the resume scan `_scan_session_turns`: `iter_by_channel(CHAT_CHANNEL, newest_first=True)` walked channel-wide with `limit=_RESUME_WINDOW * 2` when filed — it now breaks at `max_matches` session matches, which is the fix this finding asked for), same pattern at src/paa/tui/chat/app.py:1325-1335 for `/context` turns (`_recent_turns`)
 - Root cause: The bounded-window design (src/paa/tui/chat/app.py:137-140) is honest about the cap but the scan is channel-global, so a busy install with many sessions can show far fewer than 500 of this session's turns — without any "older history not shown" note.
 - Trigger: Resume a 500-turn session after other sessions wrote >1000 newer signals.
 - Expected: A per-session note when the window was truncated short of the available history (or a session-filtered query).
@@ -303,7 +303,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Impact: No current defect is established by this finding.
 - Recommended fix: No code change indicated; retain a focused multi-directive regression test for this invariant.
 - Missing test: The audit recommends a focused two-directive test that proves the second prompt contains both results.
-- Location: src/paa/chat/loop.py:1079-1101 (`skill_results=(result_text,)` each iteration — the tuple is rebuilt with only the latest result, while `skill_calls` accumulates names)
+- Location: src/paa/chat/loop.py:1104-1126 (`skill_results=(result_text,)` each iteration — the tuple is rebuilt with only the latest result, while `skill_calls` accumulates names)
 - Root cause: The render call passes a single-element sequence instead of the accumulated list.
 - Trigger: A model emitting `@use-skill` twice in one turn (bound: `_MAX_SKILL_CALLS_PER_TURN = 3`).
 - Expected: Round 3's prompt carries results 1 and 2 (the docstring at 1031-1039 describes a think->act->observe cycle that implies accumulation).

@@ -2081,6 +2081,76 @@ async def test_export_fences_markdown_in_transcript_entries(
 
 
 # ---------------------------------------------------------------------------
+# Issue #64, M1: the post-turn system line names the tools a turn ran, with
+# per-call status for the calls that returned, and the journal carries one
+# row per dispatched call — the surfaces the extension door's outcomes were
+# never rendered on.
+# ---------------------------------------------------------------------------
+
+
+async def test_system_line_names_the_turns_tool_calls(
+    paa_home: Path,
+    db: Database,
+    ledger: LedgerStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tool-using turn says so in the system line, failed calls flagged."""
+    from paa.chat.service import TurnResult
+    from paa.pipelines.base import PipelineStatus
+
+    wiring = _wiring(ledger, db, paa_home, tmp_path)
+    outcome = TurnResult(
+        turn_id="t-tools",
+        status=PipelineStatus.COMPLETED.value,
+        reply="done",
+        error=None,
+        recalled_fact_ids=(),
+        signal_ids=(),
+        tokens_consumed=1,
+        bundle_tokens=0,
+        token_ceiling=0,
+        skill_calls=("greeter", "echo"),
+        skill_outcomes=(("greeter", "completed"), ("echo", "failed")),
+    )
+
+    async def fake_send(
+        session_id: uuid.UUID,
+        text: str,
+        on_delta: object = None,
+        on_status: object = None,
+    ) -> TurnResult:
+        return outcome
+
+    monkeypatch.setattr(wiring.service, "send", fake_send)
+    app = ChatApp(wiring)
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        await app.handle_input("use the tools")
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if app._turn_task is not None and app._turn_task.done():
+                break
+
+        chat = app.chat_screen
+        assert chat is not None
+        notes = _system_messages(chat)
+        assert any(
+            "tools 2 (greeter, echo: failed)" in note for note in notes
+        ), notes
+        # One journal row per dispatched call, with its outcome.
+        tool_rows = [row for row in app.journal.ring if row.get("event") == "chat.tool_call"]
+        assert [(row.get("skill"), row.get("outcome")) for row in tool_rows] == [
+            ("greeter", "completed"),
+            ("echo", "failed"),
+        ]
+        assert any(
+            row.get("event") == "chat.turn_completed" and row.get("tools") == 2
+            for row in app.journal.ring
+        )
+
+
 # Issue #61: the typed input must be visible. The composer and the Footer
 # both docked bottom, and Textual 8.2.8 places same-edge docks at the *same*
 # row — the footer's opaque row painted over the composer, hiding the typed
@@ -2241,6 +2311,59 @@ async def test_theme_command_switches_the_live_palette(
         )
 
 
+async def test_failed_turns_system_line_names_the_attempted_tool(
+    paa_home: Path,
+    db: Database,
+    ledger: LedgerStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal raises out of the dispatch: the failed line names the attempt."""
+    from paa.chat.service import TurnResult
+    from paa.pipelines.base import PipelineStatus
+
+    wiring = _wiring(ledger, db, paa_home, tmp_path)
+    outcome = TurnResult(
+        turn_id="t-refused",
+        status=PipelineStatus.FAILED.value,
+        reply="",
+        error="PermissionDeniedError: missing ['PERM_SANDBOX_RUN']",
+        recalled_fact_ids=(),
+        signal_ids=(),
+        tokens_consumed=1,
+        bundle_tokens=0,
+        token_ceiling=0,
+        skill_calls=("greeter",),
+    )
+
+    async def fake_send(
+        session_id: uuid.UUID,
+        text: str,
+        on_delta: object = None,
+        on_status: object = None,
+    ) -> TurnResult:
+        return outcome
+
+    monkeypatch.setattr(wiring.service, "send", fake_send)
+    app = ChatApp(wiring)
+    async with app.run_test() as pilot:
+        await _wait_for_setup(app)
+        await app.handle_input("use the tools")
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if app._turn_task is not None and app._turn_task.done():
+                break
+
+        chat = app.chat_screen
+        assert chat is not None
+        notes = _system_messages(chat)
+        assert any(
+            "turn failed" in note and "tools 1 attempted (greeter)" in note
+            for note in notes
+        ), notes
+
+
 async def test_the_bare_theme_command_names_the_current_palette(
     paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
 ) -> None:
@@ -2338,6 +2461,60 @@ async def test_bare_theme_command_advertises_the_save_door(
             for note in notes
         )
         await _wait_for_setup(app)
+
+
+async def test_the_tool_confirm_modal_answers_an_ask(
+    paa_home: Path, db: Database, ledger: LedgerStore, tmp_path: Path
+) -> None:
+    """The work door's ASK is answered by the modal: one bool out.
+
+    The TUI binds its modal as the door's confirm at mount; the modal
+    shows the tool and the policy's reason (never raw args — the ledger's
+    redacted preview rides in), ``y`` dismisses True, ``n`` dismisses
+    False, and the awaiting dispatch coroutine gets exactly that answer.
+    """
+    from paa.chat.work_tools import ChatWorkTools
+    from paa.coder.permissions import ToolPermissionPolicy as CoderPolicy
+    from paa.coder.workspace import Workspace
+    from paa.tui.chat.screens import ToolConfirmModal
+
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    door = ChatWorkTools(ledger, Workspace(ws), policy=CoderPolicy())
+    wiring = ChatWiring.from_parts(
+        ledger=ledger,
+        db=db,
+        creator=MemoryCreator(db),
+        settings=ChatSettings(),
+        signals=SignalRepository(db, ContentAddressedStore(tmp_path / "cold")),
+        home=paa_home,
+        permission_mode=PermissionMode.ASK,
+        model=EchoChatModel(),
+        work_tools=door,
+    )
+    app = ChatApp(wiring)
+    async with app.run_test() as pilot:
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if await wiring.service.list_sessions():
+                break
+        _wait = asyncio.create_task(
+            app._confirm_tool_call("bash", {"command": "ls"}, "ask mode")
+        )
+        await pilot.pause()
+        assert isinstance(app.screen, ToolConfirmModal)
+        assert (
+            str(app.screen.query_one("#tool-confirm-tool", Static).render()) == "bash"
+        )
+        await pilot.press("y")
+        assert await asyncio.wait_for(_wait, 10) is True
+
+        _wait = asyncio.create_task(app._confirm_tool_call("bash", {}, ""))
+        await pilot.pause()
+        assert isinstance(app.screen, ToolConfirmModal)
+        await pilot.press("n")
+        assert await asyncio.wait_for(_wait, 10) is False
 
 
 async def test_theme_save_with_opt_in_persists_the_choice(

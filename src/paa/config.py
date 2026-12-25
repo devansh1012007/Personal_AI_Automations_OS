@@ -1385,6 +1385,18 @@ class ChatSettings(BaseModel):
     #: the fence worked.
     cross_session_episodic: bool = False
 
+    #: Whether a chat turn may call tools through the ``@use-skill`` door:
+    #: the built-in read-only catalogue (ledger/memory reads registered as
+    #: ``native`` provider skills) and, when a workspace is bound, the coder
+    #: work catalogue (file edits, shell, git) behind the coder permission
+    #: policy (issue #64). Default off — the same opt-in posture every
+    #: risky feature in this tree ships with (``allow_unverified``,
+    #: ``cross_session_episodic``): a conversational surface that can read
+    #: the runtime and edit files is the operator's word, never a default.
+    #: Lifting it changes the turn's prompt (the ``[capabilities]`` section
+    #: gains lines) and nothing else — the dispatch itself already crosses
+    #: the USA's permission check, the risk gate and the coder journal.
+    tools_enabled: bool = False
     #: Session naming mode (#62, ADR-0064). ``"manual"`` (the default):
     #: sessions carry a name only when the operator sets one (``/rename``,
     #: ``/new <name>``, ``paa chat --name``). ``"auto"``: after a session's

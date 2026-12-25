@@ -64,6 +64,7 @@ from paa.tui.chat.render import (
     TerminalSanitizer,
     fmt_tokens,
     sanitize,
+    tools_note,
     truncate_cells,
 )
 from paa.tui.chat.wiring import ChatWiring
@@ -243,6 +244,14 @@ class PlainChat:
             policy=self._wiring.permission_mode.value,
         )
         readline_active = _prime_readline(self._wiring.home)
+        # The work door's ASK half (issue #64, M3): when the host bound a
+        # workspace, this surface owns the confirm — a y/N read. The
+        # getattr is the duck-typed fake wiring the tests build (the
+        # journal's own duck-typing rule); a wiring without the door is
+        # just the no-workspace posture.
+        work = getattr(self._wiring.service, "work_tools", None)
+        if work is not None:
+            work.bind_confirm(self._confirm_tool_call)
         try:
             try:
                 self._submit(self._setup_session()).result()
@@ -584,6 +593,32 @@ class PlainChat:
         with contextlib.suppress(BaseException):
             await task
 
+    async def _confirm_tool_call(
+        self, tool: str, args: dict[str, Any], reason: str
+    ) -> bool:
+        """The work door's ASK, answered by a y/N read (the plain consent).
+
+        Runs on the loop thread — printing here is the same thread every
+        turn line already prints from — but the read must not block the
+        loop the turns run on, so it happens on a worker thread. The args
+        are shown through the ledger's own redaction vocabulary (never
+        the raw values), the same rule the TOOL_CALL rows follow. EOF or
+        any read error is a refusal: a prompt that cannot be answered
+        must not silently approve.
+        """
+        from paa.coder.journal import args_preview_redacted
+
+        self._print_dim(
+            f"? {tool} wants to run — {reason or 'policy asks for confirmation'}"
+        )
+        self._print_dim(f"  args: {args_preview_redacted(tool, args)}")
+        self._write_raw("  allow? [y/N] ")
+        try:
+            answer = await asyncio.to_thread(input)
+        except (EOFError, OSError):
+            return False
+        return answer.strip().lower() in {"y", "yes"}
+
     async def _drive(self, text: str) -> TurnResult:
         """The turn coroutine (loop thread): send, then print the outcome lines.
 
@@ -646,18 +681,32 @@ class PlainChat:
             sanitizer.finish()
         self._end_reply()
         if result.status == PipelineStatus.COMPLETED.value:
+            # One ring row per dispatched tool call (issue #64): the plain
+            # journal shows what the turn used, matching the TUI's rows —
+            # the ledger's TOOL_CALL_* lineages stay the audit of record.
+            for name, outcome in result.skill_outcomes:
+                self._journal.log(
+                    "chat.tool_call",
+                    surface="plain",
+                    skill=name,
+                    outcome=outcome,
+                    turn_id=result.turn_id,
+                )
             self._journal.log(
                 "chat.turn_completed",
                 session_id=str(session_id),
                 turn_id=result.turn_id,
                 recalled=len(result.recalled_fact_ids),
                 tokens=result.tokens_consumed,
+                tools=len(result.skill_calls),
             )
             self._last_result = result
             # Auto naming's one-way note (#62): the service named the session
             # on this turn's completion; the cache adopts it and one dim line
             # says so — the ledger row is the truth this mirrors.
             if result.session_name is not None:
+                import sys as _sys
+                print("DEBUG session_name:", repr(result.session_name), file=_sys.stderr)
                 self._session_name = result.session_name
                 self._session_name_source = NAME_SOURCE_MODEL
                 self._note(
@@ -670,9 +719,13 @@ class PlainChat:
                 session_id=str(session_id),
                 turn_id=result.turn_id,
                 reason=result.error,
+                tools=len(result.skill_calls),
             )
             self._last_result = result
-            self._note(f"✗ turn failed — {result.error or 'unknown reason'}")
+            self._note(
+                f"✗ turn failed — {result.error or 'unknown reason'}"
+                f"{tools_note(result.skill_calls, result.skill_outcomes, completed=False)}"
+            )
         return result
 
     async def _print_rail(self, result: TurnResult) -> None:
@@ -750,19 +803,34 @@ class PlainChat:
             )
 
     async def _show_details(self, *, full: bool) -> None:
-        """/details — the last turn's diagnostics, on request only (#55)."""
+        """/details — the last turn's diagnostics, on request only (#55).
+
+        The tool segment (issue #64) names the skills the turn ran — or
+        attempted, when the turn failed mid-dispatch — with per-call status
+        for the calls that returned, so a refused or failed tool call is
+        visible on this surface too, not only in the ledger's
+        ``TOOL_CALL_*`` lineages.
+        """
         result = self._last_result
         if result is None:
             self._note("Details — no turn yet in this session.")
             return
+        completed = result.status == PipelineStatus.COMPLETED.value
         self._note(
             f"Details — model:{self._wiring.settings.model} · {result.status} · "
             f"recalled {len(result.recalled_fact_ids)} fact(s) · signals "
             f"{len(result.signal_ids)} · budget {result.bundle_tokens}/"
             f"{result.token_ceiling} tokens"
+            f"{tools_note(result.skill_calls, result.skill_outcomes, completed=completed)}"
         )
         if full:
             await self._print_rail(result)
+            for name, outcome in result.skill_outcomes:
+                self._print_dim(f"  ▸ tool {name} — {outcome}")
+            for name in result.skill_calls[len(result.skill_outcomes) :]:
+                # A call the dispatch raised on has no outcome row: the
+                # turn's own failure status is its outcome, named as such.
+                self._print_dim(f"  ▸ tool {name} — attempted (turn failed)")
 
     async def _show_sessions(self) -> None:
         """``/sessions`` — every session folded from the ledger, newest first."""
@@ -970,6 +1038,8 @@ def run_plain_session(
     journal: Journal | None = None,
     console: Console | None = None,
     model_source: str | None = None,
+    workspace: Path | None = None,
+    work_mode: str | None = None,
     name: str | None = None,
 ) -> None:
     """Run the plain chat REPL to completion (Ctrl+C at prompt / Ctrl+D / /quit).
@@ -983,6 +1053,10 @@ def run_plain_session(
     cancels the turn and is consumed by the turn wait; a second one in the
     cancel window lands at this same door and also just leaves — it is not
     re-raised to the caller.
+
+    ``workspace``/``work_mode`` are the tool door's opt-in (issue #64, the
+    CLI's ``--workspace``/``--mode``); ``None`` keeps chat exactly what it
+    was — no work tools offered or dispatched.
     """
     loop = asyncio.new_event_loop()
     thread = threading.Thread(
@@ -995,7 +1069,11 @@ def run_plain_session(
             _build_runtime(settings), loop
         ).result()
         wiring = ChatWiring.from_runtime(
-            runtime, settings=settings.chat, model_source=model_source
+            runtime,
+            settings=settings.chat,
+            model_source=model_source,
+            workspace=workspace,
+            work_mode=work_mode,
         )
         chat = PlainChat(
             wiring,
