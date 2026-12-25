@@ -19,8 +19,10 @@ model, whose failure mode is otherwise confidently-malformed JSON.
 
 from __future__ import annotations
 
+import json
 import math
 import time
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -142,15 +144,66 @@ class OllamaProvider(HttpModelProvider):
             provider=self.name,
         )
 
+    async def stream(self, request: CompletionRequest) -> AsyncIterator[str]:
+        """Yield the reply's text as the daemon produces it, one NDJSON frame at a time.
+
+        The same body :meth:`complete` sends, with ``"stream": true``: the
+        daemon answers newline-delimited JSON objects — one per generated
+        token batch — and this generator yields each frame's
+        ``message.content`` as it lands. The neutral contract holds: the
+        concatenation of the yielded chunks equals the completion text. The
+        final frame (``"done": true``) carries the usage counts and usually an
+        empty content; like every other non-text frame it produces no chunk —
+        the ``str``-only contract carries no usage, and a caller that needs
+        the daemon's own counts uses :meth:`complete`, which parses them
+        unchanged.
+
+        Blocks are validated before any I/O, exactly as in :meth:`complete`.
+        Malformed lines are skipped rather than fatal (a daemon that lands a
+        keep-alive mid-stream must not kill a reply the caller is already
+        reading); transport failures collapse to
+        :class:`ModelUnavailableError` via
+        :meth:`~paa.models._http.HttpModelProvider._stream_lines`, which owns
+        the one-attempt rule: once frames are flowing, a retry would duplicate
+        output the caller has already seen.
+        """
+        # §9.2/§9.4(3): refuse undeclared block types before any network I/O,
+        # the same ordering rule complete() applies.
+        validate_request_blocks(request, self)
+        body = self._build_body(request)
+        # The non-streaming pin stays in _build_body (see its docstring for
+        # why it is mandatory there); the streaming override flips exactly
+        # this one key.
+        body["stream"] = True
+        async for line in self._stream_lines("/api/chat", body, request_timeout=request.timeout):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                frame = json.loads(stripped)
+            except ValueError:
+                continue
+            if not isinstance(frame, dict):
+                continue
+            message = frame.get("message")
+            if not isinstance(message, dict):
+                continue
+            content = message.get("content")
+            if isinstance(content, str) and content:
+                yield content
+
     def _build_body(self, request: CompletionRequest) -> dict[str, Any]:
         """Translate a neutral request into Ollama's ``/api/chat`` body.
 
         Unlike Anthropic, Ollama *does* take the system prompt as a message with
         ``role: "system"``, so the messages pass through unmodified.
 
-        ``stream: false`` is mandatory here, not a preference: with streaming on,
-        Ollama returns newline-delimited JSON objects and ``response.json()``
-        would fail on the second one.
+        ``stream: false`` is mandatory *for :meth:`complete`*, not a
+        preference: with streaming on, Ollama returns newline-delimited JSON
+        objects and ``response.json()`` would fail on the second one.
+        :meth:`stream` is the one caller that flips this key after building,
+        because it is the one caller whose response shape is the NDJSON
+        stream itself.
         """
         options: dict[str, Any] = {
             "temperature": request.temperature,

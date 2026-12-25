@@ -6,7 +6,7 @@
 - **Path:** `src/paa/tui/chat/console.py` (the textual-free service) + `ConsoleScreen` and its modals in `src/paa/tui/chat/screens.py:1060`
 - **Main responsibility:** loop management as a TUI surface — the registry panel (trust, tier, version, evidence badge), install/activate/fork, and the six-check conformance run. A view plus a thin dispatcher: no new authority, no new gate, nothing model-decided.
 - **Architectural layer:** Presentation, on the C4.4 chat kit's thin-boundary rule (the operator dashboard stays Rich; the console is a screen of the chat app, not a sibling product)
-- **Entrypoints:** `ChatApp.console_service` (`src/paa/tui/chat/app.py:538`), the Ctrl+B binding (`src/paa/tui/chat/app.py:428`), and `paa chat --console` (`src/paa/cli/chat.py:355-357`)
+- **Entrypoints:** `ChatApp.console_service` (`src/paa/tui/chat/app.py:538`), the Ctrl+B binding (`src/paa/tui/chat/app.py:263-269`), and `paa chat --console` (`src/paa/cli/chat.py:355-357`)
 - **Public interfaces:** `ConsoleService`, `SkillPanelRow`, `PipelineForkRow`, `render_fork_overlay` (`src/paa/tui/chat/console.py`)
 - **Other modules that depend on it:** none — it is a leaf view; the chat app constructs it lazily, so a session that never opens the console pays nothing for it.
 
@@ -39,7 +39,7 @@ No new event type and no new gate: mutations ride the extension surface's own `E
 
 ### `screens.py` — the screen and its modals
 
-`ConsoleScreen` (`src/paa/tui/chat/screens.py:1060`) binds the keys: `i` inspect (the declaration read out, `src/paa/tui/chat/screens.py:1236`), `c` conformance, `f` fork, `d` install, `a` activate, `r` refresh. Its modals:
+`ConsoleScreen` (`src/paa/tui/chat/screens.py:1060`) binds the keys: `i` inspect (the declaration read out, `src/paa/tui/chat/screens.py:1242`), `c` conformance, `f` fork, `d` install, `a` activate, `r` refresh. Its modals:
 
 - `ConsoleInspectModal` (`src/paa/tui/chat/screens.py:782`) — one pipeline's declaration as text, the facts `paa pipeline inspect` prints.
 - `ConformanceModal` (`src/paa/tui/chat/screens.py:799`) — the standard's own one-page report, verdict per check.
@@ -50,7 +50,7 @@ The one-line status area names outcomes with glyphs (✓/✗), never colour alon
 
 ### The doors
 
-Ctrl+B and `/console` from the chat (`src/paa/tui/chat/app.py:428`), and `paa chat --console` opens the app on the console with Esc climbing back to the conversation (`src/paa/tui/chat/app.py:682-691`). The flag refuses the `--plain` combination rather than silently opening a surface the plain loop does not have (`src/paa/cli/chat.py:378-382`).
+Ctrl+B and `/console` from the chat (`src/paa/tui/chat/app.py:428`), and `paa chat --console` opens the app on the console with Esc climbing back to the conversation (`src/paa/tui/chat/app.py:683-694`). The flag refuses the `--plain` combination rather than silently opening a surface the plain loop does not have (`src/paa/cli/chat.py:378-382`).
 
 ## Inputs and outputs
 

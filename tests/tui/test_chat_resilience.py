@@ -156,3 +156,85 @@ class TestBreakerClockCrossesThreads:
         assert model.breaker_open is True
         await asyncio.sleep(0.06)
         assert model.breaker_open is False
+
+
+class TestRetryVisibility:
+    """Issue #57: the seam's retries surface through the optional hook.
+
+    The hook is the breaker module's only observability door: a retry writes
+    no ledger row (this module's own contract) and used to write no anything
+    — the wait between attempts read as a hang. The hook fires once per
+    retry that actually happens, with the upcoming attempt's 1-based number
+    and the total budget, and never for the failure that ends the turn.
+    """
+
+    async def test_the_hook_fires_once_per_retry_with_the_upcoming_attempt(
+        self,
+    ) -> None:
+        calls = 0
+
+        class _FlakyModel:
+            async def reply(self, prompt: str, *, on_delta: object = None) -> object:
+                nonlocal calls
+                calls += 1
+                if calls < 3:
+                    raise TimeoutError("transient")
+                return "recovered on the third attempt"
+
+        fired: list[tuple[int, int]] = []
+
+        async def on_retry(attempt: int, attempts_total: int) -> None:
+            fired.append((attempt, attempts_total))
+
+        model = ResilientChatModel(
+            _FlakyModel(), attempts=3, backoff=(0.0, 0.0), breaker_threshold=10
+        )
+        reply = await model.reply("ping", on_retry=on_retry)
+
+        assert reply == "recovered on the third attempt"
+        assert calls == 3
+        assert fired == [(2, 3), (3, 3)]
+
+    async def test_the_hook_never_fires_for_the_failure_that_ends_the_turn(
+        self,
+    ) -> None:
+        """A single-attempt budget: the turn fails, nothing retried, no hook.
+
+        The hook's contract is "a retry is about to happen" — the failure
+        that ends the turn is the outcome path's to report, and firing here
+        would double-report it once the surfaces render the phase.
+        """
+        fired: list[tuple[int, int]] = []
+
+        async def on_retry(attempt: int, attempts_total: int) -> None:
+            fired.append((attempt, attempts_total))
+
+        model = ResilientChatModel(
+            _TimeoutModel(), attempts=1, backoff=(0.0,), breaker_threshold=10
+        )
+        with pytest.raises(TimeoutError):
+            await model.reply("ping", on_retry=on_retry)
+
+        assert fired == []
+
+    async def test_no_hook_leaves_the_retry_path_exactly_as_it_was(
+        self,
+    ) -> None:
+        """``on_retry`` is optional: the seam retries without a listener."""
+
+        class _CountingModel:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def reply(self, prompt: str, *, on_delta: object = None) -> object:
+                self.calls += 1
+                if self.calls == 1:
+                    raise TimeoutError("transient")
+                return "second attempt"
+
+        inner = _CountingModel()
+        model = ResilientChatModel(inner, attempts=2, backoff=(0.0,), breaker_threshold=10)
+        reply = await model.reply("ping")
+
+        assert reply == "second attempt"
+        assert inner.calls == 2

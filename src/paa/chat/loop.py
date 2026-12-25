@@ -23,6 +23,16 @@ it:
    new memory).
 5. ``CHAT_TURN_COMPLETED`` — proof, hashes and ids only.
 
+A second transport-only surface rides the same flow (issue #57): the status
+channel (:mod:`paa.chat.status`) fires one phase per step — retrieving,
+consulting context, thinking, tool call, writing memory — from the same code
+points as the ledger rows that attest those steps. It writes nothing to the
+ledger; a turn's event vocabulary is identical whether the host passed a
+status sink or not. Retry visibility is the one phase that cannot come from
+this module — a retry happens inside the chat model seam — so the facade
+hands an ``on_retry`` hook to models that declare one
+(:meth:`ChatTurnFacade.think`) and the seam fires it between attempts.
+
 Shape choice (the plan's noted fallback, taken deliberately): ``ChatLoop``
 satisfies the frozen :class:`~paa.pipelines.base.Pipeline` protocol and
 runs one turn per ``run(task, ctx)``, but the facade it consumes is *this*
@@ -48,13 +58,24 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Final, Protocol
+from typing import Any, Final, Protocol, cast
 
 import structlog
 
 from paa.agents.base import AgentContext, AgentMessage, AgentResult
 from paa.chat.context_bundle import PERSONA_SLOT, build_context_bundle
 from paa.chat.session import CHAT_CHANNEL, ChatSessionJournal, text_sha256
+from paa.chat.status import (
+    PHASE_CONSULTING_CONTEXT,
+    PHASE_RETRIEVING,
+    PHASE_RETRYING,
+    PHASE_SKILL_KEY,
+    PHASE_THINKING,
+    PHASE_TOOL_CALL,
+    PHASE_WRITING_MEMORY,
+    RetrySink,
+    StatusSink,
+)
 from paa.config import ChatSettings, ContextSettings, get_settings
 from paa.core.errors import PaaError
 from paa.core.types import (
@@ -151,8 +172,10 @@ class SkillDispatcher(Protocol):
 
 #: Delta size for models without a native token stream. Chunking a finished
 #: reply is a transport presentation, not a claim about the provider: the
-#: ledger records the final reply either way, and per-token SSE plumbing is
-#: a provider concern this wave does not own.
+#: ledger records the final reply either way. Providers whose adapter
+#: overrides :meth:`paa.models.base.ModelProvider.stream` feed real deltas
+#: instead — this chunking is the fallback that keeps every other adapter
+#: (and every host-supplied model) streaming-shaped without one.
 _DELTA_CHARS: Final = 12
 
 #: The echo reply's fact-note cap. The note exists so the deterministic
@@ -222,6 +245,21 @@ class ChatModel(Protocol):
     async def reply(self, prompt: str, *, on_delta: DeltaSink | None) -> ChatReply:
         """Produce one reply, streaming chunks through ``on_delta`` when given."""
         ...
+
+
+class _RetryAwareModel(Protocol):
+    """The narrow slice of :class:`ChatModel` that takes the retry hook.
+
+    Not a widening of the public seam — a model is free to declare exactly
+    the two-argument shape forever. This is the type the runtime signature
+    check (:func:`_model_accepts_on_retry`) licenses a cast to, so the
+    retry-bearing call type-checks without forcing the keyword on every
+    implementation.
+    """
+
+    async def reply(
+        self, prompt: str, *, on_delta: DeltaSink | None, on_retry: RetrySink | None
+    ) -> ChatReply: ...
 
 
 def render_chat_prompt(
@@ -403,9 +441,12 @@ class ProviderChatModel:
     """A registry provider behind the chat seam.
 
     ``ChatSettings.model`` names a registry row; ``build_provider``
-    constructs it and this class adapts it. Streaming chunks the finished
-    reply (see the module constant) — the ledger records the final reply
-    either way, and per-token provider streaming is not this wave's surface.
+    constructs it and this class adapts it. A provider whose adapter
+    overrides :meth:`paa.models.base.ModelProvider.stream` — the
+    openai-compatible SSE parse and the ollama NDJSON parse — streams its
+    real deltas to the sink as they arrive from the wire; every other
+    provider keeps the finished-reply chunking (see :data:`_DELTA_CHARS`).
+    The ledger records the final reply either way.
     """
 
     def __init__(self, provider: ModelProvider, *, max_tokens: int = 1024) -> None:
@@ -417,6 +458,25 @@ class ProviderChatModel:
             messages=(Message(role="user", content=prompt),),
             max_tokens=self._max_tokens,
         )
+        if on_delta is not None and _streams_natively(self._provider):
+            # The provider streams the real completion: forward each chunk as
+            # it lands. One honest accounting trade, stated rather than
+            # hidden: the neutral stream contract yields ``str`` chunks only,
+            # so this path cannot see the provider's own usage frame — the
+            # reply's token count is the same chars/4 approximation the echo
+            # path uses (:data:`_ECHO_CHARS_PER_TOKEN`), completion text
+            # only. A surface that wants the provider's exact accounting
+            # turns streaming off (``ChatSettings.streaming``), which routes
+            # the reply through ``complete()`` below and its parsed usage
+            # unchanged.
+            parts: list[str] = []
+            async for chunk in self._provider.stream(request):
+                parts.append(chunk)
+                await on_delta(chunk)
+            text = "".join(parts)
+            return ChatReply(
+                text=text, tokens_used=max(1, int(len(text) / _ECHO_CHARS_PER_TOKEN))
+            )
         response = await self._provider.complete(request)
         text = response.text
         for start in range(0, len(text), _DELTA_CHARS):
@@ -427,6 +487,20 @@ class ProviderChatModel:
             text=text,
             tokens_used=response.prompt_tokens + response.completion_tokens,
         )
+
+
+def _streams_natively(provider: ModelProvider) -> bool:
+    """Whether ``provider`` overrides the base stream with a real token stream.
+
+    The base default awaits ``complete()`` and yields the whole body as one
+    chunk — useful as a *contract* (every provider is stream-callable) but
+    not as a stream: handing it to the path above would show the operator
+    nothing until the reply was finished, then replay it in one piece.
+    Identity against the base implementation is the honest test — an adapter
+    that overrides feeds deltas as they arrive; one that does not gets the
+    chunking fallback and its exact usage accounting.
+    """
+    return type(provider).stream is not ModelProvider.stream
 
 
 def build_chat_model(settings: ChatSettings) -> ChatModel:
@@ -486,6 +560,7 @@ class ChatTurnFacade:
         context_provider: ContextProvider | None = None,
         skill_dispatcher: SkillDispatcher | None = None,
         capabilities: Sequence[str] = (),
+        status_sink: StatusSink | None = None,
     ) -> None:
         self._session_id = session_id
         self._turn_id = turn_id
@@ -507,6 +582,12 @@ class ChatTurnFacade:
         # journal on this path except through it.
         self._skill_dispatcher = skill_dispatcher
         self._capabilities: tuple[str, ...] = tuple(capabilities)
+        # The status channel (issue #57), transport-only like the delta sink:
+        # ``None`` keeps every model call exactly the shape it always was.
+        # The sink is held for exactly one consumer — the retry hook handed
+        # to models that declare one — because every other phase is fired by
+        # the loop at the code points the journal rows land on.
+        self._status_sink = status_sink
         # The profile leg of the grant intersection (T-005, ADR-0056 D1.8):
         # a ci_verify_only run's ceiling is the empty set, so every require()
         # below fails closed (tighten-only — the ceiling can only shrink).
@@ -674,8 +755,47 @@ class ChatTurnFacade:
                 "chat think is a free-text call; schema-bearing calls are not chat-shaped"
             )
         del role, budget  # accepted for protocol shape; chat has one role, one budget
-        reply = await self._model.reply(prompt, on_delta=on_delta)
+        on_retry = self._retry_sink()
+        if on_retry is None:
+            reply = await self._model.reply(prompt, on_delta=on_delta)
+        else:
+            # The cast is licensed by the runtime signature check inside
+            # ``_retry_sink`` — the only models that take this branch are
+            # the ones whose ``reply`` declares the keyword.
+            reply = await cast("_RetryAwareModel", self._model).reply(
+                prompt, on_delta=on_delta, on_retry=on_retry
+            )
         return {"text": reply.text, "tokens_used": reply.tokens_used}
+
+    def _retry_sink(self) -> RetrySink | None:
+        """The retry hook for a model that declares one, else ``None``.
+
+        A retry happens inside the chat model seam
+        (:class:`~paa.tui.chat.resilience.ResilientChatModel` — retry, backoff
+        and breaker live there so a retry never writes a second ledger row),
+        which is why the loop cannot fire this phase itself: the loop only
+        sees the call's return. The hook converts the seam's retry into a
+        ``retrying`` phase on the turn's status sink, carrying the attempt
+        numbers — never the failure's text, which is the outcome path's to
+        report exactly once.
+
+        The signature check is the same discipline
+        :func:`_provider_accepts_query` holds for the context-provider slot:
+        ``ChatModel`` is a protocol a host can implement with any callable,
+        so the seam cannot force a new keyword on old code — a model that
+        does not declare ``on_retry`` is called exactly as it always was.
+        """
+        sink = self._status_sink
+        if sink is None or not _model_accepts_on_retry(self._model):
+            return None
+
+        async def on_retry(attempt: int, attempts_total: int) -> None:
+            await sink(
+                PHASE_RETRYING,
+                {"attempt": attempt, "attempts_total": attempts_total},
+            )
+
+        return on_retry
 
     async def recall(self, query: str, *, k: int = 10) -> list[dict[str, Any]]:
         """Semantic facts for this turn — global, with the origin stamped."""
@@ -1050,6 +1170,27 @@ def _provider_accepts_query(provider: ContextProvider) -> bool:
     return "query" in parameters
 
 
+def _model_accepts_on_retry(model: ChatModel) -> bool:
+    """Whether the chat model's ``reply`` declares an ``on_retry`` parameter.
+
+    The retry hook rides the same discipline :func:`_provider_accepts_query`
+    holds for the context slot: ``ChatModel`` is a protocol a host can
+    implement with any callable shape, so the facade cannot force a new
+    keyword on old code — the offline echo, a registry-backed provider and
+    every test double are called exactly as they always were, and only a
+    model that declares ``on_retry`` (the resilience wrapper does) receives
+    it. Deterministic: a signature is a property of the callable, not of
+    the call site.
+    """
+    try:
+        parameters = inspect.signature(model.reply).parameters
+    except (TypeError, ValueError):  # pragma: no cover — exotic callables
+        return False
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+        return True
+    return "on_retry" in parameters
+
+
 def _recall_probes(query: str) -> list[str]:
     """The probe order for one recall: whole phrase first, then tokens.
 
@@ -1116,6 +1257,7 @@ class ChatLoop:
 
         collected: list[str] = []
         user_delta = task.params.get("on_delta")
+        user_status = task.params.get("on_status")
         sink: DeltaSink | None = None
         # Initialised before the try so the failure handler below can report
         # the calls already attempted: a refusal raises out of the dispatch
@@ -1128,8 +1270,19 @@ class ChatLoop:
                 collected.append(delta)
                 await user_delta(delta)
 
+        async def phase(key: str, **detail: Any) -> None:
+            # Transport-only, exactly like ``sink``: a phase rides the
+            # caller's callback and never touches the ledger, the reply,
+            # or the partial reply a cancel records (``collected`` gets
+            # nothing — only ``sink`` writes into it). A host that passed
+            # no sink runs the turn it always ran.
+            if user_status is not None:
+                await user_status(key, detail)
+
         try:
+            await phase(PHASE_RETRIEVING)
             recalled = await facade.recall(text, k=facade.recall_k)
+            await phase(PHASE_CONSULTING_CONTEXT)
             turns = await facade.episodic_turns(facade.session_id, k=facade.last_k_turns)
             # The context-provider slot (C6.4 / P1.5): the packet comes
             # from whatever the host resolved the slot to — the shipped
@@ -1176,6 +1329,7 @@ class ChatLoop:
                 return _DirectiveGate(sink)
 
             gate = round_sink()
+            await phase(PHASE_THINKING)
             completion = await facade.think(
                 prompt,
                 budget=facade.tokens_budget,
@@ -1212,10 +1366,12 @@ class ChatLoop:
                         await sink(reply)
                     break
                 previous = directive
-                # Status goes to the user's sink only: it is not reply text,
-                # so it stays out of the partial reply a cancel records.
-                if sink is not None and user_delta is not None:
-                    await user_delta(f"[running skill {directive.name}…]\n")
+                # Status goes to the status channel only (issue #57): it is
+                # not reply text, so it stays out of the partial reply a
+                # cancel records — the same rule the inline delta hack it
+                # replaces stated, now without writing into the reply
+                # stream at all.
+                await phase(PHASE_TOOL_CALL, **{PHASE_SKILL_KEY: directive.name})
                 skill_calls.append(directive.name)
                 result_text = await facade.use_skill(directive.name, directive.arguments)
                 skill_outcomes.append(
@@ -1231,6 +1387,7 @@ class ChatLoop:
                     skill_results=tuple(skill_results),
                 )
                 gate = round_sink()
+                await phase(PHASE_THINKING)
                 completion = await facade.think(
                     prompt,
                     budget=facade.tokens_budget,
@@ -1244,6 +1401,7 @@ class ChatLoop:
             if isinstance(gate, _DirectiveGate):
                 await gate.release()
 
+            await phase(PHASE_WRITING_MEMORY)
             await facade.remember({"kind": _ROLE_USER, "text": text, "turn_id": turn_id})
             if reply:
                 await facade.remember(

@@ -126,13 +126,17 @@ def test_builtin_facts_are_provable_not_declared() -> None:
     """§8.2 closing rule: the baseline advertises only what the adapters prove.
 
     The mapping table in ``discovery.py`` is enforced here: every fact is
-    statically verified, streaming/tool calling are *not* advertised, structured
-    output is, cost is never trustworthy, and echo's synthetic counts are not
-    trustworthy usage.
+    statically verified, streaming is advertised exactly for the adapters
+    whose ``stream()`` parses an incremental wire format (openai-compatible
+    SSE, ollama NDJSON) and for no others, tool calling is *not* advertised,
+    structured output is, cost is never trustworthy, and echo's synthetic
+    counts are not trustworthy usage.
     """
+    streaming_kinds = frozenset({"openai", "ollama"})
     for descriptor in baseline_descriptors():
         assert set(descriptor.capability_provenance.values()) <= TRUSTED_PROVENANCES
-        assert descriptor.trusted_supports("streaming") is False
+        kind = resolve_spec(descriptor.provider_id).kind
+        assert descriptor.trusted_supports("streaming") is (kind in streaming_kinds)
         assert descriptor.trusted_supports("tool_calling") is False
         assert descriptor.trusted_supports("parallel_tool_calls") is False
         assert descriptor.trusted_supports("usage_cost_trustworthy") is False

@@ -54,6 +54,7 @@ from paa.tui.chat.widgets import (
     MemoryRail,
     MessageStream,
     SessionCard,
+    StatusLine,
 )
 
 if TYPE_CHECKING:
@@ -173,6 +174,7 @@ class ChatScreen(Screen[None]):
         with Horizontal(id="chat-body"):
             yield MessageStream(id="msg-stream")
             yield MemoryRail(id="rail")
+        yield StatusLine(id="status-line")
         yield Composer(id="prompt", placeholder="message — or / for commands (Ctrl+J: new line)")
         yield Footer(show_command_palette=True)
 
@@ -191,6 +193,10 @@ class ChatScreen(Screen[None]):
     @property
     def prompt(self) -> Composer:
         return self.query_one("#prompt", Composer)
+
+    @property
+    def status_line(self) -> StatusLine:
+        return self.query_one("#status-line", StatusLine)
 
     def on_mount(self) -> None:
         """Kick session setup and apply the initial terminal-width layout."""

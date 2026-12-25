@@ -68,6 +68,7 @@ from paa.chat.session import (
     SessionNotFoundError,
     bound_session_name,
 )
+from paa.chat.status import StatusSink, format_phase
 from paa.config import ChatSettings
 from paa.core.errors import PaaError
 from paa.core.types import EventType
@@ -1101,11 +1102,15 @@ class ChatApp(App[None]):
             return
         try:
             result = await self._wiring.service.send(
-                self._session_id, text, on_delta=self._make_sink()
+                self._session_id,
+                text,
+                on_delta=self._make_sink(),
+                on_status=self._make_status_sink(chat),
             )
         except asyncio.CancelledError:
             self._flush_stream()
             chat.stream.mark_cancelled()
+            chat.status_line.clear()
             self.system_line(
                 "⏹ stopped — CHAT_TURN_CANCELLED recorded in the ledger; the "
                 "partial reply is attested there, not lost"
@@ -1116,12 +1121,14 @@ class ChatApp(App[None]):
         except Exception as exc:
             self._flush_stream()
             chat.stream.mark_cancelled()
+            chat.status_line.clear()
             self._report_error(exc)
             return
         self._flush_stream()
         self._last_result = result
         if result.status == PipelineStatus.COMPLETED.value:
             chat.stream.finalize_streaming(result.reply)
+            chat.status_line.clear()
             await self._update_rail(result)
             # Auto naming's one-way note (#62): the service set the name on
             # this turn's completion (TurnResult.session_name carries the
@@ -1162,6 +1169,7 @@ class ChatApp(App[None]):
             self._announce("assistant reply ready", result.reply[:80])
         else:
             chat.stream.finalize_streaming("")
+            chat.status_line.clear()
             self.system_line(
                 f"✗ turn failed — {result.error or 'unknown reason'}"
                 f"{tools_note(result.skill_calls, result.skill_outcomes, completed=False)}"
@@ -1173,6 +1181,24 @@ class ChatApp(App[None]):
                 reason=result.error,
                 tools=len(result.skill_calls),
             )
+
+    def _make_status_sink(self, chat: ChatScreen) -> StatusSink:
+        """The status channel's TUI door (issue #57): one row, one line per phase.
+
+        The loop fires each phase from the code point its ledger row lands
+        on (:mod:`paa.chat.status`), on the turn task's own await points —
+        the same event loop this closure runs on, so the row updates
+        directly, no message hop and no second thread. Terminal outcomes
+        never ride the channel; :meth:`_drive_turn` clears the row at each
+        of its four exits instead, so a finished turn leaves no phase
+        dangling above the composer.
+        """
+        line = chat.status_line
+
+        async def on_status(phase: str, detail: Mapping[str, Any]) -> None:
+            line.set_status(format_phase(phase, detail))
+
+        return on_status
 
     def _make_sink(self) -> Any:
         """The throttled delta sink: sanitize incrementally, flush at ~30 ms.

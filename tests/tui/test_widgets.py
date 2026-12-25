@@ -34,7 +34,14 @@ from textual.app import App, ComposeResult
 
 from paa.tui.chat.render import RAIL_STATEMENT_WIDTH, sanitize, truncate_cells
 from paa.tui.chat.theme import CHAT_THEME_NAME, chat_theme
-from paa.tui.chat.widgets import MemoryRail, MessageStream, RailFact
+from paa.tui.chat.widgets import (
+    _SPINNER_FRAMES,
+    _SPINNER_INTERVAL,
+    MemoryRail,
+    MessageStream,
+    RailFact,
+    StatusLine,
+)
 
 
 def _detached_stream() -> MessageStream:
@@ -140,6 +147,74 @@ async def test_memory_rail_rows_stay_within_the_rail_width_for_wide_glyphs() -> 
         for row in rows:
             assert cell_len(row) <= 32
             assert row.endswith("…")
+
+
+
+# ---------------------------------------------------------------------------
+# Issue #57: the status row. One height-1 widget, empty between turns, that
+# names the live phase while a turn runs — a static "… label" with
+# animations off (the headless default and the a11y setting), a braille
+# spinner frame with them on, and a refresh clock that stops the moment the
+# row empties.
+# ---------------------------------------------------------------------------
+
+
+class _StatusHost(App[None]):
+    """A one-widget app: StatusLine needs a running app for its refresh clock."""
+
+    def __init__(self, animations: str = "none") -> None:
+        super().__init__()
+        self.animation_level = animations
+
+    def compose(self) -> ComposeResult:
+        yield StatusLine()
+
+
+async def test_the_status_row_is_empty_between_turns() -> None:
+    """Mounted and idle the row renders nothing and runs no refresh clock."""
+    async with _StatusHost().run_test() as pilot:
+        line = pilot.app.query_one(StatusLine)
+        await pilot.pause()
+        assert line.render().plain == ""
+        assert line.auto_refresh is None
+
+
+async def test_the_status_row_names_the_phase_without_animation() -> None:
+    """Animations off: the static "…" form — the a11y and headless path."""
+    async with _StatusHost(animations="none").run_test() as pilot:
+        line = pilot.app.query_one(StatusLine)
+        line.set_status("running skill greeter")
+        await pilot.pause()
+        assert line.render().plain == "… running skill greeter"
+        assert line.auto_refresh is None
+        line.clear()
+        await pilot.pause()
+        assert line.render().plain == ""
+        assert line.auto_refresh is None
+
+
+async def test_the_status_row_spins_when_animations_are_on() -> None:
+    """Animations on: a spinner frame prefixes the label and the clock runs."""
+    async with _StatusHost(animations="full").run_test() as pilot:
+        line = pilot.app.query_one(StatusLine)
+        line.set_status("thinking")
+        await pilot.pause()
+        rendered = line.render().plain
+        assert rendered.startswith(_SPINNER_FRAMES[0])
+        assert rendered.endswith(" thinking")
+        assert line.auto_refresh == _SPINNER_INTERVAL
+
+        # The clock restarts with each phase, so the first frame after a new
+        # phase is frame 0 again — the row never renders a stale frame time.
+        line._started -= 4 * _SPINNER_INTERVAL
+        frame = line.render().plain.split(" ", 1)[0]
+        assert frame in _SPINNER_FRAMES
+        assert frame != _SPINNER_FRAMES[0]
+
+        line.clear()
+        await pilot.pause()
+        assert line.render().plain == ""
+        assert line.auto_refresh is None
 
 
 

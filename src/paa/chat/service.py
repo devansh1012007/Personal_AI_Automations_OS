@@ -44,6 +44,7 @@ from paa.chat.session import (
     list_sessions,
     session_record,
 )
+from paa.chat.status import StatusSink
 from paa.config import ChatSettings, ContextSettings
 from paa.core.errors import PaaError
 from paa.core.types import EventType, PermissionMode
@@ -370,12 +371,18 @@ class ChatService:
         text: str,
         *,
         on_delta: DeltaSink | None = None,
+        on_status: StatusSink | None = None,
     ) -> TurnResult:
         """Send one user message and drive one turn to a terminal outcome.
 
         ``on_delta`` receives reply chunks as they stream (echo chunks the
         finished reply; a provider with a native stream would feed real
-        tokens). Cancelling the caller's task mid-stream records
+        tokens). ``on_status`` receives the turn's live phase events (issue
+        #57 — retrieving, consulting, thinking, tool call, writing memory,
+        retrying), fired from the same code points as the ledger rows that
+        attest those steps; it is transport-only, writes nothing to the
+        ledger, and ``None`` keeps a turn exactly what it always was.
+        Cancelling the caller's task mid-stream records
         ``CHAT_TURN_CANCELLED`` and re-raises :class:`asyncio.CancelledError`
         — the caller keeps the deltas it already collected.
         """
@@ -429,12 +436,13 @@ class ChatService:
             context_provider=self._context_provider,
             skill_dispatcher=skill_dispatcher,
             capabilities=capability_lines,
+            status_sink=on_status,
         )
         task = PipelineTask(
             correlation_id=session_id,
             session_id=session_id,
             goal=text,
-            params={"turn_id": turn_id, "on_delta": on_delta},
+            params={"turn_id": turn_id, "on_delta": on_delta, "on_status": on_status},
         )
         result = await ChatLoop(journal).run(task, facade)
         turn_result = self._turn_result(turn_id, result)
