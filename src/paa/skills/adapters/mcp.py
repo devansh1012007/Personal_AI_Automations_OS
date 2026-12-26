@@ -134,6 +134,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from paa import __version__
 from paa.coder.journal import (
     LedgerToolJournal,
     args_preview_redacted,
@@ -143,7 +144,7 @@ from paa.coder.loop import ToolCtx
 from paa.core.errors import PermissionDeniedError, SandboxError, SkillContractError
 from paa.core.types import Permission, PermissionMode
 from paa.ledger.events import canonical_json
-from paa.mcp.protocol import MAX_CONTENT_LENGTH
+from paa.mcp.protocol import MAX_CONTENT_LENGTH, PROTOCOL_VERSION
 from paa.sandbox.base import SandboxSpec
 from paa.skills.adapters.base import SkillAdapter, SkillResult
 from paa.skills.contracts import SkillContract, SkillInvocation
@@ -159,8 +160,14 @@ __all__ = ["MCPClient", "McpServerAdapter"]
 
 log = structlog.get_logger(__name__)
 
-_PROTOCOL_VERSION = "2024-11-05"
-_CLIENT_INFO = {"name": "paa-usa", "version": "4.1.0"}
+#: The MCP revision this client speaks — the same *object* as
+#: :data:`paa.mcp.protocol.PROTOCOL_VERSION` (imported, not redefined, #286),
+#: so the client and server ends of a PAA-to-PAA loopback cannot drift.
+_PROTOCOL_VERSION = PROTOCOL_VERSION
+#: The handshake's ``clientInfo`` version is the package's own ``__version__``
+#: (#286) — a hard-coded literal here could silently disagree with the
+#: version the server's ``serverInfo`` reports.
+_CLIENT_INFO = {"name": "paa-usa", "version": __version__}
 _DEFAULT_TIMEOUT = 10.0
 _INVALID_NAME_CHARS = re.compile(r"[^a-z0-9_.\-]+")
 

@@ -28,11 +28,13 @@ from typing import Any
 
 import pytest
 
+from paa import __version__
 from paa.core.errors import PermissionDeniedError, SandboxError, SkillContractError
 from paa.core.types import EventType, PermissionMode
 from paa.ledger.events import LedgerEvent
 from paa.ledger.recovery import find_interrupted_calls
 from paa.ledger.store import LedgerStore
+from paa.mcp.protocol import PROTOCOL_VERSION
 from paa.sandbox.base import (
     IsolationLevel,
     Sandbox,
@@ -41,6 +43,7 @@ from paa.sandbox.base import (
     SandboxSpec,
 )
 from paa.sandbox.subprocess_backend import SubprocessSandbox
+from paa.skills.adapters import mcp as client_adapter
 from paa.skills.adapters.mcp import MCPClient, McpServerAdapter
 from paa.skills.contracts import SkillContract
 from paa.skills.secrets import SecretValue
@@ -218,6 +221,35 @@ def _command(script: Path, mode: str, *extra: str) -> list[str]:
 
 #: An ambient sentinel the parent plants; the child must never see it.
 CANARY_VAR = "PAA_TEST_AMBIENT_LEAK"
+
+
+# ---------------------------------------------------------------------------
+# module constants — the protocol vocabulary shared with the server (#286)
+# ---------------------------------------------------------------------------
+
+
+def test_protocol_version_is_the_servers_constant() -> None:
+    """The client speaks the server's revision object, not a redefinition.
+
+    The adapter used to re-pin ``"2024-11-05"`` as its own string literal,
+    so the client and server ends could drift apart with no test noticing.
+    It now aliases :data:`paa.mcp.protocol.PROTOCOL_VERSION`, and this
+    identity check fails the moment anyone reintroduces a second literal.
+    """
+    assert client_adapter._PROTOCOL_VERSION is PROTOCOL_VERSION
+
+
+def test_client_info_version_is_the_package_version() -> None:
+    """``clientInfo.version`` is the package ``__version__``, not a literal.
+
+    The handshake's client info used to hard-code ``"4.1.0"`` while the
+    package had already moved past it — a PAA-to-PAA loopback conversation
+    reported two different PAA versions. The version now comes from
+    ``paa.__version__``, so it can never drift from what the server's
+    ``serverInfo`` (``SERVER_VERSION``) reports.
+    """
+    assert client_adapter._CLIENT_INFO["name"] == "paa-usa"
+    assert client_adapter._CLIENT_INFO["version"] == __version__
 
 
 # ---------------------------------------------------------------------------

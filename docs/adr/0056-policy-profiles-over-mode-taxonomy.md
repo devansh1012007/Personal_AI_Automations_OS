@@ -119,7 +119,7 @@ table at `src/paa/ledger/profiles.py:125`.
    |---|---|---|
    | task submission | terminal `POLICY_BLOCKED`, discriminator `profile-admission`, before any planner/model call (`src/paa/agents/orchestrator.py:499`) | terminal lineage BLOCKED |
    | facade capabilities | the profile leg of the grant intersection, ceiling ∅ (`src/paa/pipelines/base.py:308`) → `require()` fails | −32006 |
-   | MCP tool calls | `_policy_ceiling` profile arm (`src/paa/mcp/server.py:847`) → the existing ceiling-difference branch | −32002 (the operator's posture refused the call — the honest code there; −32006 would tell a pipeline author their manifest was wrong when it was the profile) |
+   | MCP tool calls | `_policy_ceiling` profile arm (`src/paa/mcp/server.py:845`) → the existing ceiling-difference branch | −32002 (the operator's posture refused the call — the honest code there; −32006 would tell a pipeline author their manifest was wrong when it was the profile) |
    | `paa record run` | the wrap door refuses (`src/paa/cli/record.py:230`): mediating a harness is agent execution | exit 1 |
 
    `submit()` is deliberately not the refusal point: its contract is

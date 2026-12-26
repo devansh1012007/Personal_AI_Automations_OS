@@ -57,7 +57,7 @@ Emitter sites read (with 40–90 lines of context each):
 - src/paa/models/router.py:778-889 (MODEL_ESCALATED)
 - src/paa/memory/creator.py:2513-2591 (DRAIN_THROTTLED)
 - src/paa/memory/tier.py:175-254 (TIER_* → row UPDATE)
-- src/paa/mcp/server.py:660-819 (auth refusal, `_handle_call_tool`)
+- src/paa/mcp/server.py:659-817 (auth refusal, `_handle_call_tool`)
 - src/paa/coder/journal.py:478-661 (before/denied/after + `_blobbed`)
 - src/paa/pipelines/journal.py:214-363 (CallJournal)
 - src/paa/pipelines/packages.py:354-423 (_PackageJournal)
@@ -126,7 +126,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
      (grant + THREAD_CREATED before file write, src/paa/thread/engine.py:798-825), coder
      journal `before` (PROPOSED before permission decision and execution,
      src/paa/pipelines/journal.py:434-468), MCP `tools/call` (PROPOSED → gate → execute →
-     outcome, src/paa/mcp/server.py:716-773), pipeline `call_proposed` (src/paa/pipelines/journal.py:338-349),
+     outcome, src/paa/mcp/server.py:714-771), pipeline `call_proposed` (src/paa/pipelines/journal.py:338-349),
      builtin `EXECUTION_STARTED` before the worker call (builtin.py:1015-1029).
    - `EXECUTION_COMPLETED` / `MUTATION_COMMITTED` / outcome rows are records
      of completed effects — after-the-fact by design, correct.

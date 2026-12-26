@@ -106,7 +106,7 @@ Tests inspected (see §Tests inspected): tests/sandbox/ (9 files + conftest, 4,4
 - Confidence: confirmed
 - Category: security / robustness (resource-limit bypass around the sandbox)
 - Component: paa.skills.adapters.mcp (SandboxedMcpClient)
-- Location: src/paa/skills/adapters/mcp.py:345 (`self._buffer += chunk`), 336–356 (read loop runs for the session's life), 378–380 (line framing waits for a newline that may never come), 243–247 + 267 (session `timeout_seconds` defaults to `None`)
+- Location: src/paa/skills/adapters/mcp.py:352 (`self._buffer += chunk`), 336–356 (read loop runs for the session's life), 378–380 (line framing waits for a newline that may never come), 243–247 + 267 (session `timeout_seconds` defaults to `None`)
 - Root cause: the sandbox caps the *transcript* (`_record_stdout`, subprocess_backend.py:777-794) and drains pipes, but the MCP client layers its own unbounded reassembly buffer above the session. A contained MCP server that streams bytes containing no newline (or a huge `Content-Length` body trickled slowly) grows host memory without bound; the session has no lifetime deadline by default.
 - Trigger: a hostile or broken MCP server spawned through the adapter (the adapter exists precisely to contain untrusted servers).
 - Expected: a buffer ceiling with session teardown when exceeded, mirroring the capture-cap philosophy.

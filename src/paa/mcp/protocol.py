@@ -9,12 +9,13 @@ two ends cannot drift apart without a test failing).
 Protocol version
 ----------------
 ``2024-11-05`` — the exact version :data:`paa.skills.adapters.mcp._PROTOCOL_VERSION`
-pins on the client side, so a loopback conversation between PAA's own client
-adapter and this server is symmetric by construction. Per the MCP spec's
-initialize contract, a client that requests a *different* version gets a
-successful reply carrying THIS server's pinned version (the client then
-decides to disconnect); a client that sends no version at all is refused as
-invalid params, because "no version" is a malformed handshake, not a choice.
+speaks on the client side — that alias imports this constant, so a loopback
+conversation between PAA's own client adapter and this server is symmetric by
+construction. Per the MCP spec's initialize contract, a client that requests
+a *different* version gets a successful reply carrying THIS server's pinned
+version (the client then decides to disconnect); a client that sends no
+version at all is refused as invalid params, because "no version" is a
+malformed handshake, not a choice.
 
 Framing
 -------
@@ -113,8 +114,8 @@ __all__ = [
     "wire_code_for",
 ]
 
-#: The MCP protocol revision this server speaks. Pinned to the same string the
-#: client adapter pins, per the module docstring.
+#: The MCP protocol revision this server speaks. The client adapter imports
+#: this object (``_PROTOCOL_VERSION``) rather than pinning its own string.
 PROTOCOL_VERSION: Final = "2024-11-05"
 
 SERVER_NAME: Final = "paa-mcp"

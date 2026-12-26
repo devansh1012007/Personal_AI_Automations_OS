@@ -500,7 +500,6 @@ class MCPServer:
         # (a bundle consult never thinks); the deterministic seam keeps the
         # offline demo offline.
         self._bundle_model: ChatModel = build_chat_model(chat_settings)
-        self._authenticated = False
         self._initialized = False
 
     # -- construction ------------------------------------------------------
@@ -674,7 +673,6 @@ class MCPServer:
             if not isinstance(token, str) or not _token_matches(token, self._expected_token):
                 await self._journal_auth_refusal("initialize", "token missing or invalid")
                 raise McpError(AUTH_REQUIRED, "initialize refused: token missing or invalid")
-        self._authenticated = True
 
         version = params.get("protocolVersion")
         if not isinstance(version, str) or not version:
