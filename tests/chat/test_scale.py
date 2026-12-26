@@ -269,7 +269,7 @@ class TestDeterministicTies:
         # in Python is an independent implementation of the ``id DESC``
         # tiebreak the SQL promises, so a reader that dropped the tiebreak
         # (or cut on ``received_at`` alone) would disagree with it.
-        text_by_id = {s.id: str(json.loads(s.raw_payload)["text"]) for s in recorded}
+        text_by_id = {s.signal.id: str(json.loads(s.signal.raw_payload)["text"]) for s in recorded}
         # The reader serves oldest-first, so the expected presentation is
         # the six highest ids ascending — the same six, the same order.
         expected_ids = sorted(text_by_id)[-6:]
