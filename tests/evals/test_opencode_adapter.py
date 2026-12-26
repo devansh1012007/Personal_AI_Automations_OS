@@ -300,6 +300,21 @@ class TestTheLauncher:
         assert "could not parse an X.Y.Z version" in completed.stderr
         assert "banana" in completed.stderr
 
+    def test_the_launcher_refuses_a_version_probe_that_exits_nonzero(self, tmp_path) -> None:
+        # Issue #264: the probe's exit status is a gate fact, not just its
+        # banner — a stub that prints the in-range version and then exits 3
+        # is refused by name quoting the status, and the vendor command is
+        # never launched (no argv report, and no config written into the
+        # run dir).
+        stub = write_opencode_stub(tmp_path, version="1.19.6", mode="version-fail")
+        completed, _ws, run_dir, _before, _after = _spawn_launcher(tmp_path, stub)
+        assert completed.returncode == 2
+        assert "opencode adapter" in completed.stderr
+        assert "the version probe exited 3" in completed.stderr
+        assert "refusing" in completed.stderr
+        assert "argv" not in completed.stdout
+        assert not (run_dir / MCP_CONFIG_NAME).exists()
+
     def test_the_launcher_accepts_the_verified_version_and_passes_the_gate(
         self, tmp_path
     ) -> None:

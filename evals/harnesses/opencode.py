@@ -18,13 +18,16 @@ each a named refusal when it cannot:
    and ``paa record`` provide; absent → exit 1, like the fakes;
 3. reads the declared range — ``PAA_EVAL_HARNESS_RANGE`` (set by the
    adapter's own child env); absent → exit 2 (never run ungated);
-4. gates the vendor version — a bounded probe of the binary's version flag,
-   parsed with the SAME grammar the registry validated
-   (``paa.evals.harnesses.version_in_range`` — one parser, two call sites,
-   no drift); the probe joins stdout and stderr with a REAL newline before
-   parsing (the PR #235 lesson: a literal ``"\\n"`` join survives ``.strip()``
-   and lets the raw banner ride into the refusal); unparseable → exit 2
-   (R1), outside the range → exit 2 (R2), both fail closed;
+4. gates the vendor version — a bounded probe of the binary's version flag
+   whose exit status is read BEFORE its banner (issue #264: a probe that
+   exits nonzero → exit 2, R0, quoting the status — the native ACP
+   resolver's own contract), parsed with the SAME grammar the registry
+   validated (``paa.evals.harnesses.version_in_range`` — one parser, two
+   call sites, no drift); the probe joins stdout and stderr with a REAL
+   newline before parsing (the PR #235 lesson: a literal ``"\\n"`` join
+   survives ``.strip()`` and lets the raw banner ride into the refusal);
+   unparseable → exit 2 (R1), outside the range → exit 2 (R2), all three
+   fail closed;
 5. writes the MCP config naming the run's policy proxy to
    ``<run_dir>/opencode-mcp.json`` — the recorded_fake precedent's proxy
    stanza in OpenCode's config shape — and points the vendor at it via
@@ -37,8 +40,9 @@ each a named refusal when it cannot:
 
 Run under the eval runner, never by hand. Exit codes: 0 clean, 1 the run
 markers are missing, 2 any adapter-contract refusal (no binary, no range,
-unparseable/outside version, unwritable config), the vendor child's own exit
-status otherwise (a signal-mapped 128+N when this launcher had to kill it).
+unparseable/outside version, a probe that exits nonzero, unwritable
+config), the vendor child's own exit status otherwise (a signal-mapped
+128+N when this launcher had to kill it).
 """
 
 from __future__ import annotations
@@ -178,6 +182,15 @@ def _version_gate(bin_path: str, range_str: str) -> str | None:
         return (
             f"opencode adapter: could not run the version probe on "
             f"{bin_path}: {exc} — refusing"
+        )
+    # The probe's exit status is read BEFORE the banner is parsed (issue
+    # #264, the native ACP resolver's own order): a version that printed
+    # and then failed is a refusal, not a pass.
+    if probe.returncode != 0:
+        return (
+            f"opencode adapter: the version probe exited {probe.returncode} — "
+            "refusing (the probe must exit 0 before its banner is believed; "
+            f"the declared range is {range_str})"
         )
     banner = _bounded_output(probe.stdout) + "\n" + _bounded_output(probe.stderr)
     try:

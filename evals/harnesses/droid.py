@@ -30,8 +30,11 @@ Steps, each a named refusal when it cannot (the claude-code precedent):
 2. reads the run markers — ``PAA_RECORD_RUN_DIR``; absent → exit 1;
 3. reads the declared range — ``PAA_EVAL_HARNESS_RANGE``; absent → exit 2
    (never run ungated);
-4. gates the vendor version (``droid --version``), parsed with the SAME
-   grammar the registry validated; unparseable or outside → exit 2;
+4. gates the vendor version (``droid --version``) — the probe's exit
+   status is read BEFORE its banner (issue #264: a nonzero exit → exit 2,
+   quoting the status — the native ACP resolver's own contract), then the
+   version is parsed with the SAME grammar the registry validated;
+   unparseable or outside → exit 2;
 5. runs the vendor child — ``droid exec <prompt>`` with the operator's
    FACTORY_API_KEY passed through (the BYOK door the spike named) —
    forwards SIGTERM/SIGINT, waits a bounded grace, escalates to SIGKILL,
@@ -83,7 +86,14 @@ def _refuse(code: int, message: str) -> "int":
     return code
 
 
-def _probe_version(binary: str) -> str | None:
+def _probe_version(binary: str) -> tuple[str | None, int | None]:
+    """The parsed version and the probe's exit status, or ``(None, None)``.
+
+    The status is the FIRST fact the gate reads (issue #264, the native
+    ACP resolver's own order): a probe that exits nonzero is refused before
+    its banner is believed, and a probe that could not run at all reports
+    no status and no version — the gate's existing unparseable refusal.
+    """
     try:
         proc = subprocess.run(
             [binary, VENDOR_VERSION_FLAG],
@@ -93,9 +103,9 @@ def _probe_version(binary: str) -> str | None:
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return None
+        return None, None
     match = _STUB_VERSION_RE.search(proc.stdout or "")
-    return match.group(0) if match else None
+    return (match.group(0) if match else None), proc.returncode
 
 
 def main() -> int:
@@ -110,7 +120,14 @@ def main() -> int:
     range_str = os.environ.get("PAA_EVAL_HARNESS_RANGE")
     if not range_str:
         return _refuse(2, "no PAA_EVAL_HARNESS_RANGE — never run ungated")
-    version = _probe_version(binary)
+    version, probe_status = _probe_version(binary)
+    if probe_status:
+        return _refuse(
+            2,
+            f"version probe exited {probe_status} — refusing (the probe must "
+            f"exit 0 before its banner is believed; the declared range is "
+            f"{range_str})",
+        )
     if version is None:
         return _refuse(2, f"unparseable version from {VENDOR_VERSION_FLAG}")
     if not version_in_range(version, range_str):
