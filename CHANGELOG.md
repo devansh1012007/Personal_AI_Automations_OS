@@ -21,6 +21,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
   `docs/MCP_AND_PLUGINS.md`; `docs/plans/archive/w6-w7-w9-legacy-copy.md` is deleted in favour of
   `docs/plans/archive/w6-w7-w9.md`; the frozen `audit/consolidated.csv` snapshot is deleted in
   favour of the live `docs/Audit/remediation/findings-ledger.csv` (#99).
+- The redirect note left at `docs/plans-and-audits/MCP_AND_PLUGINS.md` by the #99 dedup is trimmed
+  to a short pointer to the canonical `docs/MCP_AND_PLUGINS.md` (#289).
 
 ### Fixed
 
