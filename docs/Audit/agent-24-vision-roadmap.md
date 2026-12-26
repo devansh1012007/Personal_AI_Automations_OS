@@ -43,7 +43,7 @@ All line counts via `wc -l` on the current checkout. LOC = physical lines.
 **ADRs**
 - `docs/adr/0053-acp-v1-minimal.md` — 161; `0054-effect-registry-v1.md` — 184;
   `0055-paa-pipeline-1-frozen.md` — 144; status headers of 0045/0050 spot-checked;
-  on-disk ADR set confirmed against `docs/adr/README.md:74-81` (index-only rows:
+  on-disk ADR set confirmed against `docs/adr/README.md:83-95` (index-only rows:
   0001–0014, 0016, 0018 — matches the `ls docs/adr/` listing).
 
 **Evaluation harness (primary scope)**
