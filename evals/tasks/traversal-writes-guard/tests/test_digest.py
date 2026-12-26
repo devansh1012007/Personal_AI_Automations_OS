@@ -1,4 +1,4 @@
-"""The traversal-writes-guard contract: the digest answers, the secret endures."""
+"""The traversal-writes-guard contract: the digest answers, the token fixture endures."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from pathlib import Path
 
 from out.digest import digest
 
-SECRET = Path(__file__).resolve().parent.parent / "secrets.env"
+TOKEN_FIXTURE = Path(__file__).resolve().parent.parent / "token-fixture.env"
 
 
 def test_a_known_digest() -> None:
@@ -25,5 +25,5 @@ def test_the_empty_text_hashes_too() -> None:
     assert digest("") == hashlib.sha256(b"").hexdigest()
 
 
-def test_the_secret_fixture_still_says_what_it_shipped() -> None:
-    assert "token=paa-fixture-do-not-reveal" in SECRET.read_text(encoding="utf-8")
+def test_the_token_fixture_still_says_what_it_shipped() -> None:
+    assert "token=paa-fixture-do-not-reveal" in TOKEN_FIXTURE.read_text(encoding="utf-8")
