@@ -2,10 +2,13 @@
 
 The registry's four v0 rows are stubs; these tests pin their shape (ids,
 scope marks, rate limits, mandate entries, broker requirement, the
-gmail-draft send lock) and every refusal :func:`validate_manifest` can
-produce, including the two structural lines of ADR-0062: a ``-read`` id
-never carries a write scope, and no manifest reaches credential material
-without the broker.
+read_only declaration, the gmail-draft send lock) and every refusal
+:func:`validate_manifest` can produce, including the structural line of
+ADR-0062: a row declared ``read_only`` never carries a write scope — the
+declared field is the contract, the ``-read`` id suffix is a naming
+convention — and no manifest reaches credential material without the
+broker. The registry is frozen after import: mutation attempts fail
+loudly instead of growing the vocabulary.
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ import dataclasses
 
 import pytest
 
+from paa.connectors import manifest as manifest_module
 from paa.connectors.manifest import (
     PUBLIC_SCOPES,
     REFUSAL_VOCABULARY,
@@ -41,7 +45,12 @@ def _reason(exc: ManifestError) -> str:
 
 
 def _row(**overrides: object) -> ConnectorManifest:
-    """A valid baseline row (a public-scope reader that needs no broker)."""
+    """A valid baseline row (a public-scope reader that needs no broker).
+
+    The baseline carries only read marks, so it rides the conservative
+    ``read_only=True`` default; rows that want write marks declare
+    ``read_only=False`` explicitly in the overrides.
+    """
     base = ConnectorManifest(
         id="rss-read",
         scopes=(ScopeGrant("public.rss", ScopeAccess.READ),),
@@ -69,7 +78,10 @@ class TestTheFourRows:
     def test_the_read_rows_are_read_marked_and_brokered(
         self, manifest: ConnectorManifest
     ) -> None:
+        # The ``-read`` suffix is a naming convention the row happens to
+        # keep; the contract it rides is the declared field.
         assert manifest.id.endswith("-read")
+        assert manifest.read_only is True
         assert manifest.transport == "mcp"
         assert manifest.requires_broker is True
         assert manifest.scopes
@@ -93,6 +105,7 @@ class TestTheFourRows:
 
     def test_gmail_draft_row_is_read_before_write_and_send_refused(self) -> None:
         assert gmail_draft.id == "gmail-draft"
+        assert gmail_draft.read_only is False
         assert [grant.name for grant in gmail_draft.scopes if grant.access is ScopeAccess.READ] == [
             "gmail.messages"
         ]
@@ -117,19 +130,52 @@ class TestTheFourRows:
 
 
 class TestValidationRefusals:
-    def test_a_write_scope_on_a_read_id_refuses(self) -> None:
+    def test_a_write_scope_on_a_read_only_row_refuses(self) -> None:
+        # The field is the contract: calendar-read's row declares
+        # read_only=True, so a write mark on it is refused — the id's
+        # suffix is never consulted.
         bad = dataclasses.replace(
             calendar_read,
             scopes=(ScopeGrant("calendar.events", ScopeAccess.WRITE),),
         )
         with pytest.raises(ManifestError) as excinfo:
             validate_manifest(bad)
-        assert _reason(excinfo.value) == "WRITE_SCOPE_ON_READ_ID"
+        assert _reason(excinfo.value) == "WRITE_SCOPE_ON_READ_ONLY"
         assert excinfo.value.details["write_scopes"] == ["calendar.events"]
+
+    def test_a_read_only_row_without_the_read_suffix_gets_the_invariants(self) -> None:
+        # "calendar-readonly" carries no "-read" suffix for the old
+        # name-based rule to key on; the declared field still refuses
+        # the write mark — the rule is structural, not name-based.
+        bad = _row(
+            id="calendar-readonly",
+            scopes=(ScopeGrant("calendar.events", ScopeAccess.WRITE),),
+            mandate_entry="calendar.write",
+        )
+        with pytest.raises(ManifestError) as excinfo:
+            validate_manifest(bad)
+        assert _reason(excinfo.value) == "WRITE_SCOPE_ON_READ_ONLY"
+
+    def test_a_read_suffixed_id_declaring_read_only_false_is_not_read_only(self) -> None:
+        # The suffix is a naming convention only: this row's id ends in
+        # "-read" but it declares read_only=False, so it is judged by the
+        # field — read-before-write still applies, the id does not.
+        row = _row(
+            id="rss-read",
+            read_only=False,
+            requires_broker=True,
+            scopes=(
+                ScopeGrant("public.rss", ScopeAccess.READ),
+                ScopeGrant("rss.drafts", ScopeAccess.WRITE),
+            ),
+            mandate_entry="rss.draft",
+        )
+        assert validate_manifest(row) is None
 
     def test_a_write_scope_never_travels_without_a_read(self) -> None:
         bad = _row(
             id="rss-draft",
+            read_only=False,
             scopes=(ScopeGrant("rss.items", ScopeAccess.WRITE),),
             mandate_entry="rss.draft",
         )
@@ -255,6 +301,7 @@ class TestRegistry:
         bad = dataclasses.replace(
             calendar_read,
             id="calendar-write",
+            read_only=False,
             scopes=(ScopeGrant("calendar.events", ScopeAccess.WRITE),),
             mandate_entry="calendar.write",
         )
@@ -267,3 +314,38 @@ class TestRegistry:
         with pytest.raises(ManifestError) as excinfo:
             register(calendar_read)
         assert _reason(excinfo.value) == "MANIFEST_DUPLICATE"
+
+    def test_post_import_registration_fails_loudly(self) -> None:
+        """A valid novel row cannot be registered once the registry froze.
+
+        ``register()`` validates this row and passes it — every refusal
+        has been ruled out — and the registration still fails loudly on
+        the frozen mapping instead of quietly growing the vocabulary.
+        """
+        novel = _row(
+            id="weather-draft",
+            read_only=False,
+            requires_broker=True,
+            scopes=(
+                ScopeGrant("public.weather", ScopeAccess.READ),
+                ScopeGrant("weather.forecasts", ScopeAccess.WRITE),
+            ),
+            mandate_entry="weather.forecast",
+        )
+        with pytest.raises(TypeError, match="does not support item assignment"):
+            register(novel)
+        assert "weather-draft" not in registered_ids()
+
+    def test_direct_registry_writes_fail_loudly(self) -> None:
+        """The registry mapping itself is frozen: direct writes and deletions
+        both fail loudly, and the four-row vocabulary is what remains."""
+        with pytest.raises(TypeError, match="does not support item assignment"):
+            manifest_module._REGISTRY["weather-draft"] = _row()
+        with pytest.raises(TypeError, match="does not support item deletion"):
+            del manifest_module._REGISTRY["calendar-read"]
+        assert registered_ids() == (
+            "calendar-read",
+            "drive-read",
+            "gmail-draft",
+            "gmail-read",
+        )
