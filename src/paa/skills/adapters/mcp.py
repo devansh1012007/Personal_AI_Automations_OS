@@ -818,45 +818,68 @@ class McpServerAdapter(SkillAdapter):
 
     # -- invocation --------------------------------------------------------
 
-    def _invocation_env(
+    def _authorise_env_allowlist(
         self, contract: SkillContract, secret_broker: SecretProvider | None
-    ) -> dict[str, str]:
-        """The deliberate child env — and it carries no secret material.
+    ) -> None:
+        """The broker-side gate for a declared secret need — host-side, pre-spawn.
 
         ``invocation.env_allowlist`` names the secrets the server may *read
         through the bound secret proxy* (the contracts' rule: a list of
-        names, never values). Resolving each name here keeps the broker's
-        gate host-side — the ``PERM_SECRET_READ`` check, the audit record
-        and the fail-loud unknown-name refusal all fire before the server
-        child is spawned — but the redacting handle is never revealed: the
-        chain's value-never-leaks invariant (:mod:`paa.skills.secrets`, the
-        USA's step 5) forbids the child's environment as a delivery channel
-        outright, because an env var is readable by every line of
-        agent-authored code in the server, sits in ``/proc/<pid>/environ``
-        and is inherited by every grandchild. No value — revealed or not —
-        is ever placed in the returned env; a server that genuinely needs a
-        credential obtains it through the proxy, one operation at a time.
-        The parent environment is never a source either: nothing ambient
-        reaches the child by construction.
+        names, never values). Every allowlisted name is resolved here, once
+        per invoke, and each resolution *is* the broker's gate: the
+        ``PERM_SECRET_READ`` check, the audit record and the fail-loud
+        unknown-name refusal all fire host-side, before the server child is
+        spawned, so a declared-but-unauthorised need refuses the call
+        instead of starting a server that can never obtain its credential.
+        The resolved handles are dropped unrevealed — no ``reveal()`` on
+        this path, and no value is handed to :meth:`_invocation_env` — so
+        this is authorization and audit, not delivery. Each ``get_secret``
+        does unseal the value host-side into the self-redacting handle, so
+        a granted call records one audited broker read per allowlisted name
+        per invoke: the eager consult is the authorization decision
+        itself, not a side effect of one.
 
-        Called only after the policy gate has passed, so a refused call
-        never resolves — never even touches — a secret value.
+        Called from :meth:`invoke` after the deterministic policy gate has
+        passed and the PROPOSED row exists, so a broker refusal is
+        journalled ``denied`` (ADR-0046) rather than orphaning the row; a
+        call the policy gate refused never reaches this gate and resolves
+        nothing at all.
         """
         names = contract.invocation.env_allowlist
         if not names:
-            return {}
+            return
         if secret_broker is None:
+            # ``invoke`` pre-checks this before the PROPOSED row; kept here so
+            # the gate fails loud for a direct caller too, as it always did.
             raise SkillContractError(
                 "the invocation names env_allowlist secrets but no secret broker "
                 "was bound to this dispatch",
                 skill_name=contract.skill_name,
             )
         for secret_name in names:
-            # Resolved for the broker's gate (permission, audit record,
-            # unknown-name refusal) and dropped unrevealed: there is no
-            # ``reveal()`` on this path, and no value is ever placed in the
-            # env the child will see.
             secret_broker.get_secret(secret_name)
+
+    def _invocation_env(self) -> dict[str, str]:
+        """The deliberate child env — empty, and it never touches a secret.
+
+        This method resolves nothing and consults no broker, on any path:
+        the child's environment is not a delivery channel for credentials,
+        because an env var is readable by every line of agent-authored code
+        in the server, sits in ``/proc/<pid>/environ`` and is inherited by
+        every grandchild — the chain's value-never-leaks invariant
+        (:mod:`paa.skills.secrets`, the USA's step 5) forbids it outright.
+        ``invocation.env_allowlist`` therefore buys the server no env entry
+        under any name; a server that genuinely needs a credential obtains
+        it through the proxy, one operation at a time. The parent
+        environment is never a source either: nothing ambient reaches the
+        child by construction.
+
+        The allowlist's *gate* is not here: :meth:`invoke` calls
+        :meth:`_authorise_env_allowlist` — every allowlisted name resolved
+        through the broker, once per invoke, after the policy gate has
+        passed and the PROPOSED row exists, before the server child is
+        spawned.
+        """
         return {}
 
     async def invoke(
@@ -895,10 +918,10 @@ class McpServerAdapter(SkillAdapter):
 
         # An unformable call costs no lineage: the env-formability *pre-check*
         # (an env_allowlist with no broker bound at all) precedes the PROPOSED
-        # row. The broker's own authorization fires later, inside
-        # ``_invocation_env`` — after the row exists — so that refusal is
-        # journalled ``denied`` below (ADR-0046: the sweep never sees a bare
-        # PROPOSED, the same treatment the gate's denial gets).
+        # row. The broker's own authorization fires later, in
+        # ``_authorise_env_allowlist`` — after the row exists — so that
+        # refusal is journalled ``denied`` below (ADR-0046: the sweep never
+        # sees a bare PROPOSED, the same treatment the gate's denial gets).
         if contract.invocation.env_allowlist and secret_broker is None:
             raise SkillContractError(
                 "the invocation names env_allowlist secrets but no secret broker "
@@ -942,7 +965,12 @@ class McpServerAdapter(SkillAdapter):
             )
 
         try:
-            env = self._invocation_env(contract, secret_broker)
+            # The broker's own authorization for the declared secret need:
+            # every allowlisted name resolved host-side, pre-spawn — after the
+            # row exists, so a refusal is journalled ``denied`` by the arm
+            # below. The env itself stays empty (``_invocation_env``).
+            self._authorise_env_allowlist(contract, secret_broker)
+            env = self._invocation_env()
             async with self._session(backend, env=env, timeout=call_timeout) as client:
                 result = await client.call_tool(tool_name, arguments, timeout=call_timeout)
         except asyncio.CancelledError:
@@ -970,10 +998,10 @@ class McpServerAdapter(SkillAdapter):
                 latency_ms=(time.perf_counter() - started) * 1000.0,
             )
         except PermissionDeniedError as exc:
-            # The broker's own gate refused inside ``_invocation_env`` — after
-            # the PROPOSED row exists. Journal the denial before re-raising so
-            # the refusal never leaves a bare PROPOSED the sweep would have to
-            # classify as an unknown outcome (ADR-0046).
+            # The broker's own gate refused inside ``_authorise_env_allowlist``
+            # — after the PROPOSED row exists. Journal the denial before
+            # re-raising so the refusal never leaves a bare PROPOSED the sweep
+            # would have to classify as an unknown outcome (ADR-0046).
             if journal is not None:
                 reason = f"secret broker refused: {exc.message}"
                 await journal.denied(ctx, reason[:_MAX_REASON_CHARS])

@@ -46,3 +46,9 @@ docs/agent-ops/**/*.zip
 docs/agent-ops/**/*.tar
 docs/agent-ops/**/*.tgz
 docs/agent-ops/**/*.gz
+
+# Run-trail gate logs (#288): the full gate-log output under docs/agent-ops/
+# (archived or live) is generated evidence — the 10 KB log committed to
+# 20261215-p1-make-undo-real/gates/ was untracked; the written gate report
+# (gates/gate-*.md) stays tracked.
+docs/agent-ops/**/*.log
