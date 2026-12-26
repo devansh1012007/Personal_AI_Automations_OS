@@ -28,11 +28,18 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import pytest
 
-from paa.acp.client import AcpClient, _outcome_sha256, _select_permission_option
-from paa.acp.protocol import INVALID_PARAMS, AcpError
+from paa.acp.client import (
+    AcpClient,
+    _journal_session_id,
+    _outcome_sha256,
+    _result_of,
+    _select_permission_option,
+)
+from paa.acp.protocol import INTERNAL_ERROR, INVALID_PARAMS, AcpError
 from paa.coder.fs_read_tools import MAX_READ_BYTES
 from paa.coder.permissions import PermissionMode, ToolPermissionPolicy
 from paa.core.types import EventType
@@ -401,7 +408,9 @@ class TestTheJournalIdsAreMinted:
         denied = await tool_events(ledger, EventType.TOOL_CALL_DENIED)
         assert denied, "the ask was not journalled at all"
         payload = denied[0].payload
-        assert payload["session_id"] == "agent_session_7"  # neutralised, no `:`
+        # Neutralised by percent-encoding: no `:`, and reversibly so —
+        # distinct agent ids cannot share one key (the class below).
+        assert payload["session_id"] == "agent%3Asession%3A7"
         assert payload["call_id"] != "call:1"  # minted, not the agent's
         assert ":" not in payload["call_id"]
 
@@ -414,6 +423,114 @@ class TestTheJournalIdsAreMinted:
         assert len(proposed) == 2, "a second ask was deduped into the first call's rows"
         assert len({e.payload["args_sha256"] for e in proposed}) == 2
         assert len({e.payload["call_id"] for e in proposed}) == 2
+
+    async def test_session_ids_the_sanitiser_used_to_fold_journal_apart(
+        self, ledger, tmp_path
+    ) -> None:
+        """``a:b`` and ``a_b`` are distinct ids; the old ``_``
+        substitution wrote both as ``a_b`` — two agents sharing one audit
+        namespace, the quiet collapse the issue #284 fix closes."""
+        client = self._client(ledger)
+        await client._mediate_permission(1, self._ask(session_id="a:b"))
+        await client._mediate_permission(2, self._ask(session_id="a_b"))
+
+        proposed = await tool_events(ledger, EventType.TOOL_CALL_PROPOSED)
+        assert len(proposed) == 2, "the second ask was folded into the first's rows"
+        session_ids = {e.payload["session_id"] for e in proposed}
+        assert session_ids == {"a%3Ab", "a_b"}
+        assert all(":" not in s for s in session_ids)
+
+
+class TestTheSessionIdEncodingIsInjective:
+    """The journal-side session id is a *reversible* encoding, not a rewrite.
+
+    The old sanitiser replaced ``:`` with ``_`` — a many-to-one mapping,
+    so ``a:b`` and ``a_b`` shared one journal namespace. The fix is
+    percent-encoding with nothing left safe: injective on ids (distinct
+    ids stay distinct keys), ``:``-free by construction (the
+    discriminator's split stays unambiguous), and reversible through
+    :func:`urllib.parse.unquote`, so nothing is lost that the wire still
+    carries.
+    """
+
+    def test_ids_that_collided_under_the_old_sanitiser_stay_distinct(self) -> None:
+        colon = _journal_session_id({"sessionId": "a:b"})
+        underscore = _journal_session_id({"sessionId": "a_b"})
+        assert colon != underscore  # pre-fix, both sanitised to "a_b"
+        assert ":" not in colon and ":" not in underscore
+
+    def test_the_encoding_is_injective_and_reversible(self) -> None:
+        ids = ["agent:session:7", "agent_session_7", "a%3Ab", "seän:1", "acp"]
+        keys = [_journal_session_id({"sessionId": session_id}) for session_id in ids]
+        assert len(set(keys)) == len(ids)
+        for session_id, key in zip(ids, keys, strict=True):
+            assert unquote(key) == session_id
+
+    def test_a_missing_or_unusable_session_id_keeps_the_default_namespace(self) -> None:
+        assert _journal_session_id({}) == "acp"
+        assert _journal_session_id({"sessionId": ""}) == "acp"
+        assert _journal_session_id({"sessionId": None}) == "acp"
+
+
+class TestMalformedErrorReplies:
+    """The reply's ``error`` is an agent's field, read blind.
+
+    A malformed one used to crash the parsing itself — ``AttributeError``
+    out of a ``.get`` on a bare string, ``ValueError`` out of a blind
+    ``int()`` on a non-numeric code — so a broken agent turned the
+    client's typed fault surface into an unrelated traceback. Every
+    malformed shape now resolves to the :class:`AcpError` the callers
+    already catch: the code defaults to ``INTERNAL_ERROR``, and whatever
+    text the object carried survives as the message.
+    """
+
+    def test_a_bare_string_error_is_an_acp_error_not_an_attribute_error(self) -> None:
+        with pytest.raises(AcpError) as raised:
+            _result_of({"error": "the agent exploded"}, "session/prompt")
+        assert raised.value.code == INTERNAL_ERROR
+        assert raised.value.message == "the agent exploded"
+
+    def test_a_non_numeric_code_is_internal_error_not_a_value_error(self) -> None:
+        with pytest.raises(AcpError) as raised:
+            _result_of(
+                {"error": {"code": "not-a-code", "message": "no session"}},
+                "session/prompt",
+            )
+        assert raised.value.code == INTERNAL_ERROR
+        assert raised.value.message == "no session"
+
+    def test_an_int_like_code_keeps_the_agents_verdict(self) -> None:
+        """A numeric string or float code keeps its meaning: only the
+        shape it arrived in was wrong, not the code the agent meant."""
+        for code in ("-32000", -32000.0):
+            with pytest.raises(AcpError) as raised:
+                _result_of({"error": {"code": code, "message": "no session"}}, "session/prompt")
+            assert raised.value.code == -32000
+            assert raised.value.message == "no session"
+
+    def test_a_well_formed_error_passes_through_untouched(self) -> None:
+        with pytest.raises(AcpError) as raised:
+            _result_of({"error": {"code": -32000, "message": "no session"}}, "session/prompt")
+        assert raised.value.code == -32000
+        assert raised.value.message == "no session"
+
+    def test_an_error_object_without_usable_text_states_its_shape(self) -> None:
+        with pytest.raises(AcpError) as raised:
+            _result_of({"error": {"code": -32000}}, "session/prompt")
+        assert raised.value.code == -32000
+        assert "agent error" in raised.value.message
+        assert "-32000" in raised.value.message
+
+    def test_a_non_object_non_string_error_is_stated_not_crashed_on(self) -> None:
+        for error in (42, None, ["boom"]):
+            with pytest.raises(AcpError) as raised:
+                _result_of({"error": error}, "session/prompt")
+            assert raised.value.code == INTERNAL_ERROR
+            assert "agent error" in raised.value.message
+
+    def test_a_result_reply_still_returns_its_result(self) -> None:
+        result = {"stopReason": "end_turn"}
+        assert _result_of({"result": result}, "session/prompt") == result
 
 
 class TestClientEnvelope:
