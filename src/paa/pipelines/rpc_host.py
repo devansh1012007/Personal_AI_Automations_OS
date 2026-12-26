@@ -1464,14 +1464,20 @@ class RpcPipelineHost:
         """Route one decoded frame: a reply, or a child request to serve."""
         try:
             message: Any = json.loads(text)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
+            # JSONDecodeError is a ValueError. An oversized integer raises
+            # ValueError and deeply nested input raises RecursionError; either
+            # escaping here would end the read loop and fail every run.
             log.warning("pipeline.rpc.malformed_frame", preview=text[:120])
             return
         if not isinstance(message, dict):
             log.warning("pipeline.rpc.non_object_frame")
             return
         if message.get("method") is None:
-            message_id = message.get("id")
+            raw_id = message.get("id")
+            # Only scalar ids can key _pending. A list or dict id is a
+            # malformed reply; hashing it would raise TypeError and end the loop.
+            message_id = raw_id if isinstance(raw_id, (int, str)) else None
             future = (
                 self._pending.pop(message_id, None)
                 if message_id is not None
@@ -1481,6 +1487,8 @@ class RpcPipelineHost:
                 future.set_result(message)
             elif message_id is not None:
                 log.warning("pipeline.rpc.unknown_response_id", id=message_id)
+            elif raw_id is not None:
+                log.warning("pipeline.rpc.malformed_response_id")
             return
         if "id" in message:
             # A child→host request: served as its own task so the read
