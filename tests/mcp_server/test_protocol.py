@@ -15,7 +15,10 @@ What is pinned here
   :mod:`paa.mcp.protocol`.
 * Notifications answer nothing; the loop keeps serving after malformed
   frames (one bad line must not end the connection — the client adapter's
-  own resilience contract, mirrored).
+  own resilience contract, mirrored), where "malformed" is the full parse
+  family: malformed JSON, an integer over CPython's string-conversion
+  limit (``ValueError``), and nesting past the scanner's recursion guard
+  (``RecursionError``) all reply ``-32700`` (#275).
 * Framing: NDJSON out; NDJSON and ``Content-Length`` both read (per-message
   autodetect, the client adapter's framing inverted); a frame over the
   reader's 64 KiB line limit is dropped without ending the session.
@@ -152,6 +155,24 @@ class TestMalformedInput:
     async def test_parse_error(self, mcp) -> None:
         h = mcp()
         response = await h.server.handle_payload("this is not json")
+        assert response is not None
+        assert error_code(response) == PARSE_ERROR
+
+    async def test_an_oversized_integer_is_a_parse_error(self, mcp) -> None:
+        """A ~5000-digit integer makes ``json.loads`` raise plain ``ValueError``
+        (CPython's int string-conversion limit), not ``JSONDecodeError`` — the
+        parse guard must catch the whole family and answer ``-32700``, never
+        let the exception end the serve loop (#275)."""
+        h = mcp()
+        response = await h.server.handle_payload("1" * 5000)
+        assert response is not None
+        assert error_code(response) == PARSE_ERROR
+
+    async def test_deep_nesting_is_a_parse_error(self, mcp) -> None:
+        """``"[" * 70000`` makes ``json.loads`` raise ``RecursionError`` — the
+        third parse failure, same ``-32700``, same loop survival (#275)."""
+        h = mcp()
+        response = await h.server.handle_payload("[" * 70000)
         assert response is not None
         assert error_code(response) == PARSE_ERROR
 
@@ -310,6 +331,45 @@ class TestFraming:
         assert len(sink.frames) == 2
         assert json.loads(sink.frames[0].decode("utf-8"))["error"]["code"] == PARSE_ERROR
         assert json.loads(sink.frames[1].decode("utf-8"))["id"] == 1
+
+    async def test_an_oversized_integer_line_does_not_end_the_session(
+        self, mcp
+    ) -> None:
+        """A 5000-digit line is well under the 64 KiB line cap, so it reaches
+        the parser — where CPython's int string-conversion limit raises
+        ``ValueError`` past the old ``JSONDecodeError``-only guard and used to
+        end the session. The reply must be ``-32700`` with a null id, and the
+        frame after it must still be served (#275)."""
+        h = mcp()
+        hostile = ("1" * 5000).encode() + b"\n"
+        sink = _Recorder()
+        await h.server.serve(_feed(hostile + encode_frame(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": INITIALIZE}
+        )), sink)
+        replies = [json.loads(f.decode("utf-8")) for f in sink.frames]
+        assert [r.get("id") for r in replies] == [None, 1]
+        assert replies[0]["error"]["code"] == PARSE_ERROR
+        assert replies[1]["result"]["protocolVersion"] == PROTOCOL_VERSION
+
+    async def test_a_deeply_nested_line_under_the_cap_does_not_end_the_session(
+        self, mcp
+    ) -> None:
+        """Nesting deep enough to trip the C scanner's recursion guard, on a
+        line still under the reader's 64 KiB limit: ``RecursionError`` reaches
+        ``handle_payload``, answers ``-32700``, and the loop serves the next
+        frame. (The issue's ``"[" * 70000`` alone is over the line cap and
+        would be dropped by the framing layer before the parser; 60000
+        brackets stay under it while still tripping the guard.)"""
+        h = mcp()
+        hostile = b"[" * 60000 + b"\n"
+        sink = _Recorder()
+        await h.server.serve(_feed(hostile + encode_frame(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": INITIALIZE}
+        )), sink)
+        replies = [json.loads(f.decode("utf-8")) for f in sink.frames]
+        assert [r.get("id") for r in replies] == [None, 1]
+        assert replies[0]["error"]["code"] == PARSE_ERROR
+        assert replies[1]["result"]["protocolVersion"] == PROTOCOL_VERSION
 
     async def test_a_negative_content_length_does_not_end_the_session(
         self, mcp

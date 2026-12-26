@@ -567,7 +567,14 @@ class MCPServer:
         """Parse one raw frame and dispatch it. Parse failures reply ``-32700``."""
         try:
             message: Any = json.loads(payload)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
+            # ``json.loads`` refuses a frame three ways, and every one of them
+            # is a parse failure, never a crash of the serve loop:
+            # ``JSONDecodeError`` for malformed JSON (a ``ValueError`` subclass,
+            # so the tuple needs no third member), plain ``ValueError`` for an
+            # integer over CPython's string-conversion limit, and
+            # ``RecursionError`` for nesting deeper than the scanner's
+            # recursion guard. All three answer ``-32700`` (#275).
             return error_response(None, PARSE_ERROR, "frame is not valid JSON")
         return await self.handle_message(message)
 
