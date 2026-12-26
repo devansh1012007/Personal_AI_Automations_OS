@@ -439,9 +439,10 @@ class _TouchFailsBroker:
     """A broker whose ``get_secret`` failing the test IS the assertion.
 
     The denial-ordering test hands this to the adapter: the policy gate
-    must refuse before ``_invocation_env`` ever consults the broker, so any
-    consultation that happens is the security claim ("a refused call never
-    resolves — never even touches — a secret value") being broken.
+    must refuse before the allowlist gate (``_authorise_env_allowlist``)
+    ever consults the broker, so any consultation that happens is the
+    security claim ("a refused call never resolves — never even touches —
+    a secret value") being broken.
     """
 
     def get_secret(self, name: str) -> SecretValue:
@@ -462,13 +463,14 @@ class _RefusingBroker:
 
 
 class _RecordingBroker:
-    """A ``SecretProvider`` that records the names ``_invocation_env`` consults.
+    """A ``SecretProvider`` that records the names the allowlist gate consults.
 
-    The white-box secret-delivery test hands this to the adapter's
-    ``_invocation_env`` directly: the consult log proves every allowlisted
-    name still passes through the broker (so the host-side gate, audit
-    record and unknown-name refusal all keep firing), while the returned
-    env is what pins the value-never-leaks invariant.
+    The white-box secret-delivery tests hand this to the adapter directly:
+    the consult log proves every allowlisted name passes through the broker
+    in ``_authorise_env_allowlist`` (so the host-side gate, audit record and
+    unknown-name refusal all keep firing) — and that nothing else consults
+    it — while the empty env ``_invocation_env`` returns is what pins the
+    value-never-leaks invariant.
     """
 
     def __init__(self, values: Mapping[str, SecretValue]) -> None:
@@ -1012,18 +1014,19 @@ class TestSecretDelivery:
         assert "ambient-wrong-value" not in child_env.values()
         assert "never-inherit-me" not in child_env.values()
 
-    def test_invocation_env_is_empty_even_when_secrets_resolve(self) -> None:
-        """White-box pin on the value-never-leaks invariant.
+    def test_the_gate_resolves_every_allowlisted_name_and_the_env_is_empty(self) -> None:
+        """White-box pin on the value-never-leaks invariant, post-#282 split.
 
-        Complements the black-box child-env scan above: ``_invocation_env``
-        consults the broker for every allowlisted name — the
-        ``PERM_SECRET_READ`` gate, the audit record and the fail-loud
-        unknown-name refusal all stay host-side, before the spawn — but
-        returns ``{}``: no value, no ``${SECRET:name}`` token, no reference
-        of any kind reaches the ``SandboxSpec`` env. This catches a
-        re-introduced ``reveal()`` (or any placeholder scheme) without
-        spawning a server, so it fails against the pre-fix implementation
-        the scan also catches — from the inside of the method itself.
+        The allowlist's broker gate now lives in ``_authorise_env_allowlist``:
+        every allowlisted name is resolved through the broker, in order — the
+        ``PERM_SECRET_READ`` check, the audit record and the fail-loud
+        unknown-name refusal all stay host-side, before the spawn — while
+        ``_invocation_env`` consults nothing and returns ``{}``: no value, no
+        ``${SECRET:name}`` token, no reference of any kind reaches the
+        ``SandboxSpec`` env. This catches a re-introduced ``reveal()`` (or
+        any placeholder scheme) without spawning a server, so it fails
+        against the pre-fix implementation the scan above also catches —
+        from the inside of the methods themselves.
         """
         contract = _echo_contract(
             env_allowlist=["PAA_TEST_TOOL_TOKEN", "PAA_TEST_TOOL_SECOND"]
@@ -1036,15 +1039,48 @@ class TestSecretDelivery:
         )
         adapter = McpServerAdapter(("python", "fake_mcp_server.py"))
 
-        env = adapter._invocation_env(contract, broker)
+        adapter._authorise_env_allowlist(contract, broker)
+        env = adapter._invocation_env()
 
-        # Every allowlisted name was resolved through the broker, in order.
+        # Every allowlisted name was resolved through the broker, in order...
         assert broker.consulted == ["PAA_TEST_TOOL_TOKEN", "PAA_TEST_TOOL_SECOND"]
-        # But the env is empty: no value, no token, no placeholder.
+        # ...and the env builder added no consult of its own: the env is
+        # empty — no value, no token, no placeholder.
         assert env == {}
         assert "tok-42" not in env.values()
         assert "tok-43" not in env.values()
         assert not any("${SECRET" in value for value in env.values())
+
+    async def test_the_allowlist_gate_runs_on_the_invoke_path_before_the_spawn(
+        self,
+    ) -> None:
+        """The moved gate is a real pre-spawn step of :meth:`invoke` (#282).
+
+        ``_SpecCapturingSandbox`` fails the test the moment a child would
+        spawn, so the only green outcome is the broker consulted for every
+        allowlisted name *first* and the spawn attempt *second* — the gate
+        runs on the call path that needs it (host-side, before the server
+        child exists), not as a side effect of building the child's (empty)
+        environment.
+        """
+        contract = _echo_contract(
+            env_allowlist=["PAA_TEST_TOOL_TOKEN", "PAA_TEST_TOOL_SECOND"]
+        )
+        sandbox = _SpecCapturingSandbox()
+        adapter = McpServerAdapter(("python", "fake_mcp_server.py"), sandbox=sandbox)
+        broker = _RecordingBroker(
+            {
+                "PAA_TEST_TOOL_TOKEN": SecretValue("PAA_TEST_TOOL_TOKEN", "tok-42"),
+                "PAA_TEST_TOOL_SECOND": SecretValue("PAA_TEST_TOOL_SECOND", "tok-43"),
+            }
+        )
+
+        with pytest.raises(AssertionError, match="no child may spawn"):
+            await adapter.invoke(contract, {}, timeout=10.0, secret_broker=broker)
+
+        # The gate consulted every allowlisted name before the spawn was
+        # attempted (the AssertionError is the spawn attempt itself).
+        assert broker.consulted == ["PAA_TEST_TOOL_TOKEN", "PAA_TEST_TOOL_SECOND"]
 
     async def test_an_env_allowlist_without_a_broker_refuses(self) -> None:
         """A contract that names secrets but no proxy is an unspeakable one.
@@ -1063,11 +1099,12 @@ class TestSecretDelivery:
         """The gate precedes the secret resolution, not just the spawn.
 
         The docstring's security claim is an ordering fact: a refused call
-        never resolves — never even touches — a secret value, because
-        ``_invocation_env`` runs only after the policy gate passes. The
-        broker here fails the test if it is ever consulted, and the contract
-        names a secret, so the only green outcome is the gate refusing
-        first, with the denial row journalled as the outcome.
+        never resolves — never even touches — a secret value, because the
+        allowlist gate (``_authorise_env_allowlist``) runs only after the
+        policy gate passes. The broker here fails the test if it is ever
+        consulted, and the contract names a secret, so the only green
+        outcome is the gate refusing first, with the denial row journalled
+        as the outcome.
         """
         contract = _echo_contract(env_allowlist=["PAA_TEST_TOOL_TOKEN"])
         refuser = McpServerAdapter(
@@ -1096,7 +1133,7 @@ class TestSecretDelivery:
         """A broker refusal after the PROPOSED row is journalled, not orphaned.
 
         The pre-spawn check only proves a broker was *bound*; the broker's own
-        authorization fires inside ``_invocation_env``, after
+        authorization fires inside ``_authorise_env_allowlist``, after
         ``journal.before`` has written the PROPOSED row. A refusal used to
         propagate out of ``invoke`` uncaught — none of the handlers matched it
         — leaving a bare PROPOSED row the recovery sweep would classify as an
