@@ -494,3 +494,24 @@ class TestTheFrozenPipelineWireCodes:
 
     def test_an_unmapped_paa_error_is_still_an_internal_error(self) -> None:
         assert wire_code_for(PaaError("not in the table")) == INTERNAL_ERROR
+
+
+class TestHostileFrames:
+    """An oversized integer or deep nesting is a parse error, not a dead loop.
+
+    Issue #275: handle_payload caught only JSONDecodeError, so a 5000-digit
+    integer (ValueError) or 70000 open brackets (RecursionError) escaped and
+    ended the serve loop.
+    """
+
+    async def test_oversized_integer_is_a_parse_error(self, mcp) -> None:
+        h = mcp()
+        response = await h.server.handle_payload("1" * 5_000)
+        assert response is not None
+        assert error_code(response) == PARSE_ERROR
+
+    async def test_deep_nesting_is_a_parse_error(self, mcp) -> None:
+        h = mcp()
+        response = await h.server.handle_payload("[" * 70_000)
+        assert response is not None
+        assert error_code(response) == PARSE_ERROR

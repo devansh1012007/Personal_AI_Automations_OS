@@ -560,3 +560,26 @@ class TestTheHarnessFactoryBuildsTwice:
         # Both harnesses are usable: each answers a handshake of its own.
         await first.initialize()
         await second.initialize()
+
+
+async def test_hostile_numbers_and_deep_nesting_are_parse_errors(acp) -> None:
+    """Issue #275: an oversized integer or deep nesting is -32700, not a dead loop."""
+    h = acp()
+    for frame in ("1" * 5_000, "[" * 70_000):
+        response = await h.server.handle_payload(frame)
+        assert response is not None
+        assert response["error"]["code"] == -32700
+
+
+async def test_a_failing_notification_is_logged_not_fatal(acp, monkeypatch) -> None:
+    """A notification has no reply channel, so its fault must not end serve()."""
+    h = acp()
+
+    async def fault(method, params):
+        raise RuntimeError("sink closed mid-notification")
+
+    monkeypatch.setattr(h.server, "_handle_notification", fault)
+    reply = await h.server.handle_message(
+        {"jsonrpc": "2.0", "method": "session/cancel", "params": {}}
+    )
+    assert reply is None
