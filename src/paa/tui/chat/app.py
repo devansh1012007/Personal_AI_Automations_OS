@@ -13,9 +13,9 @@ The app owns four things and nothing else:
    incrementally by a per-turn :class:`~paa.tui.chat.render.TerminalSanitizer`
    in the sink and throttle through a ~30 ms flush that appends only the
    *new* clean suffix to the live block (issue #125 — per-flush work is
-   O(delta), never O(accumulated reply)); Esc cancels the task, which is
-   exactly how ``CHAT_TURN_CANCELLED`` gets written (the service records
-   it on cancellation, shielded — the UI only has to *cancel*).
+   O(delta), never O(accumulated reply)). A modal handles its own Esc.
+   Outside modals, Esc cancels the task and the service records
+   ``CHAT_TURN_CANCELLED`` under shield.
 3. **The command surface** — Ctrl+P palette over all actions and the slash
    set; every command is wired to something real, and the ones the service
    cannot support yet say so honestly instead of pretending.
@@ -30,10 +30,9 @@ completion notification on turn *completion* (never per token) and a
 text-first render (every state names itself in words and glyphs) — are what
 the app actually provides.
 
-The read-only screens (ledger, memory, policy) read the substrate the app
-itself built — ``wiring.ledger``, ``wiring.db`` — the same data
-:class:`~paa.chat.service.ChatService` writes. Writes go through the service
-only; no screen mutates memory or the ledger.
+The ledger, memory and policy screens read ``wiring.ledger`` and ``wiring.db``.
+Only :class:`~paa.chat.service.ChatService` writes to them. No screen mutates
+memory or the ledger.
 """
 
 from __future__ import annotations
@@ -51,6 +50,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, cast
 
 import structlog
+from textual.actions import SkipAction
 from textual.app import App
 from textual.binding import Binding, BindingType
 from textual.command import DiscoveryHit, Hit, Hits, Provider
@@ -2134,14 +2134,14 @@ class ChatApp(App[None]):
         self.theme = HC_THEME_NAME if self.theme == CHAT_THEME_NAME else CHAT_THEME_NAME
 
     def action_escape(self) -> None:
-        """Esc: stop the streaming turn, else climb back toward the chat."""
+        """Let the modal handle Esc, otherwise stop the turn or return to chat."""
+        if isinstance(self.screen, ModalScreen):
+            # App priority bindings run first. The modal must dismiss with its own result.
+            raise SkipAction
         if self._turn_task is not None and not self._turn_task.done():
             self._turn_task.cancel()
             return
-        if isinstance(self.screen, ModalScreen):
-            self.pop_screen()
-        else:
-            self.back_to_chat()
+        self.back_to_chat()
 
     async def action_quit(self) -> None:
         """Stop and await an active turn before closing the runtime."""

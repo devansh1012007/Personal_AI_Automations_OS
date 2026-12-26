@@ -2516,6 +2516,23 @@ async def test_the_tool_confirm_modal_answers_an_ask(
         await pilot.press("n")
         assert await asyncio.wait_for(_wait, 10) is False
 
+        # Esc during a live turn must deny the request and let dispatch finish.
+        async def request_write() -> None:
+            result = await door.dispatch(
+                "write_file", {"path": "new.txt", "content": "x"}, session_id=app.session_id
+            )
+            assert "declined by user" in result
+
+        app._turn_task = asyncio.create_task(request_write())
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while not isinstance(app.screen, ToolConfirmModal) and time.monotonic() < deadline:
+            await pilot.pause()
+        assert isinstance(app.screen, ToolConfirmModal)
+        await pilot.press("escape")
+        assert not isinstance(app.screen, ToolConfirmModal)
+        await asyncio.wait_for(app._turn_task, 10)
+        assert not (ws / "new.txt").exists()
+
 
 async def test_theme_save_with_opt_in_persists_the_choice(
     paa_home: Path,
