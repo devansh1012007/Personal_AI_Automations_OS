@@ -1699,9 +1699,9 @@ def test_require_token_checks_the_nonce_with_compare_digest(monkeypatch) -> None
     token proves a str compare_digest is not used: it raises TypeError on
     non-ASCII input, and the refusal must stay a CapabilityNotGrantedError.
     """
+    import secrets
     from types import SimpleNamespace
 
-    from paa.pipelines import rpc_host as rpc_module
     from paa.pipelines.base import Capability, CapabilityNotGrantedError
 
     class _Grants:
@@ -1715,13 +1715,13 @@ def test_require_token_checks_the_nonce_with_compare_digest(monkeypatch) -> None
             return iter(())
 
     seen: list[tuple[bytes, bytes]] = []
-    real = rpc_module.secrets.compare_digest
+    real = secrets.compare_digest
 
     def spy(left, right):
         seen.append((left, right))
         return real(left, right)
 
-    monkeypatch.setattr(rpc_module.secrets, "compare_digest", spy)
+    monkeypatch.setattr(secrets, "compare_digest", spy)
     capability = next(iter(Capability))
     host = object.__new__(RpcPipelineHost)
     host._grants = _Grants("run-nonce")
