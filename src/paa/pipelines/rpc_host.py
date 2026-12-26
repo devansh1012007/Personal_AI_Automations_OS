@@ -182,6 +182,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import secrets
 import time
 import uuid
 from collections.abc import Callable, Coroutine, Mapping, Sequence
@@ -2489,7 +2490,16 @@ class RpcPipelineHost:
         """
         minted = self._grants.token_for(capability)
         expected = minted.nonce if minted is not None else None
-        if not isinstance(token, str) or token != expected:
+        # Constant-time comparison over bytes: compare_digest raises TypeError
+        # on non-ASCII str, which would escape as an internal error. A missing
+        # nonce refuses outright, before any comparison runs.
+        if (
+            not isinstance(token, str)
+            or expected is None
+            or not secrets.compare_digest(
+                token.encode("utf-8"), expected.encode("utf-8")
+            )
+        ):
             raise CapabilityNotGrantedError(
                 capability.value, (cap.value for cap in self._grants)
             )
