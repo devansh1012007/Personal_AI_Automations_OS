@@ -79,7 +79,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-06-04 | Medium | security / robustness (resource-limit by | paa.skills.adapters.mcp (SandboxedMcpCli | src/paa/skills/adapters/mcp.py:344 (`self._buffer += chunk`), 336–356 (read loop | confirmed | not individually verified | OPEN |
 | F-06-10 | Medium | testing | paa.sandbox.wsl_backend, tests/sandbox | tests/sandbox/test_wsl_backend.py:1-33 (whole file asserts `describe()` only); t | confirmed | not individually verified | OPEN |
 | F-06-12 | Medium | security / consistency (wave-1 cross-ref | paa.agents.policy, paa.agents.reasoning, | src/paa/sandbox/base.py:8-12 ("The policy layer is expected to refuse high-risk  | confirmed | not individually verified | OPEN |
-| F-07-02 | Medium | correctness | memory/creator.py (consumed by chat + mc | src/paa/chat/loop.py:672-700 and src/paa/mcp/server.py:977-992 call `process_sig | confirmed | not individually verified | OPEN |
+| F-07-02 | Medium | correctness | memory/creator.py (consumed by chat + mc | src/paa/chat/loop.py:672-700 and src/paa/mcp/server.py:984-999 call `process_sig | confirmed | not individually verified | OPEN |
 | F-07-03 | Medium | correctness / consistency | memory/contradiction.py + memory/facts.p | src/paa/memory/contradiction.py:151-163 (`find_incumbents` SELECT — selects `las | confirmed | not individually verified | OPEN |
 | F-07-04 | Medium | correctness / roadmap gap | memory/contradiction.py | src/paa/memory/contradiction.py:275-340 (`resolve`); buffer schema src/paa/stora | confirmed | not individually verified | OPEN |
 | F-07-05 | Medium | consistency (replayability) | memory/contradiction.py + memory/creator | src/paa/memory/contradiction.py:251-255 (in-place `UPDATE ... SET initial_confid | likely | not individually verified | OPEN |
@@ -111,7 +111,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-13-06 | Medium | security / privacy | models/registry, models/__init__ | `src/paa/models/__init__.py:136-153` (fast paths pass `settings.local_base_url`  | confirmed | not individually verified | OPEN |
 | F-14-02 | Medium | security | skills (usa/secrets/native) | src/paa/skills/usa.py:119-125; src/paa/skills/secrets.py:468-495 (checks only `Pe | confirmed | not individually verified | OPEN |
 | F-14-03 | Medium | correctness / security | skills/registry | src/paa/skills/registry.py:100-207 (132–145 same-version no-op; 184–200 in-place | confirmed | not individually verified | OPEN |
-| F-14-04 | Medium | security / roadmap gap | mcp/server | src/paa/mcp/server.py:802-812 (`_policy_ceiling` returns `_READ_CAPS` only under | confirmed | not individually verified | OPEN |
+| F-14-04 | Medium | security / roadmap gap | mcp/server | src/paa/mcp/server.py:809-819 (`_policy_ceiling` returns `_READ_CAPS` only under | confirmed | not individually verified | OPEN |
 | F-14-05 | Medium | robustness | skills/adapters/mcp (client) | src/paa/skills/adapters/mcp.py:358 (`self._buffer += chunk`, no cap); 350–412 (` | confirmed | not individually verified | OPEN |
 | F-14-06 | Medium | correctness / security | skills/usa + chat/extensions (render) | src/paa/skills/usa.py:289-301 (returns `ok=True`, `output_valid=False`, output c | confirmed | not individually verified | OPEN |
 | F-14-07 | Medium | docs / consistency | skills/secrets vs skills/adapters/mcp | src/paa/skills/secrets.py:18-23 ("The sandbox is never given the secret … never  | confirmed | not individually verified | OPEN |
@@ -274,7 +274,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-17-09 | Low | ux | cli/main.py | src/paa/cli/main.py:264 (`mod = ComplexityModality(modality.upper()) if modality else None`) | confirmed | not individually verified | OPEN |
 | F-17-11 | Low | docs / ux | README + cli/main.py | README.md:66 (`paa memory facts` offered bare) vs src/paa/cli/main.py:1633-1635 | confirmed | not individually verified | OPEN |
 | F-17-12 | Low | correctness | cli/main.py + ledger/store.py | src/paa/cli/main.py:966-971 (`events_since(..., limit=100_000)`, ascending defau | likely | not individually verified | OPEN |
-| F-17-13 | Low | correctness / reliability | acp/server.py | src/paa/acp/server.py:357-394 (`on_delta` runs inside the turn's try; a `BrokenP | likely | not individually verified | OPEN |
+| F-17-13 | Low | correctness / reliability | acp/server.py | src/paa/acp/server.py:374-411 (`on_delta` runs inside the turn's try; a `BrokenP | likely | not individually verified | OPEN |
 | F-17-15 | Low | security / ux | cli/main.py + api | src/paa/cli/main.py:774-777 (serving banner, no warning), config.py:983-998 (esc | confirmed | not individually verified | OPEN |
 | F-17-17 | Low | correctness | cli/init_wizard.py | src/paa/cli/init_wizard.py:348-349 (`from_environment = os.environ.get(entry.key | suspected | not individually verified | OPEN |
 | F-18-09 | Low | consistency | paa.chat.context_bundle | src/paa/chat/context_bundle.py:411-413 (`floorless = gatherer_settings.model_cop | confirmed | not individually verified | OPEN |
@@ -353,7 +353,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-13-11 | Nit | correctness | models/anthropic_provider | `src/paa/models/anthropic_provider.py:150-155` (attaches the tool) and `:269-284 | confirmed | not individually verified | OPEN |
 | F-13-12 | Nit | docs | models/router | `src/paa/models/router.py:297-303` vs `src/paa/models/anthropic_provider.py:287- | confirmed | not individually verified | OPEN |
 | F-14-14 | Nit | consistency / security | marketplace/package | src/paa/marketplace/package.py:196-221 (`signing_bytes` payload omits `price` an | confirmed | not individually verified | OPEN |
-| F-14-15 | Nit | correctness / ux | mcp/server | src/paa/mcp/server.py:1259-1266 (`sum(key in arguments for key in one_of) != 1`; mess | confirmed | not individually verified | OPEN |
+| F-14-15 | Nit | correctness / ux | mcp/server | src/paa/mcp/server.py:1266-1273 (`sum(key in arguments for key in one_of) != 1`; mess | confirmed | not individually verified | OPEN |
 | F-14-17 | Nit | correctness | skills/adapters/mcp (client) | src/paa/skills/adapters/mcp.py:480-492 (`_pending[message_id] = future` before ` | confirmed | not individually verified | OPEN |
 | F-15-15 | Nit | security / hygiene | pipelines.publish | src/paa/pipelines/publish.py:168-191 (`path.write_text(...)` then `os.chmod(path | confirmed | not individually verified | OPEN |
 | F-15-16 | Nit | maintainability | pipelines.rpc_host | src/paa/pipelines/rpc_host.py:121 (`from paa.pipelines.sandboxed import _bounded | confirmed | not individually verified | OPEN |

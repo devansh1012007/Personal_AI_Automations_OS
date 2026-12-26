@@ -5,6 +5,13 @@ gets the honest JSON-RPC answer (a code, a message, no crash), the
 handshake pins the protocol version, and a session is a chat session with
 the ACP session id as its ledger lineage, so the wire and the journal
 cannot disagree about what happened.
+
+The parse family and the notification arm are pinned here too (#275): a
+line ``json.loads`` refuses — malformed JSON, an integer over CPython's
+conversion limit (``ValueError``), nesting past the scanner's recursion
+guard (``RecursionError``) — answers ``-32700`` without ending the
+session, and a fault *while handling* a notification is logged and
+answered with the silence a notification is owed.
 """
 
 from __future__ import annotations
@@ -15,6 +22,8 @@ import time
 import uuid
 from collections.abc import Callable
 from typing import Any
+
+import pytest
 
 from paa.acp import protocol as wire
 from paa.chat.loop import ChatReply
@@ -109,6 +118,16 @@ async def _pump_until(
         if time.monotonic() >= deadline:
             raise AssertionError("the waited-for state never arrived within 5s")
         await asyncio.sleep(0.01)
+
+
+async def _run_serve(server: Any, frames: bytes) -> list[dict[str, Any]]:
+    """Feed ``frames`` through one ``serve()`` run; return the decoded replies."""
+    reader = asyncio.StreamReader()
+    reader.feed_data(frames)
+    reader.feed_eof()
+    sink = _MemSink()
+    await server.serve(reader, sink)
+    return sink.frames
 
 
 class TestHandshake:
@@ -361,6 +380,24 @@ class TestEnvelopes:
         assert response is not None
         assert response["error"]["code"] == wire.PARSE_ERROR
 
+    async def test_an_oversized_integer_is_a_parse_error(self, acp) -> None:
+        """A ~5000-digit integer makes ``json.loads`` raise plain ``ValueError``
+        (CPython's int string-conversion limit), not ``JSONDecodeError`` — the
+        parse guard must catch the whole family and answer ``-32700``, never
+        let the exception end the serve loop (#275)."""
+        h = acp()
+        response = await h.server.handle_payload("1" * 5000)
+        assert response is not None
+        assert response["error"]["code"] == wire.PARSE_ERROR
+
+    async def test_deep_nesting_is_a_parse_error(self, acp) -> None:
+        """``"[" * 70000`` makes ``json.loads`` raise ``RecursionError`` — the
+        third parse failure, same ``-32700``, same loop survival (#275)."""
+        h = acp()
+        response = await h.server.handle_payload("[" * 70000)
+        assert response is not None
+        assert response["error"]["code"] == wire.PARSE_ERROR
+
     async def test_a_non_object_frame_is_an_invalid_request(self, acp) -> None:
         h = acp()
         response = await h.server.handle_message([1, 2, 3])
@@ -397,6 +434,118 @@ class TestEnvelopes:
             {"jsonrpc": "2.0", "method": "session/cancel", "params": [1]}
         )
         assert response is None
+
+    async def test_an_oversized_integer_line_does_not_end_the_session(self, acp) -> None:
+        """A 5000-digit line is well under the 64 KiB line cap, so it reaches
+        the parser — where CPython's int string-conversion limit raises
+        ``ValueError`` past the old ``JSONDecodeError``-only guard and used to
+        end the session. The reply must be ``-32700`` with a null id, and the
+        request after it must still be served (#275)."""
+        h = acp()
+        frames = await _run_serve(
+            h.server,
+            ("1" * 5000).encode() + b"\n"
+            + wire.encode_frame(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": 1, "clientInfo": {}},
+                }
+            ),
+        )
+        assert [f.get("id") for f in frames] == [None, 1]
+        assert frames[0]["error"]["code"] == wire.PARSE_ERROR
+        assert "error" not in frames[1]
+
+    async def test_a_deeply_nested_line_under_the_cap_does_not_end_the_session(
+        self, acp
+    ) -> None:
+        """Nesting deep enough to trip the C scanner's recursion guard, on a
+        line still under the reader's 64 KiB limit: ``RecursionError`` reaches
+        ``handle_payload``, answers ``-32700``, and the loop serves the next
+        request. (The issue's ``"[" * 70000`` alone is over the line cap and
+        would be dropped by the framing layer before the parser; 60000
+        brackets stay under it while still tripping the guard.)"""
+        h = acp()
+        frames = await _run_serve(
+            h.server,
+            b"[" * 60000 + b"\n"
+            + wire.encode_frame(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": 1, "clientInfo": {}},
+                }
+            ),
+        )
+        assert [f.get("id") for f in frames] == [None, 1]
+        assert frames[0]["error"]["code"] == wire.PARSE_ERROR
+        assert "error" not in frames[1]
+
+    async def test_a_notification_shaped_malformed_line_does_not_end_the_session(
+        self, acp
+    ) -> None:
+        """A notification-shaped line whose body CPython cannot decode — here
+        a session/cancel carrying a 5000-digit sessionId — never reaches the
+        notification arm: it is a parse failure like any other, answered
+        ``-32700``, and the session lives on to serve the next request (#275)."""
+        h = acp()
+        await h.initialize()
+        hostile = (
+            '{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":'
+            + "1" * 5000
+            + "}}"
+        ).encode() + b"\n"
+        frames = await _run_serve(
+            h.server,
+            hostile
+            + wire.encode_frame(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session/new",
+                    "params": {"cwd": str(h.workspace)},
+                }
+            ),
+        )
+        assert [f.get("id") for f in frames] == [None, 2]
+        assert frames[0]["error"]["code"] == wire.PARSE_ERROR
+        assert "error" not in frames[1]
+
+    async def test_a_fault_in_notification_handling_does_not_end_the_session(
+        self, acp, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The notification arm used to run outside any try block: a fault
+        while handling a notification escaped ``serve()`` and ended the
+        session. It now owes the wire the same totality the request arm does —
+        diagnosed on stderr, answered with the silence a notification is
+        owed (JSON-RPC forbids replying to one) — and the request after it is
+        served (#275)."""
+        h = acp()
+        await h.initialize()
+
+        async def exploding(method: str, params: dict[str, Any]) -> None:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(h.server, "_handle_notification", exploding)
+        frames = await _run_serve(
+            h.server,
+            wire.encode_frame({"jsonrpc": "2.0", "method": "session/cancel", "params": {}})
+            + wire.encode_frame(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session/new",
+                    "params": {"cwd": str(h.workspace)},
+                }
+            ),
+        )
+        # The faulted notification was answered by silence; the request after
+        # it was served normally — the session lived through both.
+        assert [f.get("id") for f in frames] == [2]
+        assert "error" not in frames[0]
 
     async def test_the_router_survives_garbage_and_keeps_serving(self, acp) -> None:
         """Totality over input: junk frames answer errors, and the very
