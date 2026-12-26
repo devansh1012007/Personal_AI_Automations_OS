@@ -3,7 +3,7 @@
 ## Module identity
 
 - **Name:** Loop Console (SPEC 2 Wave 8, row C8.5)
-- **Path:** `src/paa/tui/chat/console.py` (the textual-free service) + `ConsoleScreen` and its modals in `src/paa/tui/chat/screens.py:1060`
+- **Path:** `src/paa/tui/chat/console.py` (the textual-free service) + `ConsoleScreen` and its modals in `src/paa/tui/chat/screens.py:1061`
 - **Main responsibility:** loop management as a TUI surface — the registry panel (trust, tier, version, evidence badge), install/activate/fork, and the six-check conformance run. A view plus a thin dispatcher: no new authority, no new gate, nothing model-decided.
 - **Architectural layer:** Presentation, on the C4.4 chat kit's thin-boundary rule (the operator dashboard stays Rich; the console is a screen of the chat app, not a sibling product)
 - **Entrypoints:** `ChatApp.console_service` (`src/paa/tui/chat/app.py:538`), the Ctrl+B binding (`src/paa/tui/chat/app.py:263-269`), and `paa chat --console` (`src/paa/cli/chat.py:355-357`)
@@ -39,10 +39,10 @@ No new event type and no new gate: mutations ride the extension surface's own `E
 
 ### `screens.py` — the screen and its modals
 
-`ConsoleScreen` (`src/paa/tui/chat/screens.py:1060`) binds the keys: `i` inspect (the declaration read out, `src/paa/tui/chat/screens.py:1242`), `c` conformance, `f` fork, `d` install, `a` activate, `r` refresh. Its modals:
+`ConsoleScreen` (`src/paa/tui/chat/screens.py:1061`) binds the keys: `i` inspect (the declaration read out, `src/paa/tui/chat/screens.py:1242`), `c` conformance, `f` fork, `d` install, `a` activate, `r` refresh. Its modals:
 
 - `ConsoleInspectModal` (`src/paa/tui/chat/screens.py:782`) — one pipeline's declaration as text, the facts `paa pipeline inspect` prints.
-- `ConformanceModal` (`src/paa/tui/chat/screens.py:799`) — the standard's own one-page report, verdict per check.
+- `ConformanceModal` (`src/paa/tui/chat/screens.py:801`) — the standard's own one-page report, verdict per check.
 - `ForkNameModal` (`src/paa/tui/chat/screens.py:827`) — one input; a refused fork name is shown inside the still-open modal, so the operator fixes the name in place.
 - `InstallSourceModal` (`src/paa/tui/chat/screens.py:881`) — two stages in one modal: the source (a directory, or `personal`), then the candidate list; Enter is the operator's opt-in for unsigned local skills, the same opt-in `paa skills install --allow-unverified` asks for.
 
