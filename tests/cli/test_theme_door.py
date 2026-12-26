@@ -1,4 +1,4 @@
-"""The ``--theme`` doors: ``paa chat --theme`` and ``paa tui --theme`` (W9B-4).
+"""The ``--theme`` doors: ``paa chat --theme`` and ``paa dashboard --theme`` (W9B-4).
 
 Polish roadmap §2 names the operator surface of themes-as-data: a small
 builtin set (default, high-contrast, light) plus per-user overrides under
@@ -123,6 +123,11 @@ class TestTheFlagsAreRegistered:
         assert "high-contrast" in help_text
         assert "themes/<name>.toml" in help_text
 
+    def test_dashboard_is_the_canonical_command(self) -> None:
+        result = runner.invoke(app, ["--help"])
+        assert result.exit_code == 0
+        assert "dashboard" in _plain(result.stdout)
+
 
 class TestTheNamedRefusal:
     def test_chat_unknown_theme_refuses_naming_the_selectable_set(self) -> None:
@@ -234,6 +239,15 @@ class TestTheThemeFlows:
         from paa.tui.theme import DEFAULT_THEME
 
         result = runner.invoke(app, ["tui"])
+        assert result.exit_code == 0
+        assert captured["theme"] is DEFAULT_THEME
+
+    def test_dashboard_default_is_the_default_palette(
+        self, captured: dict[str, Any], fake_tui_runner: None
+    ) -> None:
+        from paa.tui.theme import DEFAULT_THEME
+
+        result = runner.invoke(app, ["dashboard"])
         assert result.exit_code == 0
         assert captured["theme"] is DEFAULT_THEME
 

@@ -334,7 +334,7 @@ class TestDashboardSeam:
         )
         out.print(render_transcript(["> muted line", "plain line"], "hint", LIGHT_THEME))
         text = out.file.getvalue()
-        assert "paa tui — command reference" in text
+        assert "paa dashboard — command reference" in text
         assert "no events for" in text
         assert "(no transcript yet)" not in text  # lines were given
 

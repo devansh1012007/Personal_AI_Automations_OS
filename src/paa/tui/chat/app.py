@@ -78,7 +78,6 @@ from paa.models.registry import UnknownProviderError
 from paa.pipelines.base import PipelineStatus
 from paa.tui.chat.console import ConsoleService
 from paa.tui.chat.errors import (
-    ECHO_NOTICE,
     NEW_DURING_SETUP_NOTE,
     SESSION_STARTING_NOTE,
     ErrorKind,
@@ -466,8 +465,13 @@ class ChatApp(App[None]):
        ansi_default text — invisible on the light and high-contrast
        palettes; focus indication rests on the (visible) block cursor. */
     #prompt {
-        height: auto; min-height: 1; max-height: 8; border: none; padding: 0 1;
+        height: auto; min-height: 3; max-height: 8;
+        border: round $memory; padding: 0 1;
         background: transparent; color: $foreground;
+    }
+    #prompt .text-area--cursor {
+        background: $input-cursor-background;
+        color: $input-cursor-foreground;
     }
     .utility-title { dock: top; padding: 0 1; color: $trust; text-style: bold; }
     #chain-badge { dock: top; padding: 0 1; height: 1; color: $trust; }
@@ -846,13 +850,6 @@ class ChatApp(App[None]):
             if transcript:
                 chat.stream.load_history(transcript)
             self._refresh_header()
-            # Issue #53: the declared default boots on the offline echo and used
-            # to say nothing about it. on_mount's own system_line would no-op
-            # (chat_screen is still None there), so the announcement lives here —
-            # the mount worker's reliable point, covering fresh and resumed boots
-            # alike. The guard reads the wiring's chat settings, not the seam.
-            if self._wiring.settings.model == "echo":
-                self.system_line(ECHO_NOTICE)
             self._restore_draft()
             chat.stream.scroll_to_end()
             chat.prompt.focus()
@@ -1111,10 +1108,7 @@ class ChatApp(App[None]):
             self._flush_stream()
             chat.stream.mark_cancelled()
             chat.status_line.clear()
-            self.system_line(
-                "⏹ stopped — CHAT_TURN_CANCELLED recorded in the ledger; the "
-                "partial reply is attested there, not lost"
-            )
+            self.system_line("⏹ turn stopped — the partial reply was saved")
             self.journal.log("chat.turn_cancelled", session_id=str(self._session_id))
             self._announce("turn stopped", "you cancelled this turn (Esc)")
             return
@@ -1138,16 +1132,6 @@ class ChatApp(App[None]):
                 self._session_name = result.session_name
                 self._session_name_source = NAME_SOURCE_MODEL
                 self._refresh_header()
-                self.system_line(
-                    f"session named '{result.session_name}' (auto) — a CHAT_"
-                    "SESSION_NAMED row; /rename to change it"
-                )
-            self.system_line(
-                f"recalled {len(result.recalled_fact_ids)} fact(s) · signals "
-                f"{len(result.signal_ids)} · budget {result.bundle_tokens}/"
-                f"{result.token_ceiling} tokens"
-                f"{tools_note(result.skill_calls, result.skill_outcomes, completed=True)}"
-            )
             # One ring row per dispatched tool call (issue #64: a turn that
             # used tools is visible in the journal, not only in the ledger
             # TOOL_CALL_* lineages) — the same shape the plain loop journals.

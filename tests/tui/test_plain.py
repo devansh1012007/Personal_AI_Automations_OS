@@ -171,7 +171,7 @@ def test_setup_failure_degrades_and_the_repl_still_opens(
 
     out = chat._console.file.getvalue()  # type: ignore[attr-defined]
     assert "storage error" in out.lower()
-    assert "paa chat — plain surface" in out  # the header still rendered
+    assert "paa chat — plain surface" not in out
     assert "chat.setup_error" in _events(chat)
 
 
@@ -421,8 +421,7 @@ def test_echo_boot_note_prints_on_the_plain_surface(
     chat.run()
 
     rendered = out.getvalue()
-    assert "echo model" in rendered
-    assert "PAA_CHAT__MODEL" in rendered
+    assert "echo model" not in rendered
 
 
 def test_slow_first_delta_prints_the_thinking_prefix(loop_thread: Any) -> None:
@@ -497,14 +496,15 @@ def test_live_phases_print_as_dim_notes_and_the_reply_line_stays_whole(
     chat._run_turn("hello")
 
     rendered = out.getvalue()
-    # Every phase of the turn's flow printed as its own note line.
+    # Lifecycle phases stay out of the conversation transcript.
     for note in (
         "retrieving memory",
         "consulting context",
         "thinking",
         "writing memory",
     ):
-        assert note in rendered
+        assert note not in rendered
+    assert "assistant: the streamed reply" in rendered
     # The reply label is written at the first delta, so the pre-reply notes
     # never strand an empty "assistant: " line: the label and the reply text
     # share one line.
@@ -611,7 +611,7 @@ class TestModelAttribution:
             model="ollama",
             model_source="cli-flag",
         )
-        assert "model:ollama (from --model)" in out
+        assert "model:ollama (from --model)" not in out
 
 
 class TestModelSave:
@@ -1299,7 +1299,7 @@ def test_plain_auto_naming_prints_its_note_once(
     chat.run()
 
     out = _out(chat)
-    assert out.count("session named 'apollo planning' (auto)") == 1
+    assert "session named 'apollo planning' (auto)" not in out
 
 
 class _ListingService(_NamingService):

@@ -52,12 +52,11 @@ from paa.chat.session import (
     SessionNotFoundError,
     bound_session_name,
 )
-from paa.chat.status import format_phase
 from paa.core.errors import PaaError
 from paa.memory.facts import FactRepository
 from paa.models.registry import UnknownProviderError
 from paa.pipelines.base import PipelineStatus
-from paa.tui.chat.errors import ECHO_NOTICE, NO_SESSION_NOTE, ErrorKind, classify, microcopy
+from paa.tui.chat.errors import NO_SESSION_NOTE, ErrorKind, classify, microcopy
 from paa.tui.chat.journal import Journal, journal_for_home
 from paa.tui.chat.render import (
     RAIL_STATEMENT_WIDTH,
@@ -243,7 +242,7 @@ class PlainChat:
             model=self._wiring.settings.model,
             policy=self._wiring.permission_mode.value,
         )
-        readline_active = _prime_readline(self._wiring.home)
+        _prime_readline(self._wiring.home)
         # The work door's ASK half (issue #64, M3): when the host bound a
         # workspace, this surface owns the confirm — a y/N read. The
         # getattr is the duck-typed fake wiring the tests build (the
@@ -266,11 +265,6 @@ class PlainChat:
                     kind=kind.value,
                     error=f"{type(exc).__name__}: {exc}",
                 )
-            self._print_header(readline_active)
-            # Issue #53: the header names the model but not what "echo"
-            # means; one note says so and gives the ways out.
-            if self._wiring.settings.model == "echo":
-                self._note(ECHO_NOTICE)
             while not self._stop:
                 try:
                     line = input(_PROMPT)
@@ -286,10 +280,6 @@ class PlainChat:
                 else:
                     self._run_turn(text)
         finally:
-            self._note(
-                f"left — session {self._short_id()} stays on the ledger; resume "
-                "with paa chat --session <id>"
-            )
             self._journal.log("ui.exit", surface="plain")
             _write_history(self._wiring.home)
 
@@ -657,11 +647,10 @@ class PlainChat:
             self._write_raw(sanitizer.feed(delta))
 
         async def on_status(phase: str, detail: Mapping[str, Any]) -> None:
-            # One dim note per phase transition, in the house shape; the
-            # note helper closes an open reply line first, so a phase that
-            # lands mid-stream (a skill round) starts on its own line
-            # instead of over the reply.
-            self._note(format_phase(phase, detail))
+            # Lifecycle phases stay in the journal and /details. They are
+            # implementation chatter, not part of the conversation shown to
+            # the operator.
+            del phase, detail
 
         try:
             result = await self._wiring.service.send(
@@ -704,13 +693,10 @@ class PlainChat:
             # Auto naming's one-way note (#62): the service named the session
             # on this turn's completion; the cache adopts it and one dim line
             # says so — the ledger row is the truth this mirrors.
-            if result.session_name is not None:
-                self._session_name = result.session_name
+            session_name = getattr(result, "session_name", None)
+            if session_name is not None:
+                self._session_name = session_name
                 self._session_name_source = NAME_SOURCE_MODEL
-                self._note(
-                    f"session named '{result.session_name}' (auto) — a CHAT_"
-                    "SESSION_NAMED row; /rename to change it"
-                )
         else:
             self._journal.log(
                 "chat.turn_failed",

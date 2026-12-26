@@ -1410,8 +1410,16 @@ def mode(
     )
 
 
-@app.command()
-def tui(
+def _run_dashboard(theme: str | None) -> None:
+    """Resolve the palette and run the interactive terminal dashboard."""
+    from paa.tui.runner import run_tui
+
+    selected = resolve_theme_option(theme)
+    asyncio.run(run_tui(theme=selected))
+
+
+@app.command("dashboard")
+def dashboard(
     theme: str | None = typer.Option(
         None,
         "--theme",
@@ -1422,13 +1430,23 @@ def tui(
     ),
 ) -> None:
     """Run the interactive dashboard until you quit."""
-    from paa.tui.runner import run_tui
+    _run_dashboard(theme)
 
-    # The theme resolves before run_tui builds the runtime: a bad name is a
-    # named refusal (exit 1, the selectable list) that costs a lookup, not a
-    # boot — the shared --theme door helper owns the rule for both surfaces.
-    selected = resolve_theme_option(theme)
-    asyncio.run(run_tui(theme=selected))
+
+@app.command("tui", hidden=True)
+def tui_compat(
+    theme: str | None = typer.Option(
+        None,
+        "--theme",
+        help="Palette the dashboard renders through — a builtin (default, "
+        "high-contrast, light, dracula, paper, solarized-dark) or a "
+        "PAA_HOME/themes/<name>.toml override. A persisted "
+        "PAA_CHAT__THEME (the shared --theme door's key) also applies. "
+        "Compatibility alias for `paa dashboard`.",
+    ),
+) -> None:
+    """Compatibility alias for the renamed ``paa dashboard`` command."""
+    _run_dashboard(theme)
 
 
 def correlation_id_uuid(value: str) -> uuid.UUID:
