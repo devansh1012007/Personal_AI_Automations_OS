@@ -42,7 +42,7 @@ from paa.chat.loop import CHAT_CAPABILITIES
 from paa.core.errors import PaaError
 from paa.pipelines.conformance import ConformanceReport, render_reports
 from paa.pipelines.registry import RegisteredPipeline
-from paa.tui.chat.composer import Composer
+from paa.tui.chat.composer import Composer, SlashSuggestionBar
 from paa.tui.chat.console import (
     PERSONAL_SOURCE_WORD,
     ConsoleService,
@@ -175,7 +175,11 @@ class ChatScreen(Screen[None]):
             yield MessageStream(id="msg-stream")
             yield MemoryRail(id="rail")
         yield StatusLine(id="status-line")
-        yield Composer(id="prompt", placeholder="message — or / for commands (Ctrl+J: new line)")
+        yield Composer(
+            id="prompt",
+            placeholder="message — or / for commands (Tab completes; Ctrl+J: new line)",
+        )
+        yield SlashSuggestionBar(id="slash-suggestions")
         yield Footer(show_command_palette=True)
 
     @property
@@ -201,6 +205,11 @@ class ChatScreen(Screen[None]):
     def on_mount(self) -> None:
         """Kick session setup and apply the initial terminal-width layout."""
         self._apply_rail_layout(self.size.width)
+        # Import lazily: the app owns the command handlers while this screen
+        # owns the editor, so module import order cannot create a cycle.
+        from paa.tui.chat.app import SLASH_COMMANDS
+
+        self.prompt.set_slash_commands(tuple(SLASH_COMMANDS))
         self.run_worker(_chat_app(self).setup_session(), exclusive=True)
 
     def on_resize(self, event: Any) -> None:
@@ -255,6 +264,10 @@ class ChatScreen(Screen[None]):
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         """Debounced draft journaling (spec §3.2 crash-safety, 250 ms)."""
         _chat_app(self).note_draft(event.text_area.text)
+        if isinstance(event.text_area, Composer):
+            self.query_one("#slash-suggestions", SlashSuggestionBar).show_matches(
+                event.text_area.refresh_suggestions()
+            )
 
 
 class _PaaModal(ModalScreen[None]):
