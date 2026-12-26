@@ -922,7 +922,9 @@ async def test_payloads_that_name_no_session_leave_the_column_null(
     assert as_text.session_id is None
 
     absent = (await signals.record("chat.turn", {"text": "hi"}, "chat-3")).signal
-    empty = (await signals.record("chat.turn", {"session_id": "", "text": "hi"}, "chat-4")).signal
+    empty = (
+        await signals.record("chat.turn", {"session_id": "", "text": "hi"}, "chat-4")
+    ).signal
     not_a_str = (await signals.record("chat.turn", {"session_id": 7, "text": "hi"}, "chat-5")).signal
 
     assert absent.session_id is None
