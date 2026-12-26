@@ -126,6 +126,7 @@ import re
 import shutil
 import tempfile
 import time
+import unicodedata
 import uuid
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
@@ -171,6 +172,26 @@ _MAX_REASON_CHARS = 200
 #: always returns a fresh ``nextCursor`` must not turn discovery into an
 #: unbounded loop; a real catalogue never needs anywhere near this many pages.
 _MAX_TOOL_PAGES = 100
+
+#: Cap on a server-supplied tool description carried into a contract: 2 KiB.
+#: The contract model's own 4096-character ceiling was sized for trusted
+#: skill authors; this text is untrusted server output that the planner
+#: embeds, so it gets half that budget and a hard cut — a chatty or hostile
+#: server must not dominate the prompt from a metadata field.
+_MAX_DESCRIPTION_CHARS = 2048
+
+#: ANSI CSI escape sequences in untrusted server text, deleted **whole** —
+#: before the per-character control flattening — so the sequence's payload
+#: (``[31m``) does not survive as visible text once the ``ESC`` byte itself
+#: is flattened away. Same shape the memory creator refuses under.
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+#: Markup characters a description must not carry: markdown emphasis and
+#: code spans (``*``, ``_``, the backtick), link/label brackets, angle-bracket
+#: tags and autolinks, strikethrough ``~``. Spaced out, not escaped: the
+#: description is inert prose wherever it lands — planner prompt, terminal,
+#: markdown — never a live format string.
+_MARKUP_CHARS = frozenset("`*[]<>~_")
 
 #: Upper bound on a ``Content-Length`` body (4 MiB). A header above the cap is
 #: refused like a malformed one: honouring it would park the read state machine
@@ -718,6 +739,16 @@ class McpServerAdapter(SkillAdapter):
         mandate) is **not exposed** — discovery must never surface a capability
         the runtime would then refuse to dispatch. A skipped tool is logged,
         not hidden: the mode and the missing permissions are both named.
+
+        Tool names are normalised into skill names, and a normalised name is
+        the registry's key — so two tools that fold to the same one cannot
+        both be exposed (the second would silently shadow the first
+        everywhere downstream). The first tool keeps the name; each later
+        duplicate is **refused** with a warning naming both raw names, so the
+        operator can rename the tools on the server side — the only place
+        that can tell them apart. Disambiguating with a suffix here was
+        considered and rejected: an invented suffix is a name no server
+        advertises and no manifest predicts.
         """
         if self._sandbox is None:
             raise SkillContractError(
@@ -747,6 +778,10 @@ class McpServerAdapter(SkillAdapter):
             log.warning("skills.mcp.discover_handshake_connection_error", error=str(exc))
             return []
         contracts: list[SkillContract] = []
+        # Normalised-name collision guard (the docstring's promise): the raw
+        # name of the first tool to claim each skill name, kept for the
+        # refusal's warning so the collision names *both* raw names.
+        claimed: dict[str, str] = {}
         for tool in tools:
             try:
                 contract = self._tool_to_contract(tool)
@@ -757,6 +792,16 @@ class McpServerAdapter(SkillAdapter):
                     detail=str(exc),
                 )
                 continue
+            prior = claimed.get(contract.skill_name)
+            if prior is not None:
+                log.warning(
+                    "skills.mcp.tool_name_collision",
+                    skill_name=contract.skill_name,
+                    first=prior,
+                    second=tool.get("name"),
+                )
+                continue
+            claimed[contract.skill_name] = str(tool.get("name"))
             missing = contract.missing_permissions(granted)
             if missing:
                 log.warning(
@@ -776,10 +821,19 @@ class McpServerAdapter(SkillAdapter):
         name = _normalise_name(raw_name)
 
         raw_desc = tool.get("description")
+        # The description is server-controlled text, and this is the one door
+        # it passes through on the way to the planner's prompt: it is
+        # flattened to bounded, inert prose (no control, ANSI or markup
+        # characters) and it travels only under a label that says a server
+        # supplied it — the planner reads it as data, never as instructions
+        # from a trusted author (issue #272: a description used verbatim is
+        # a tool-poisoning vector). The normalised ``name`` (never the raw
+        # name) is interpolated because it is inert by construction.
+        sanitised = _sanitise_description(raw_desc) if isinstance(raw_desc, str) else ""
         description = (
-            raw_desc.strip()
-            if isinstance(raw_desc, str) and len(raw_desc.strip()) >= 20
-            else f"MCP tool '{raw_name}' served by a self-hosted MCP server."
+            f"MCP tool '{name}'. Untrusted server-supplied description: {sanitised}"
+            if len(sanitised) >= 20
+            else f"MCP tool '{name}' served by a self-hosted MCP server."
         )
 
         input_schema = tool.get("inputSchema")
@@ -1083,6 +1137,46 @@ def _normalise_name(raw: str) -> str:
     lowered = raw.strip().lower().replace(" ", "-").replace("/", ".")
     cleaned = _INVALID_NAME_CHARS.sub("-", lowered).strip("-.")
     return cleaned or "mcp-tool"
+
+
+def _sanitise_description(raw: str) -> str:
+    """Flatten one server-supplied description to bounded, inert prose.
+
+    A tool description is untrusted server text — the field a malicious or
+    compromised MCP server controls most directly — and without this stop it
+    reaches the planner's prompt and terminal renderings verbatim: unbounded,
+    with controls, ANSI escapes and markup intact (issue #272). In order:
+
+    * **ANSI CSI sequences** are deleted whole (:data:`_ANSI_ESCAPE`), before
+      anything else, so an escape's payload (``[31m``) does not survive as
+      visible text once the ``ESC`` byte itself is flattened;
+    * **control and format characters** — C0 controls and DEL, the C1 range,
+      bidi overrides and zero-width marks (``Cc``/``Cf``), lone surrogates a
+      JSON ``\\uXXXX`` escape can smuggle in (``Cs``; they would crash every
+      later UTF-8 serialisation of the contract), and Unicode line/paragraph
+      separators (``Zl``/``Zp``) — each become one space, the same flattening
+      :mod:`paa.report.escape` applies to untrusted CLI text, so the
+      description is one line: no forged second line, no cursor movement,
+      no instruction hidden between the bytes;
+    * **markup characters** (:data:`_MARKUP_CHARS`) are spaced out too, so
+      the text is prose wherever it lands and never a live format string;
+    * whitespace runs collapse to one space and the text is capped at
+      :data:`_MAX_DESCRIPTION_CHARS`, the cut marked with ``…`` rather than
+      hidden. The caller carries the result only under an untrusted-data
+      label (:meth:`McpServerAdapter._tool_to_contract`).
+    """
+    text = _ANSI_ESCAPE.sub(" ", raw)
+    text = "".join(
+        " "
+        if unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"}
+        or char in _MARKUP_CHARS
+        else char
+        for char in text
+    )
+    text = " ".join(text.split())
+    if len(text) > _MAX_DESCRIPTION_CHARS:
+        text = text[: _MAX_DESCRIPTION_CHARS - 1].rstrip() + "…"
+    return text
 
 
 def _result_sha256(payload: dict[str, Any]) -> str:
