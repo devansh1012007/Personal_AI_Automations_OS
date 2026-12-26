@@ -72,16 +72,27 @@ The records fall into four classes:
 | [0054](0054-effect-registry-v1.md) | Effect registry v1 — effects as ledger rows, compensation as new authorized work | **Correctness** |
 | [0055](0055-paa-pipeline-1-frozen.md) | `paa-pipeline/1` frozen — one wire, three users, additive-only within the major | Correctness |
 | [0056](0056-policy-profiles-over-mode-taxonomy.md) | Policy profiles are a vocabulary over the mode taxonomy — four names resolve to enforcement, and `read_only` joins the grant matrix | Direction |
+| [0057](0057-repository-policy-file.md) | The repository policy file is strict TOML loaded by `repo_policy.py` — refuse unknown keys and unsupported capabilities, never exceed the runtime's own authority | Security |
+| [0058](0058-p3-section11-recommended-defaults.md) | The §11 nine decisions — the plan's recommended defaults, proposed (owner confirms each) | Direction |
+| [0059](0059-subagent-manifests-dispatcher.md) | Subagent manifests and the deterministic dispatcher | Direction |
+| [0060](0060-external-harness-boundary-honesty.md) | External-harness boundary honesty — the tier cap and the bypass list | Honesty |
+| [0061](0061-ambient-intake-guard.md) | Ambient intake guard — data is never instructions | Security |
+| [0062](0062-harness-engineer-config-only-v1.md) | The harness engineer — config-scope only in v1 | Direction |
 | [0063](0063-signal-session-column.md) | The chat signal's session column: derived from the payload, backfilled by v10, never the truth (#107) | Direction |
 | [0064](0064-compose-defaults-embeddings-image.md) | The compose default builds the embeddings image; the base stays torch-free (#58) | Direction |
 **Which of these records have a body.** The files on disk are 0008, 0010, 0015,
-0019–0026, 0028–0035, 0036–0047 and 0050–0056. The other rows are **index-only**: the decision was taken
-and is recorded — in `README.md`'s account of the RFC's departures, and, for 0001–0014,
-0016 and 0018, in the source's own `SPEC DEVIATION (docs/adr/NNNN)` citation — but the
-record itself is still to be written, which the ROADMAP's cross-cutting *Docs* item
-asks for. A row in this index is a claim that **a decision was taken**, not that a
-document exists; the number is spoken for either way, because a source comment cites
-it, and writing the body changes the row and not the number.
+0019–0026, 0028–0047 and 0050–0064 — every one of them marked Accepted except
+ADR-0058, whose body is the §11 decision sheet and stays Proposed until the owner
+confirms each default. The other rows are **index-only**: the decision was taken
+and is recorded — in `README.md`'s account of the RFC's departures, and, for
+0001–0014, 0016 and 0018, in the source's own `SPEC DEVIATION (docs/adr/NNNN)`
+citation — but the record itself is still to be written, which the ROADMAP's
+cross-cutting *Docs* item asks for. A row in this index is a claim that **a
+decision was taken**, not that a document exists; the number is spoken for either
+way, because a source comment cites it, and writing the body changes the row and
+not the number. The number line has two holes beyond the index-only rows: 0027 is
+reserved for a decision not yet taken (see below), and 0048–0049 are unassigned —
+no row claims them and no file holds them.
 
 > ADR 0027 is reserved for the tool-containment and MCP client layer
 > (`docs/MCP_AND_PLUGINS.md`). It is not indexed here because it does not

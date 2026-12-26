@@ -18,6 +18,7 @@ from typing import Any
 
 from paa.acp import protocol as wire
 from paa.chat.loop import ChatReply
+from paa.coder.fs_read_tools import MAX_READ_BYTES
 from paa.core.types import EventType
 
 LONG_TEXT = "stream me across several twelve-character chunks, please. " * 3
@@ -476,6 +477,56 @@ class TestSessions:
         await h.initialize()
         response = await h.call("fs/read_text_file", {"path": "/etc/hostname"})
         assert response["error"]["code"] == wire.RESOURCE_NOT_FOUND
+
+
+class TestFsReadPaging:
+    """fs/read_text_file pages past the 64 KB cap (issue #285).
+
+    ``offset`` moves the read window forward from byte 0, and a capped
+    window's ``_meta`` carries the ``nextOffset`` continuation cursor beside
+    the truncation marker — the offset the client passes back to read on
+    instead of re-reading the same prefix.
+    """
+
+    async def test_a_capped_read_carries_the_next_offset_cursor(self, acp) -> None:
+        h = acp()
+        await h.initialize()
+        session_id = await h.new_session()
+        big = h.workspace / "big.txt"
+        big.write_text("a" * (MAX_READ_BYTES + 10))
+        response = await h.call(
+            "fs/read_text_file",
+            {"sessionId": session_id, "path": str(big)},
+        )
+        result = response["result"]
+        assert result["content"] == "a" * MAX_READ_BYTES
+        assert result["_meta"] == {"truncated": True, "nextOffset": MAX_READ_BYTES}
+
+    async def test_an_offset_window_serves_the_rest_of_the_file(self, acp) -> None:
+        h = acp()
+        await h.initialize()
+        session_id = await h.new_session()
+        big = h.workspace / "big.txt"
+        big.write_text("a" * MAX_READ_BYTES + "b" * 10)
+        response = await h.call(
+            "fs/read_text_file",
+            {"sessionId": session_id, "path": str(big), "offset": MAX_READ_BYTES},
+        )
+        # The whole tail fits in one window: no marker, no cursor — the
+        # paging walk simply ends.
+        assert response["result"] == {"content": "b" * 10}
+
+    async def test_a_malformed_offset_is_invalid_params(self, acp) -> None:
+        h = acp()
+        await h.initialize()
+        session_id = await h.new_session()
+        small = h.workspace / "small.txt"
+        small.write_text("small")
+        response = await h.call(
+            "fs/read_text_file",
+            {"sessionId": session_id, "path": str(small), "offset": "65536"},
+        )
+        assert response["error"]["code"] == wire.INVALID_PARAMS
 
 
 class TestPromptValidation:
