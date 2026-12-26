@@ -321,7 +321,9 @@ class TestTheFsReadTruncationMarker:
     (the server front marks it there). The client front used to drop the
     marker: an agent reading a large file received a 64 KB prefix believing
     it was the whole file — the exact cross-front drift the shared helper's
-    docstring warns about.
+    docstring warns about. Since issue #285 the marker travels with its
+    continuation cursor (``nextOffset``): the offset the agent passes back
+    as ``offset`` to page past the cap.
     """
 
     @staticmethod
@@ -335,7 +337,7 @@ class TestTheFsReadTruncationMarker:
         response = await client._serve_fs_read(1, {"path": str(tmp_path / "big.txt")})
         result = response["result"]
         assert result["content"] == "x" * MAX_READ_BYTES
-        assert result["_meta"] == {"truncated": True}
+        assert result["_meta"] == {"truncated": True, "nextOffset": MAX_READ_BYTES}
 
     async def test_a_whole_read_carries_no_meta(self, tmp_path: Path) -> None:
         client = self._client()
@@ -343,6 +345,24 @@ class TestTheFsReadTruncationMarker:
         (tmp_path / "small.txt").write_text("small")
         response = await client._serve_fs_read(1, {"path": str(tmp_path / "small.txt")})
         assert response["result"] == {"content": "small"}
+
+    async def test_the_offset_parameter_pages_past_the_cap(
+        self, tmp_path: Path
+    ) -> None:
+        client = self._client()
+        client._workspace = tmp_path
+        (tmp_path / "big.txt").write_text("a" * MAX_READ_BYTES + "b" * 10)
+        first = await client._serve_fs_read(1, {"path": str(tmp_path / "big.txt")})
+        assert first["result"]["_meta"] == {
+            "truncated": True,
+            "nextOffset": MAX_READ_BYTES,
+        }
+        second = await client._serve_fs_read(
+            2, {"path": str(tmp_path / "big.txt"), "offset": MAX_READ_BYTES}
+        )
+        # The paged window reaches the tail, and a whole window carries no
+        # ``_meta`` at all — paging simply ends.
+        assert second["result"] == {"content": "b" * 10}
 
 
 class TestTheJournalIdsAreMinted:
