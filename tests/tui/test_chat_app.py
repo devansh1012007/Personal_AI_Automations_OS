@@ -2803,3 +2803,16 @@ async def test_auto_naming_names_and_announces_once(
         record = await app.wiring.service.resume_session(app.session_id)
         assert record.name == "apollo is blocked"
         assert record.name_source == "model"
+
+
+def test_no_binding_uses_ctrl_m_which_terminals_send_as_enter() -> None:
+    """ctrl+m is the carriage return Enter sends, so that binding never fires.
+
+    Issue #317. The footer used to advertise it as "memory". The memory
+    screen stays reachable through the /memory slash command and the palette.
+    """
+    from paa.tui.chat.app import ChatApp
+
+    keys = [getattr(binding, "key", None) for binding in ChatApp.BINDINGS]
+    assert "ctrl+m" not in keys
+    assert callable(getattr(ChatApp, "action_show_memory", None))
