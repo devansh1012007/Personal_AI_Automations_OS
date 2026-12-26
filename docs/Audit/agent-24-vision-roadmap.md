@@ -115,7 +115,7 @@ beyond existence.
    forbidden/intent scoring → PytestRunner suite → bundle verification (verify_record
    + verify_bundle) → `PIPELINE_RUN_COMPLETED` corpus row (`evals/runner.py:313-455`,
    `237–282`).
-3. **Fake-harness honesty chain**: `harnesses.py:22-33` ("scripted fakes") →
+3. **Fake-harness honesty chain**: `harnesses.py:31-35` ("scripted fixtures") →
    `recorded_fake.py:1-32` (plays a cooperating harness through the `paa record
    proxy` MCP loop) → matrix test asserting the spread (mediated 5/5, naive 2/5
    with three different breach reasons, `test_matrix.py:70-118`).
@@ -200,13 +200,13 @@ beyond existence.
 - Confidence: confirmed
 - Category: testing / roadmap
 - Component: src/paa/evals
-- Location: `src/paa/evals/harnesses.py:22-26` ("the two adapters shipped here are **scripted fakes**"), `162–199` (both registrations); exit criterion `docs/ROADMAP.md:128` ("Two agents run the same ten tasks and are scored by tests, not by self-report")
+- Location: `src/paa/evals/harnesses.py:31-35` ("the two adapters shipped here are **scripted fakes**"), `418-437` (both registrations); exit criterion `docs/ROADMAP.md:128` ("Two agents run the same ten tasks and are scored by tests, not by self-report")
 - Root cause: C7.4 scoped the wave's acceptance to "2 harnesses × 5 tasks" with fake harnesses offline (`docs/agent-ops/archive/20261109-next-spec/reports/w7-impl/W7-IMPL-05-evals.md`), deliberately deferring real-harness adapters; no follow-up wave owns the real-agent integration.
 - Trigger: Comparing the H3.6 done-when to the shipped state.
 - Expected: Two real agents (e.g. claude-code, codex) × ten tasks scored by the harness.
 - Actual: The harness is genuinely built and honestly labelled — deterministic scoring (`scoring.py:1-46`), task-manifest digests (`tasks.py:164-185`), ledger corpus rows (`src/paa/evals/runner.py:237-282`), reproducible reports (`tests/evals/test_matrix.py:36-155` pins 2 fakes × 5 tasks with a real pass/fail spread) — but both subjects are scripts the repo ships itself, and the task set is 5 tasks, not 10. No real model-driven harness has ever run through it.
 - Impact: The vision's "Agents can be compared on your own tasks" pillar (`docs/VISION.md:156-158`) is demonstrated only against PAA's own fixtures; "scored by tests, not by self-report" is true but unexercised with an actual agent.
-- Recommended fix: Register one real harness adapter (the docstring already describes the seam, `harnesses.py:24-26`), grow the task set toward ten, and record the first real matrix run as an ops report.
+- Recommended fix: Register one real harness adapter (the docstring already describes the seam, `harnesses.py:25-29`), grow the task set toward ten, and record the first real matrix run as an ops report.
 - Missing test: A smoke-flagged (non-CI) integration test that runs one real harness adapter end-to-end when an API key is present.
 
 ### [F-24-06] H1.3 / G1 pending: the only live frontier-model run never reached MUTATION_COMMITTED and recorded no cost
