@@ -147,9 +147,12 @@ def install(
                 where = (
                     "the personal skills dir"
                     if personal
-                    else rich.markup.escape(repr(source))
+                    else repr(source)
                 )
-                console.print(f"[dim]no skills discovered in {where}[/dim]")
+                console.print(
+                    f"[dim]{rich.markup.escape(f'no skills discovered in {where}')}[/dim]",
+                    soft_wrap=True,
+                )
                 return
             for skill in discovered:
                 report = await surface.install(skill, activate=not no_activate)
