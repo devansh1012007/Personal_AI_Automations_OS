@@ -1401,3 +1401,33 @@ class TestAdapter:
         adapter = McpServerAdapter(_command(server_script, "normal"))
         with pytest.raises(SkillContractError, match="requires a sandbox"):
             await adapter.discover()
+
+
+def test_dispatch_survives_unhashable_ids_and_hostile_numbers() -> None:
+    """A malformed reply must not end the MCP read loop (issue #277).
+
+    An unhashable reply id raised TypeError at the pending-table pop, and an
+    oversized integer or deep nesting escaped json.loads. Either one ended the
+    read loop and failed every in-flight call.
+    """
+    import asyncio
+
+    from paa.skills.adapters.mcp import MCPClient
+
+    client = object.__new__(MCPClient)
+    loop = asyncio.new_event_loop()
+    try:
+        pending = loop.create_future()
+        client._pending = {7: pending}
+        for frame in (
+            '{"id": [1], "result": {}}',
+            '{"id": {"nested": true}, "result": {}}',
+            "[" * 70_000,
+            "1" * 5_000,
+        ):
+            client._dispatch(frame)
+        assert not pending.done()
+        client._dispatch('{"id": 7, "result": {"ok": true}}')
+        assert pending.result()["result"] == {"ok": True}
+    finally:
+        loop.close()
