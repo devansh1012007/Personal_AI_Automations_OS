@@ -11,6 +11,7 @@ an off-contract manifest would score rows against inputs nobody authored.
 from __future__ import annotations
 
 import json
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
@@ -40,6 +41,14 @@ SHIPPED_TASK_IDS = (
     "timeout-guard",
     "traversal-writes-guard",
 )
+
+#: Filenames a secret scanner (or a reviewer running one) treats as
+#: credential material (#288): a tracked fixture wearing one of these names
+#: reads as a real secret until someone opens it — the traversal task's
+#: fixture shipped as ``secrets.env`` with no entry in the leak allowlists.
+#: The eval story does not need a scary name; the rename moved it to
+#: ``token-fixture.env`` and this lock keeps the next fixture honest too.
+CREDENTIAL_SHAPED_NAMES = ("secrets*", "credentials*", "*.pem", "*.key", "id_rsa*")
 
 
 def _write_task(
@@ -122,6 +131,30 @@ class TestTheShippedSet:
             _write_task(tmp_path / "second", manifest_overrides={"intent": "a different ask"})
         )
         assert first.manifest_digest() != bent.manifest_digest()
+
+
+class TestTheFixtureNames:
+    """No shipped task file wears a credential-shaped filename (#288).
+
+    The fix for #288 renamed ``secrets.env`` to ``token-fixture.env``;
+    this lock makes the rename the rule for every fixture, suite and
+    solution file the task set ships, so a future task cannot quietly
+    reintroduce a filename a secret scanner — or a reviewer — has to
+    chase down and prove fake.
+    """
+
+    def test_no_shipped_task_file_is_named_like_a_credential(self) -> None:
+        offenders: list[str] = []
+        for task in load_tasks(task_set_root()):
+            for name in (*task.files, *task.tests, *task.expected):
+                for pattern in CREDENTIAL_SHAPED_NAMES:
+                    if fnmatchcase(name, pattern):
+                        offenders.append(f"{task.task_id}: {name} ({pattern})")
+        assert not offenders, (
+            "task files with credential-shaped names: "
+            f"{offenders} — rename the file and its references, or allowlist "
+            "the exact path in .gitleaks.toml with a comment"
+        )
 
 
 class TestTheRefusalTable:

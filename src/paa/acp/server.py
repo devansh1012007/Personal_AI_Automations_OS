@@ -364,13 +364,20 @@ class ACPServer:
             params.get("path"),
             line=params.get("line"),
             limit=params.get("limit"),
+            offset=params.get("offset"),
         )
         result: dict[str, Any] = {"content": served.content}
         if served.truncated:
             # ACP's result carries only ``content``; the truncation marker
             # rides ``_meta`` — the protocol's own extensibility slot — so a
-            # capped read is marked, never silent.
-            result["_meta"] = {"truncated": True}
+            # capped read is marked, never silent. The ``nextOffset`` cursor
+            # beside it is the paging half of the same marker (issue #285):
+            # the offset a client passes back as ``offset`` to read past the
+            # 64 KB cap instead of re-reading the same prefix.
+            meta: dict[str, Any] = {"truncated": True}
+            if served.next_offset is not None:
+                meta["nextOffset"] = served.next_offset
+            result["_meta"] = meta
         return result_response(request_id, result)
 
     # -- the prompt turn ---------------------------------------------------------
