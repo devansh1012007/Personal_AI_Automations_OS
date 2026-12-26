@@ -112,6 +112,14 @@ _DEFAULT_TIMEOUT: Final = 10.0
 #: Ledger refusal reasons are bounded, exactly as the MCP server bounds its own.
 _MAX_REASON_CHARS: Final = 200
 
+#: The permission-option kinds that carry an approval, and the reject kinds
+#: an allow verdict fails closed onto when the agent offered no allow door.
+#: The journal keys off the *selected* kind — a fail-closed selection is a
+#: refusal on the wire whatever the verdict said — so the selector and the
+#: journal branch must read one shared table, never two that can drift.
+_ALLOW_OPTION_KINDS: Final = ("allow_once", "allow_always")
+_REJECT_OPTION_KINDS: Final = ("reject_once", "reject_always")
+
 #: The verdict for a tool call that carried no name: deny, with the reason
 #: stated once. A call the policy cannot classify is refused rather than
 #: guessed at — fail closed is the only posture a deterministic boundary
@@ -531,9 +539,13 @@ class AcpClient:
 
         The journal rows land on a per-call lineage (the MCP server's audit
         shape): ``TOOL_CALL_PROPOSED`` before the decision is acted on, then
-        ``DENIED`` (with the ``denied_unattended`` resolution in the reason
-        for an ask) or ``COMPLETED`` attesting the outcome that was actually
-        sent. What the agent does *after* the decision is its own execution
+        ``DENIED`` or ``COMPLETED`` keyed on the option actually selected,
+        never on the verdict alone — an allow-kind selection is attested
+        ``COMPLETED`` hashing the outcome that was actually sent, while a
+        fail-closed reject selection or the ``cancelled`` outcome (an
+        unattended ask resolves as ``denied_unattended`` there) journals
+        ``DENIED`` with the outcome the agent received named in the reason.
+        What the agent does *after* the decision is its own execution
         — this journal attests the boundary, not the agent's internals.
         """
         tool_call = params.get("toolCall")
@@ -578,14 +590,13 @@ class AcpClient:
         if journal is not None:
             await journal.before(ctx)  # the attempt is a fact before it is a decision
 
-        outcome, option = _select_permission_option(
+        outcome, option, kind = _select_permission_option(
             options, allow=decision.outcome is PermissionOutcome.ALLOW
         )
         # ONE payload, built once: what is journalled is exactly what is sent
-        # on the wire. The cancelled-allow case carries no ``optionId`` here —
-        # the same shape ``result_response`` carries — so the COMPLETED row's
-        # hash attests bytes the agent could actually have received, never a
-        # payload that exists only in the journal.
+        # on the wire — a COMPLETED row's hash attests bytes the agent could
+        # actually have received, never a payload that exists only in the
+        # journal.
         if outcome == "cancelled":
             # No option of the needed kind existed (and for an allow verdict,
             # not even a reject one to fail closed with): the only
@@ -593,11 +604,21 @@ class AcpClient:
             payload: dict[str, Any] = {"outcome": {"outcome": "cancelled"}}
         else:
             payload = {"outcome": {"outcome": "selected", "optionId": option}}
-        if decision.outcome is PermissionOutcome.ALLOW:
-            if journal is not None:
+        # The ledger outcome follows the option actually selected, never the
+        # verdict alone (#274): an allow verdict that failed closed onto a
+        # reject option — or resolved to ``cancelled`` — told the agent no,
+        # and the DENIED row says so in the outcome's own words instead of
+        # attesting a completion that never crossed the wire.
+        if journal is not None:
+            if kind in _ALLOW_OPTION_KINDS:
                 await journal.after(ctx, ok=True, result_sha=_outcome_sha256(payload))
-        elif journal is not None:
-            await journal.denied(ctx, _denial_reason(decision)[:_MAX_REASON_CHARS])
+            else:
+                reason = (
+                    _fail_closed_reason(kind, option)
+                    if decision.outcome is PermissionOutcome.ALLOW
+                    else _denial_reason(decision)
+                )
+                await journal.denied(ctx, reason[:_MAX_REASON_CHARS])
         return result_response(request_id, payload)
 
     async def _serve_fs_read(
@@ -688,7 +709,9 @@ def _journal_session_id(params: dict[str, Any]) -> str:
     return quote(str(raw) if raw else "acp", safe="")
 
 
-def _select_permission_option(options: list[Any], *, allow: bool) -> tuple[str, str | None]:
+def _select_permission_option(
+    options: list[Any], *, allow: bool
+) -> tuple[str, str | None, str | None]:
     """Pick the option the verdict needs, failing closed.
 
     An ``allow`` verdict wants an allow-kind option; a deny wants a reject
@@ -697,16 +720,21 @@ def _select_permission_option(options: list[Any], *, allow: bool) -> tuple[str, 
     did not open — and a verdict with no usable option at all resolves to
     the ``cancelled`` outcome, the only non-approval answer ACP's permission
     vocabulary has.
+
+    The kind of the option actually selected is returned with it, because
+    that — not the verdict — is what the journal must attest: the kind
+    cannot be reconstructed from the optionId without re-running this
+    selection (an agent may offer one id under two kinds).
     """
-    wanted = ("allow_once", "allow_always") if allow else ("reject_once", "reject_always")
-    fallback = ("reject_once", "reject_always") if allow else ()
+    wanted = _ALLOW_OPTION_KINDS if allow else _REJECT_OPTION_KINDS
+    fallback = _REJECT_OPTION_KINDS if allow else ()
     for kinds in (wanted, fallback):
         for option in options:
             if isinstance(option, dict) and option.get("kind") in kinds:
                 option_id = option.get("optionId")
                 if isinstance(option_id, str) and option_id:
-                    return "selected", option_id
-    return "cancelled", None
+                    return "selected", option_id, option.get("kind")
+    return "cancelled", None, None
 
 
 def _denial_reason(decision: PermissionDecision) -> str:
@@ -719,6 +747,26 @@ def _denial_reason(decision: PermissionDecision) -> str:
             "paa acp client"
         )
     return f"denied by policy: {decision.reason}"
+
+
+def _fail_closed_reason(kind: str | None, option: str | None) -> str:
+    """The journalled reason when an allow verdict could not be delivered.
+
+    The policy said yes; the agent's own option list said no. The DENIED row
+    must name the outcome that actually crossed the wire — the reject option
+    the mediator failed closed onto, or the ``cancelled`` outcome when not
+    even a reject door existed — so a reader reconciling the ledger against
+    the agent's report of the ask sees the same refusal on both sides.
+    """
+    if option is not None:  # a reject-kind option was selected (kind with it)
+        return (
+            f"policy allowed the call but the agent offered no allow option: "
+            f"failed closed onto the {kind} option {option!r} — the agent was told no"
+        )
+    return (
+        "policy allowed the call but the agent offered no usable option: "
+        "answered with the cancelled outcome"
+    )
 
 
 def _outcome_sha256(payload: dict[str, Any]) -> str:

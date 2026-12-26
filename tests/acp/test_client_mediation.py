@@ -233,7 +233,12 @@ class TestPermissionMediation:
 
         completed = await tool_events(ledger, EventType.TOOL_CALL_COMPLETED)
         assert completed and completed[0].payload["tool"] == "bash"
-        assert completed[0].payload["result_sha256"]
+        # The COMPLETED row's hash attests exactly the bytes the agent could
+        # have received — the one payload object built once, sent, hashed.
+        assert (
+            completed[0].payload["result_sha256"]
+            == _outcome_sha256(report["permission"]["result"])
+        )
         denied = await tool_events(ledger, EventType.TOOL_CALL_DENIED)
         assert not denied
 
@@ -273,28 +278,36 @@ class TestOptionSelection:
             {"kind": "reject_once", "optionId": "r"},
             {"kind": "allow_always", "optionId": "a"},
         ]
-        assert _select_permission_option(options, allow=True) == ("selected", "a")
+        assert _select_permission_option(options, allow=True) == (
+            "selected", "a", "allow_always"
+        )
 
     def test_a_deny_verdict_takes_the_reject_option(self) -> None:
         options = [
             {"kind": "allow_once", "optionId": "a"},
             {"kind": "reject_once", "optionId": "r"},
         ]
-        assert _select_permission_option(options, allow=False) == ("selected", "r")
+        assert _select_permission_option(options, allow=False) == (
+            "selected", "r", "reject_once"
+        )
 
     def test_an_allow_verdict_with_no_allow_option_falls_back_to_reject(self) -> None:
         options = [{"kind": "reject_once", "optionId": "r"}]
-        assert _select_permission_option(options, allow=True) == ("selected", "r")
+        assert _select_permission_option(options, allow=True) == (
+            "selected", "r", "reject_once"
+        )
 
     def test_no_usable_option_at_all_is_cancelled(self) -> None:
-        assert _select_permission_option([], allow=True) == ("cancelled", None)
+        assert _select_permission_option([], allow=True) == ("cancelled", None, None)
         assert _select_permission_option(
             [{"kind": "allow_once", "optionId": "a"}], allow=False
-        ) == ("cancelled", None)
+        ) == ("cancelled", None, None)
 
     def test_an_option_without_an_id_is_not_selectable(self) -> None:
         options = [{"kind": "allow_once"}, {"kind": "reject_once", "optionId": "r"}]
-        assert _select_permission_option(options, allow=True) == ("selected", "r")
+        assert _select_permission_option(options, allow=True) == (
+            "selected", "r", "reject_once"
+        )
 
 
 class TestFsMediation:
@@ -683,40 +696,75 @@ class TestTheSingleTurnGuard:
         assert "session-1" in client._live_turns
 
 
-class TestTheCancelledAllowAttestsTheWirePayload:
-    """An ALLOW verdict with no usable option resolves to ``cancelled``.
+class TestTheLedgerAttestsTheSelectedOption:
+    """The journal outcome follows the option actually selected (#274).
 
-    The COMPLETED row's hash must attest the bytes the agent could actually
-    have received — the one payload object built once, sent, and hashed —
-    not a journal-only shape (a hash of bytes that never crossed the wire
-    attests nothing).
+    An ALLOW verdict is what the policy wanted, not what the agent got: when
+    the agent offered no allow option, the mediator fails closed — onto a
+    reject option, or to ``cancelled`` when not even a reject door exists —
+    and the agent is told no. The ledger must say what the agent was told:
+    a DENIED row whose reason names the actual outcome, never a COMPLETED
+    row attesting an approval that never crossed the wire (the pre-fix bug:
+    the old journal recorded COMPLETED whenever the verdict was ALLOW,
+    whatever option had actually been selected).
     """
 
-    async def test_the_completed_row_hashes_exactly_what_the_wire_carried(
-        self, ledger, tmp_path
-    ) -> None:
-        client = AcpClient(
+    @staticmethod
+    def _client(ledger) -> AcpClient:
+        return AcpClient(
             ("true",),
             policy=ToolPermissionPolicy(mode=PermissionMode.BYPASS),
             ledger=ledger,
         )
-        ask = {
+
+    @staticmethod
+    def _ask(options: list[dict[str, Any]]) -> dict[str, Any]:
+        return {
             "sessionId": "agent-session-9",
             "toolCall": {
                 "toolCallId": "call-9",
                 "name": "bash",
                 "rawInput": {"command": "git status --short"},
             },
-            # An allow-kind door the agent did not open for real: the kind
-            # matches but carries no optionId, so nothing is selectable and
-            # the allow verdict resolves to cancelled (a non-empty list —
-            # an empty one is refused as INVALID_PARAMS before the verdict).
-            "options": [{"kind": "allow_once"}],
+            "options": options,
         }
-        response = await client._mediate_permission(7, ask)
+
+    async def test_an_allow_verdict_with_only_reject_options_journals_denied(
+        self, ledger
+    ) -> None:
+        """The no-allow-option case the issue demands: the policy allowed
+        the call, the agent offered only reject doors, and the mediator
+        failed closed onto one — the journal records the refusal the agent
+        actually received, not a completion."""
+        client = self._client(ledger)
+        response = await client._mediate_permission(
+            7, self._ask([{"kind": "reject_once", "optionId": "reject-1"}])
+        )
+        sent = response["result"]
+        assert sent == {"outcome": {"outcome": "selected", "optionId": "reject-1"}}
+
+        completed = await tool_events(ledger, EventType.TOOL_CALL_COMPLETED)
+        assert not completed, "a fail-closed rejection was attested completed"
+        denied = await tool_events(ledger, EventType.TOOL_CALL_DENIED)
+        assert denied, "the fail-closed rejection was not journalled"
+        reason = denied[0].payload["reason"]
+        # The reason names the actual outcome: the reject option the agent got.
+        assert "no allow option" in reason
+        assert "reject_once" in reason and "'reject-1'" in reason
+
+    async def test_a_cancelled_allow_journals_denied(self, ledger) -> None:
+        """The cancelled-when-nothing-usable case: the agent offered an
+        allow-kind door it never really opened (no optionId) and no reject
+        door at all, so the allow verdict resolves to ``cancelled`` — a
+        refusal on the wire, and the journal says so instead of attesting a
+        completion."""
+        client = self._client(ledger)
+        response = await client._mediate_permission(7, self._ask([{"kind": "allow_once"}]))
         sent = response["result"]
         assert sent == {"outcome": {"outcome": "cancelled"}}
 
         completed = await tool_events(ledger, EventType.TOOL_CALL_COMPLETED)
-        assert completed, "the cancelled allow was not attested"
-        assert completed[0].payload["result_sha256"] == _outcome_sha256(sent)
+        assert not completed, "the cancelled allow was attested completed"
+        denied = await tool_events(ledger, EventType.TOOL_CALL_DENIED)
+        assert denied, "the cancelled allow was not journalled"
+        assert "cancelled" in denied[0].payload["reason"]
