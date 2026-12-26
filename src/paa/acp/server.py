@@ -190,7 +190,9 @@ class ACPServer:
         """Parse one raw frame and dispatch it. Parse failures reply ``-32700``."""
         try:
             message: Any = json.loads(payload)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
+            # JSONDecodeError is a ValueError. An oversized integer raises ValueError
+            # and deep nesting raises RecursionError; both are parse errors too.
             return error_response(None, PARSE_ERROR, "frame is not valid JSON")
         return await self.handle_message(message)
 
@@ -223,7 +225,10 @@ class ACPServer:
             return None  # a malformed notification is dropped, not answered
 
         if not has_id:
-            await self._handle_notification(method, params)
+            try:
+                await self._handle_notification(method, params)
+            except Exception:  # a notification has no reply to carry the fault
+                log.warning("acp.server.notification_failed", method=method)
             return None  # a notification is acknowledged by silence
 
         try:
