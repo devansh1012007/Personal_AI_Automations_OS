@@ -436,8 +436,9 @@ class MCPClient:
         """Route one raw message to its pending future, or drop it."""
         try:
             message = json.loads(payload)
-        except json.JSONDecodeError:
-            # Malformed line: skip it. Killing the loop here would orphan every
+        except (ValueError, RecursionError):
+            # Malformed line: skip it. JSONDecodeError is a ValueError; deep
+            # nesting raises RecursionError. Killing the loop here would orphan every
             # other in-flight request over a single bad frame.
             log.warning("skills.mcp.malformed_json", preview=payload[:120])
             return
@@ -446,7 +447,9 @@ class MCPClient:
             return
 
         message_id = message.get("id")
-        if message_id is None:
+        # Only scalar ids can key _pending. A notification has none, and an
+        # unhashable id is malformed; neither may reach the pending-table pop.
+        if not isinstance(message_id, (int, str)):
             # A notification or a server-initiated request. This client does not
             # service server requests; ignore rather than misroute.
             return
