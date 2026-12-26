@@ -9,6 +9,7 @@ test. ``write_bytes``/``read_bytes`` throughout.
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import hashlib
 import io
@@ -553,7 +554,7 @@ def test_blobref_uri_parsing() -> None:
 
 
 async def test_record_and_get_roundtrip(signals: SignalRepository) -> None:
-    signal = await signals.record("email", {"subject": "hello", "from": "a@b.c"}, "msg-1")
+    signal = (await signals.record("email", {"subject": "hello", "from": "a@b.c"}, "msg-1")).signal
 
     fetched = await signals.get(signal.id)
 
@@ -572,9 +573,33 @@ async def test_record_is_idempotent_on_channel_and_external_id(
     first = await signals.record("email", {"n": 1}, "msg-1")
     second = await signals.record("email", {"n": 2}, "msg-1")
 
-    assert second.id == first.id
+    assert first.created is True
+    assert second.created is False
+    assert second.signal.id == first.signal.id
     # The incumbent wins: the payload is *not* overwritten by the replay.
-    assert await signals.payload_json(second) == {"n": 1}
+    assert await signals.payload_json(second.signal) == {"n": 1}
+    assert await db.fetch_value("SELECT COUNT(*) FROM cold_lake_signals") == 1
+
+
+async def test_concurrent_records_of_one_event_split_the_created_flag(
+    signals: SignalRepository, db: Database
+) -> None:
+    """Two deliveries of one event racing: exactly one insert wins (#292).
+
+    Both calls pass the pre-check before either INSERT lands, so the loser
+    is arbitrated by the unique index — the outcome the ``created`` flag
+    exists to report. Whatever the interleaving, one call must learn it
+    wrote the row and the other must learn it was beaten, because the flag
+    is derived from the insert outcome rather than from a caller-side
+    pre-read both calls can pass.
+    """
+    first, second = await asyncio.gather(
+        signals.record("email", {"n": 1}, "race-1"),
+        signals.record("email", {"n": 2}, "race-1"),
+    )
+
+    assert {first.created, second.created} == {True, False}
+    assert first.signal.id == second.signal.id
     assert await db.fetch_value("SELECT COUNT(*) FROM cold_lake_signals") == 1
 
 
@@ -582,8 +607,8 @@ async def test_same_external_id_on_another_channel_is_distinct(
     signals: SignalRepository,
 ) -> None:
     """The key is (channel, external_id) — ids are only unique within a channel."""
-    email = await signals.record("email", {"n": 1}, "shared-id")
-    slack = await signals.record("slack", {"n": 2}, "shared-id")
+    email = (await signals.record("email", {"n": 1}, "shared-id")).signal
+    slack = (await signals.record("slack", {"n": 2}, "shared-id")).signal
 
     assert email.id != slack.id
 
@@ -595,7 +620,9 @@ async def test_signals_without_an_external_id_are_never_deduplicated(
     a = await signals.record("cron", {"tick": True})
     b = await signals.record("cron", {"tick": True})
 
-    assert a.id != b.id
+    assert a.created is True
+    assert b.created is True
+    assert a.signal.id != b.signal.id
     assert await db.fetch_value("SELECT COUNT(*) FROM cold_lake_signals") == 2
 
 
@@ -609,7 +636,7 @@ async def test_record_rejects_non_json_payloads(signals: SignalRepository) -> No
 async def test_string_payloads_are_stored_verbatim(signals: SignalRepository) -> None:
     """Raw history means byte-identical: no re-encoding, no key reordering."""
     raw = '{"z": 1, "a": 2}'
-    signal = await signals.record("webhook", raw)
+    signal = (await signals.record("webhook", raw)).signal
 
     assert signal.raw_payload == raw
 
@@ -624,7 +651,7 @@ async def test_oversized_payload_goes_to_the_cas(
 ) -> None:
     """A big payload must leave the row, or every unprocessed-poll drags it along."""
     body = "x" * 5000
-    signal = await signals.record("email", {"body": body}, "big-1")
+    signal = (await signals.record("email", {"body": body}, "big-1")).signal
 
     assert signal.is_offloaded
     assert signal.blob_uri is not None
@@ -647,14 +674,14 @@ async def test_oversized_payload_goes_to_the_cas(
 
 async def test_content_hash_is_the_cas_address(signals: SignalRepository) -> None:
     """One value identifies the payload in the row and in the blob store."""
-    signal = await signals.record("email", {"body": "y" * 5000}, "big-2")
+    signal = (await signals.record("email", {"body": "y" * 5000}, "big-2")).signal
 
     assert signal.blob_uri is not None
     assert BlobRef.parse_uri(signal.blob_uri) == signal.content_hash
 
 
 async def test_small_payloads_stay_inline(signals: SignalRepository) -> None:
-    signal = await signals.record("email", {"n": 1}, "small-1")
+    signal = (await signals.record("email", {"n": 1}, "small-1")).signal
 
     assert not signal.is_offloaded
     assert signal.blob_uri is None
@@ -665,8 +692,8 @@ async def test_identical_oversized_payloads_share_one_blob(
     signals: SignalRepository, cas: ContentAddressedStore
 ) -> None:
     body = {"body": "z" * 5000}
-    first = await signals.record("email", body, "dup-1")
-    second = await signals.record("email", body, "dup-2")
+    first = (await signals.record("email", body, "dup-1")).signal
+    second = (await signals.record("email", body, "dup-2")).signal
 
     assert first.id != second.id
     assert first.blob_uri == second.blob_uri
@@ -715,7 +742,7 @@ async def test_record_offloads_the_cas_put_to_a_worker_thread(
     monkeypatch.setattr(cas, "put", probing_put)
 
     big = "x" * 65  # one byte over the 64-byte inline threshold
-    signal = await signals.record("email", {"body": big})
+    signal = (await signals.record("email", {"body": big})).signal
 
     assert signal.blob_uri is not None
 
@@ -731,7 +758,7 @@ async def test_payload_bytes_offloads_the_cas_get_to_a_worker_thread(
     concurrent request on the loop for the duration of the fetch.
     """
     big = "y" * 65
-    signal = await signals.record("email", {"body": big})
+    signal = (await signals.record("email", {"body": big})).signal
     real_get = cas.get
     loop_thread = threading.current_thread()
 
@@ -762,9 +789,9 @@ async def test_claim_unprocessed_returns_only_the_rows_it_flipped(
     here the same machinery is exercised by pre-flipping one row behind the
     runtime's back before claiming.
     """
-    first = await signals.record("email", {"n": 1}, "msg-1")
-    second = await signals.record("email", {"n": 2}, "msg-2")
-    third = await signals.record("email", {"n": 3}, "msg-3")
+    first = (await signals.record("email", {"n": 1}, "msg-1")).signal
+    second = (await signals.record("email", {"n": 2}, "msg-2")).signal
+    third = (await signals.record("email", {"n": 3}, "msg-3")).signal
 
     # A racer has already claimed ``second`` before this claimer looks.
     await db.execute(
@@ -785,7 +812,7 @@ async def test_claim_unprocessed_returns_only_the_rows_it_flipped(
 
 
 async def test_claim_takes_the_oldest_first(signals: SignalRepository) -> None:
-    ordered = [await signals.record("email", {"n": i}, f"msg-{i}") for i in range(3)]
+    ordered = [(await signals.record("email", {"n": i}, f"msg-{i}")).signal for i in range(3)]
 
     claimed = await signals.claim_unprocessed(limit=3)
 
@@ -793,7 +820,7 @@ async def test_claim_takes_the_oldest_first(signals: SignalRepository) -> None:
 
 
 async def test_mark_processed(signals: SignalRepository) -> None:
-    signal = await signals.record("email", {"n": 1}, "msg-1")
+    signal = (await signals.record("email", {"n": 1}, "msg-1")).signal
     await signals.claim_unprocessed(limit=1)
 
     assert await signals.mark_processed(signal.id) is True
@@ -808,7 +835,7 @@ async def test_mark_malformed_keeps_the_payload_and_the_reason(
     signals: SignalRepository,
 ) -> None:
     """A malformed signal is exactly the input a future parser fix needs."""
-    signal = await signals.record("email", {"n": 1}, "msg-1")
+    signal = (await signals.record("email", {"n": 1}, "msg-1")).signal
 
     assert await signals.mark_malformed(signal.id, "no subject field") is True
 
@@ -820,7 +847,7 @@ async def test_mark_malformed_keeps_the_payload_and_the_reason(
 
 
 async def test_release_returns_a_claim_to_the_pool(signals: SignalRepository) -> None:
-    signal = await signals.record("email", {"n": 1}, "msg-1")
+    signal = (await signals.record("email", {"n": 1}, "msg-1")).signal
     await signals.claim_unprocessed(limit=1)
 
     assert await signals.release(signal.id) is True
@@ -857,10 +884,10 @@ async def test_iter_by_channel_filters_and_orders(signals: SignalRepository) -> 
 
 async def test_record_persists_the_session_id_column(signals: SignalRepository) -> None:
     """The explicit kwarg wins over the payload, and lands in the row."""
-    signal = await signals.record(
+    signal = (await signals.record(
         "chat.turn", {"session_id": "from-payload", "text": "hi"}, "chat-1",
         session_id="from-kwarg",
-    )
+    )).signal
 
     assert signal.session_id == "from-kwarg"
     fetched = await signals.get(signal.id)
@@ -874,9 +901,9 @@ async def test_record_derives_the_session_from_a_mapping_payload(
 ) -> None:
     """The payload's own session id stamps the column (ADR-0058) — every
     writer through the door gets the session-filtered reads for free."""
-    derived = await signals.record(
+    derived = (await signals.record(
         "chat.turn", {"session_id": "s-1", "text": "hi"}, "chat-2"
-    )
+    )).signal
 
     assert derived.session_id == "s-1"
     fetched = await signals.get(derived.id)
@@ -890,13 +917,13 @@ async def test_payloads_that_name_no_session_leave_the_column_null(
 ) -> None:
     """A verbatim string payload is foreign JSON; an empty or absent
     session key is not a session. NULL is the honest value for both."""
-    as_text = await signals.record("webhook", '{"session_id": "s-1"}')
+    as_text = (await signals.record("webhook", '{"session_id": "s-1"}')).signal
 
     assert as_text.session_id is None
 
-    absent = await signals.record("chat.turn", {"text": "hi"}, "chat-3")
-    empty = await signals.record("chat.turn", {"session_id": "", "text": "hi"}, "chat-4")
-    not_a_str = await signals.record("chat.turn", {"session_id": 7, "text": "hi"}, "chat-5")
+    absent = (await signals.record("chat.turn", {"text": "hi"}, "chat-3")).signal
+    empty = (await signals.record("chat.turn", {"session_id": "", "text": "hi"}, "chat-4")).signal
+    not_a_str = (await signals.record("chat.turn", {"session_id": 7, "text": "hi"}, "chat-5")).signal
 
     assert absent.session_id is None
     assert empty.session_id is None
@@ -916,7 +943,7 @@ async def test_recent_by_session_returns_the_sessions_newest_rows(
             "chat.turn", {"session_id": "b", "n": i}, f"b-{i}"
         )
     await signals.record("webhook", {"session_id": "a", "n": 99}, "w-1")
-    unattributed = await signals.record("chat.turn", {"text": "anon"})
+    unattributed = (await signals.record("chat.turn", {"text": "anon"})).signal
 
     window = await signals.recent_by_session("chat.turn", "a", limit=3)
 
@@ -1251,7 +1278,7 @@ async def test_artifacts_link_to_signals_and_correlations(
     artifacts: ArtifactArchive, signals: SignalRepository, host_file: Path
 ) -> None:
     """The forensic join: this file came in on that signal, during that task."""
-    signal = await signals.record("email", {"subject": "invoice"}, "msg-1")
+    signal = (await signals.record("email", {"subject": "invoice"}, "msg-1")).signal
     artifact = await artifacts.archive(
         host_file, signal_id=signal.id, correlation_id="corr-7"
     )
