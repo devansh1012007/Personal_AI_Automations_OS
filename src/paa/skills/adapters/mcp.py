@@ -735,6 +735,17 @@ class McpServerAdapter(SkillAdapter):
             # An empty catalogue plus a warning names what happened.
             log.warning("skills.mcp.discover_handshake_timeout", error=str(exc))
             return []
+        except ConnectionError as exc:
+            # A server that dies mid-handshake is a discovery miss too, not
+            # a crash — the same rule the timeout path states for a slow one.
+            # The transport surfaces the death as a ConnectionError (the read
+            # loop fails the pending initialize at EOF; a broken send pipe
+            # raises one), and invoke converts the same ConnectionError into
+            # an ok=False sample, so the failure class must not raise from
+            # one path and not the other. An empty catalogue plus a warning
+            # names what happened.
+            log.warning("skills.mcp.discover_handshake_connection_error", error=str(exc))
+            return []
         contracts: list[SkillContract] = []
         for tool in tools:
             try:
