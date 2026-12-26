@@ -500,8 +500,9 @@ class SkillInvocation(BaseModel):
     """``None`` defers to the modality profile rather than meaning "forever"."""
 
     env_allowlist: tuple[str, ...] = ()
-    """Names the skill may read via the secret broker. Note this is a list of
-    *names*, never values — see :mod:`paa.skills.secrets`."""
+    """Secret names the skill may resolve via the broker; an absent or empty
+    allowlist resolves nothing (fail closed). Names, never values — see
+    :mod:`paa.skills.secrets`."""
 
     @field_validator("target")
     @classmethod
