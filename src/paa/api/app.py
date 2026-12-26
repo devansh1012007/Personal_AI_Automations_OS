@@ -333,32 +333,18 @@ def create_app(runtime: Runtime) -> FastAPI:
         repo = signal_repo
         if repo is None:
             raise HTTPException(status_code=503, detail="cold lake not configured")
-        # record() is idempotent on (channel, external_id); a pre-existing row
-        # means this delivery is a duplicate. Reported via the `duplicate` flag
-        # rather than a status code so the endpoint's return type stays a clean
-        # model (dynamic status needs a Response injection, which
-        # `from __future__ import annotations` + a lazily-imported FastAPI type
-        # cannot express).
-        #
-        # Known limit: `duplicate` is a pre-check, so exactly under the race
-        # (two concurrent deliveries of one external_id) both see no prior row
-        # and the loser answers duplicate=false even though record()
-        # deduplicated its delivery — the flag is wrong where it matters most.
-        # record() cannot arbitrate: its contract returns the incumbent on
-        # BOTH dedupe paths (storage/coldlake/signals.py), so a post-record
-        # re-read/id-compare cannot distinguish "I wrote it" from "someone
-        # beat me to it" either. Exposing "was incumbent" from record() is
-        # the seam, and it lives in that module — outside this workstream's
-        # files. Until it moves, the pre-check is advisory: it answers the
-        # common sequential redelivery honestly and undercounts only in the
-        # concurrent window.
-        pre_existing = (
-            await repo.get_by_external_id(body.channel, body.external_id)
-            if body.external_id
-            else None
-        )
+        # record() is idempotent on (channel, external_id) and reports the
+        # insert-vs-incumbent outcome in the same operation the unique index
+        # arbitrates: `created` is False for the pre-check hit AND for the
+        # race loser whose INSERT the unique index rejected. `duplicate` is
+        # its exact negation — no pre-read here, so two concurrent deliveries
+        # of one external_id can never both answer duplicate=false (#292).
+        # Reported via the flag rather than a status code so the endpoint's
+        # return type stays a clean model (dynamic status needs a Response
+        # injection, which `from __future__ import annotations` + a
+        # lazily-imported FastAPI type cannot express).
         try:
-            signal = await repo.record(body.channel, body.payload, body.external_id)
+            result = await repo.record(body.channel, body.payload, body.external_id)
         except StorageError as exc:
             # A payload that is not valid JSON is the client's error, not the
             # server's: ``SignalRequest.payload`` admits a raw string, and the
@@ -367,9 +353,9 @@ def create_app(runtime: Runtime) -> FastAPI:
             # reason, never an unhandled 500.
             raise HTTPException(status_code=400, detail=redact(str(exc))) from exc
         return SignalResponse(
-            signal_id=signal.id,
-            channel=signal.channel,
-            duplicate=pre_existing is not None,
+            signal_id=result.signal.id,
+            channel=result.signal.channel,
+            duplicate=not result.created,
         )
 
     # -- memory recall ----------------------------------------------------

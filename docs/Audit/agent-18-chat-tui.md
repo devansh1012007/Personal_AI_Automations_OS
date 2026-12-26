@@ -81,7 +81,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Category: consistency / broken core workflow
 - Component: paa.tui.chat.wiring / paa.chat.service
 - Location: src/paa/tui/chat/wiring.py:103-168 (`ChatWiring.from_runtime` has no `extensions`/`context_provider` parameter; ChatService built without them), src/paa/cli/chat.py:270-278 (the only production construction of the chat wiring), src/paa/tui/chat/console.py:433-453 (the console's own ChatExtensionSurface, built per action for install only), src/paa/cli/acp.py:106-115 (ACP wires extensions and claims it matches "what a `paa chat` turn would" see)
-- Root cause: C8.4 added `ChatService(extensions=...)` and C8.5 added the console, but `ChatWiring` never gained the parameter. Every chat service built from the chat product carries `extensions=None` -> `skill_dispatcher=None` -> `facade.skill_dispatch_granted` False (src/paa/chat/loop.py:582) -> no `[capabilities]` prompt section and `@use-skill` treated as plain text (src/paa/chat/loop.py:1131 skips).
+- Root cause: C8.4 added `ChatService(extensions=...)` and C8.5 added the console, but `ChatWiring` never gained the parameter. Every chat service built from the chat product carries `extensions=None` -> `skill_dispatcher=None` -> `facade.skill_dispatch_granted` False (src/paa/chat/loop.py:582) -> no `[capabilities]` prompt section and `@use-skill` treated as plain text (src/paa/chat/loop.py:1132 skips).
 - Trigger: Install/activate a skill from `paa chat`'s console (`d` -> Enter -> live row), then send a message asking for that capability.
 - Expected: The capability catalogue renders into the prompt and the directive dispatches (as tested in tests/chat/test_extensions.py with a hand-built service).
 - Actual: The turn never sees it; no error, no hint. The console panel literally labels these "what a chat turn can dispatch" (console.py:133-142, docs/modules/console.md:22), and acp.py:106-115 asserts parity that does not exist for `paa chat` itself.
@@ -295,7 +295,7 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Confidence: confirmed
 - Category: correctness
 - Component: paa.chat.loop
-- Location: src/paa/chat/loop.py:1139-1147 (`skill_results.append(result_text)` followed by `skill_results=tuple(skill_results)`)
+- Location: src/paa/chat/loop.py:1140-1148 (`skill_results.append(result_text)` followed by `skill_results=tuple(skill_results)`)
 - Root cause: The earlier audit snapshot described a stale single-result implementation; the current loop retains the list and renders all results collected so far.
 - Trigger: A model emitting more than one `@use-skill` directive in a turn.
 - Expected: Every follow-up prompt carries the results from all completed skill calls in that turn.

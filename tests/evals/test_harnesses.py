@@ -4,16 +4,21 @@
 registry refuses a duplicate id because two harnesses answering to one
 name would make every ledger row that cites the name ambiguous, and the
 mediation mode is a closed vocabulary because the report labels mediation
-from it. These tests pin both, plus the two shipped adapters' own
+from it. These tests pin both, plus the two scripted fixtures' own
 contract: their scripts exist and their ids are what the matrix cites.
+The module overview is pinned the derived way (issue #265): its rows come
+from known_adapters() itself, so an adapter the overview forgot fails a
+test instead of misleading a reader.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 
+from paa.evals import harnesses
 from paa.evals.harnesses import (
     HarnessAdapter,
     get_adapter,
@@ -57,8 +62,16 @@ class TestTheRegistry:
             register_adapter(_scratch_adapter("recorded-fake"))
 
     def test_an_unregistered_scratch_adapter_comes_and_goes(self) -> None:
+        # "Goes" is the half the rest of the session relies on: a plug-in
+        # registers once at its own import and stays, but a TEST that
+        # borrows the registry restores the row it added, so tests that
+        # derive rows from known_adapters() (the module-overview lock
+        # below) see exactly the shipped registry, not this scratch row.
         adapter = register_adapter(_scratch_adapter("scratch-adapter"))
-        assert get_adapter("scratch-adapter") is adapter
+        try:
+            assert get_adapter("scratch-adapter") is adapter
+        finally:
+            del harnesses._REGISTRY["scratch-adapter"]
 
     def test_the_mediation_vocabulary_is_closed(self) -> None:
         with pytest.raises(EvalError, match="not one of"):
@@ -104,3 +117,41 @@ class TestTheShippedAdapters:
         env = get_adapter("recorded-fake").child_env(task, Path("/tmp/unused-ws"))
         assert env["PAA_EVAL_TASK_ID"] == task.task_id
         assert env["PAA_EVAL_TASK_DIR"] == str(task.source_dir)
+
+
+class TestTheModuleOverview:
+    """The overview is the registry's own contract text — derived, not hand-counted.
+
+    The overview used to say "two adapters ship, one real row" while the
+    registry below it registered five rows (issue #265), and nothing
+    failed because no test derived the summary from the registry itself.
+    This class does: every row known_adapters() returns must be named in
+    the module docstring with its declared tier riding near the mention,
+    so the next adapter lands in the overview the day it is registered,
+    or this test fails instead of the overview lying to a reader.
+    """
+
+    #: How far after an adapter's mention its tier keyword may sit. The
+    #: assertion is substring-plus-window, not a parsed grammar: the
+    #: overview's wording can change without churning the assertion, but
+    #: a row the overview forgot — or one named without its status
+    #: keyword — fails loudly.
+    TIER_WINDOW = 240
+
+    def test_every_registered_adapter_is_named_with_its_tier(self) -> None:
+        overview = harnesses.__doc__ or ""
+        unmentioned: list[str] = []
+        for adapter in known_adapters():
+            tier = adapter.evidence_tier
+            mention = re.compile(
+                rf"{re.escape(adapter.harness_id)}.{{0,{self.TIER_WINDOW}}}"
+                rf"\b{re.escape(tier)}\b",
+                re.DOTALL,
+            )
+            if not mention.search(overview):
+                unmentioned.append(f"{adapter.harness_id} ({tier})")
+        assert not unmentioned, (
+            "the module overview must name every registered adapter with "
+            f"its tier; missing: {', '.join(unmentioned)} — update the "
+            "overview when the registry grows (issue #265)"
+        )
