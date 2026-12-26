@@ -56,6 +56,8 @@ from paa.skills.secrets import SecretValue
 #   crash      exits 1 on the first tools/call;
 #   timeout    sleeps 30s on tools/call (the per-call budget's hang);
 #   slow_init  stalls before answering initialize (the handshake budget);
+#   die_init   exits 1 on the first initialize (dies instead of answering —
+#              the handshake's dying-server counterpart of slow_init);
 #   paged      serves two tools across two tools/list pages via nextCursor;
 #   malformed  emits one invalid JSON line before the real reply;
 #   unknown_id emits a reply with an id the client never sent;
@@ -149,6 +151,12 @@ for raw in sys.stdin:
     method = msg.get("method")
     mid = msg.get("id")
     if method == "initialize":
+        if mode == "die_init":
+            # Receive the initialize request, then die without answering it:
+            # the client's pending initialize is failed with the read loop's
+            # ConnectionError instead of resolving — the dying-server
+            # counterpart of slow_init's stalled reply.
+            sys.exit(1)
         send({"jsonrpc": "2.0", "id": mid,
               "result": {"protocolVersion": "2024-11-05", "capabilities": {},
                          "serverInfo": {"name": "fake", "version": "1"}}})
@@ -526,6 +534,20 @@ class TestClientFailureModes:
         finally:
             await client.close()
 
+    async def test_server_death_during_initialize_raises_connection_error(
+        self, server_script: Path
+    ) -> None:
+        # The exception surface a dying stdio child raises out of the
+        # handshake: initialize's ConnectionError, the counterpart of the
+        # mid-request crash above — the class discover() must answer.
+        client = MCPClient(_command(server_script, "die_init"))
+        await client.start(SubprocessSandbox())
+        try:
+            with pytest.raises(ConnectionError):
+                await client.initialize()
+        finally:
+            await client.close()
+
     async def test_malformed_json_line_is_skipped(self, server_script: Path) -> None:
         client = MCPClient(_command(server_script, "malformed"))
         await client.start(SubprocessSandbox())
@@ -673,6 +695,23 @@ class TestHandshakeBudget:
         monkeypatch.setattr(mcp_module, "_DEFAULT_TIMEOUT", 0.4)
         adapter = McpServerAdapter(
             _command(server_script, "slow_init", "2.0"), sandbox=SubprocessSandbox()
+        )
+        assert await adapter.discover() == []
+
+    async def test_discover_connection_error_is_a_miss_not_a_crash(
+        self, server_script: Path
+    ) -> None:
+        """A server that dies during initialize yields an empty catalogue, not a raise.
+
+        The timeout path answers a slow-starting server with ``[]``; the same
+        failure class on its dying-server surface — the transport's
+        ``ConnectionError`` — used to escape ``discover()`` instead, and
+        callers drive discovery unshielded (``paa.chat.extensions``). The
+        handshake's two failure surfaces now get the same answer: a warning
+        and an empty catalogue.
+        """
+        adapter = McpServerAdapter(
+            _command(server_script, "die_init"), sandbox=SubprocessSandbox()
         )
         assert await adapter.discover() == []
 
