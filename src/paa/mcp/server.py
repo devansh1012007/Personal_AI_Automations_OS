@@ -983,13 +983,13 @@ class MCPServer:
             ))
             signal_id: str | None = None
         else:
-            signal = await self._signals.record(
+            recorded = await self._signals.record(
                 CHAT_CHANNEL,
                 payload,
                 external_id=f"{session_id}:{call_id}:mcp",
             )
-            signal_id = signal.id
-            result = await self._creator.process_signal(signal.id)
+            signal_id = recorded.signal.id
+            result = await self._creator.process_signal(recorded.signal.id)
         await ChatSessionJournal(self._ledger, session_id).signal_extracted(
             turn_id=call_id,
             signal_id=signal_id or f"ephemeral:{call_id}:mcp",

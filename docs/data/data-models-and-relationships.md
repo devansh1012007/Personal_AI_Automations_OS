@@ -199,7 +199,7 @@ last_queried_at, superseded_by. Facts are **never overwritten** — new
 information supersedes old (`facts.py` docstring). `Entity`: id, class,
 canonical_name, aliases, importance, confidence, attributes, timestamps.
 
-### `Signal` (`storage/coldlake/signals.py:71`)
+### `Signal` (`storage/coldlake/signals.py:85`)
 Frozen pydantic: id, received_at, channel, external_id, raw_payload,
 content_hash, blob_uri, sync_status, processed_at, error_detail.
 

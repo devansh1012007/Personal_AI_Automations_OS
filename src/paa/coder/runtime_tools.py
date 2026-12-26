@@ -571,7 +571,7 @@ class _RememberFact(_RuntimeTool):
 
         repo = self._signal_repo()
         external_id = _external_id(text)
-        signal = await repo.record(_CODER_CHANNEL, dumps(text), external_id=external_id)
+        signal = (await repo.record(_CODER_CHANNEL, dumps(text), external_id=external_id)).signal
 
         if signal.sync_status == "unprocessed" and await self._claim(signal.id):
             # We own the row. The creator's commit flips it to 'processed' in
