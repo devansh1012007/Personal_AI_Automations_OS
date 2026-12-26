@@ -790,7 +790,7 @@ class McpServerAdapter(SkillAdapter):
                     second=tool.get("name"),
                 )
                 continue
-            claimed[contract.skill_name] = tool.get("name")
+            claimed[contract.skill_name] = str(tool.get("name"))
             missing = contract.missing_permissions(granted)
             if missing:
                 log.warning(
