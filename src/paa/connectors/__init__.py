@@ -2,9 +2,11 @@
 
 The registry (:mod:`paa.connectors.manifest`) is declarative vocabulary
 only: four v0 rows (calendar-read, drive-read, gmail-read, gmail-draft),
-validated at registration. It carries no dispatch logic, no credential
-material, and no ledger — the manifest's ``requires_broker`` flag is what
-routes a dispatch through :mod:`paa.credentials` for its scoped release.
+validated at registration and frozen when the module's import ends —
+read-only by the declared ``read_only`` field, not by the id's ``-read``
+naming convention. It carries no dispatch logic, no credential material,
+and no ledger — the manifest's ``requires_broker`` flag is what routes
+a dispatch through :mod:`paa.credentials` for its scoped release.
 """
 
 from __future__ import annotations
