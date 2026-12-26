@@ -228,3 +228,64 @@ class TestTheCoverageBinaryIsUntracked:
             f".coverage is still tracked: {probe.stdout.strip()!r} — the 122,880-byte "
             "SQLite artifact swept in by e000368 must stay out of the index"
         )
+
+
+# Issue #288: the full gate-log output under docs/agent-ops/ is generated
+# run-trail evidence, never source — a 10 KB log
+# (20261215-p1-make-undo-real/gates/gate-p1-w1-3-full.log) was committed to
+# the archive with nothing in CI, tests or docs reading it, while its
+# written gate report (gates/gate-w1-3.md) stayed. The rider ignores
+# *.log under the run trails (archive and live alike) without a blanket
+# repo-wide *.log that would swallow source-adjacent logs elsewhere.
+GATE_LOG_PATTERN = "docs/agent-ops/**/*.log"
+GATE_LOG_MUST_IGNORE = (
+    # The historical offender's exact shape, and the same failure in a live
+    # (non-archive) run trail: ``**`` spans zero or more directories, so both
+    # depths answer to the one pattern.
+    "docs/agent-ops/archive/20261215-p1-make-undo-real/gates/gate-p1-w1-3-full.log",
+    "docs/agent-ops/20261226-live-run/gates/gate-full.log",
+    "docs/agent-ops/gates/gate-full.log",
+)
+
+
+class TestTheGateLogRider:
+    """Issue #288's pattern is present, ignores gate logs, and spares reports."""
+
+    def test_the_gate_log_pattern_is_present(self) -> None:
+        assert GATE_LOG_PATTERN in _gitignore_patterns(), (
+            f".gitignore lost the #288 gate-log pattern {GATE_LOG_PATTERN!r}"
+        )
+
+    @pytest.mark.parametrize("path", GATE_LOG_MUST_IGNORE)
+    def test_a_gate_log_path_is_ignored(self, tmp_path: Path, path: str) -> None:
+        repo = _scratch_repo(tmp_path)
+        probe = _git("check-ignore", "-q", "--", path, cwd=repo)
+        assert probe.returncode == 0, (
+            f"{path!r} is not ignored by the repo's .gitignore "
+            f"(exit {probe.returncode}, stderr: {probe.stderr!r})"
+        )
+
+    def test_a_written_gate_report_is_not_swallowed(self, tmp_path: Path) -> None:
+        # The over-broad guard: the run trail's *written* evidence (the
+        # gate report) must stay trackable — an accidental `docs/agent-ops/**`
+        # or `*.log`-adjacent broadening would silently bar it.
+        repo = _scratch_repo(tmp_path)
+        probe = _git(
+            "check-ignore",
+            "-q",
+            "--",
+            "docs/agent-ops/archive/20261215-p1-make-undo-real/gates/gate-w1-3.md",
+            cwd=repo,
+        )
+        assert probe.returncode == 1, (
+            "the written gate report (gates/gate-w1-3.md) is ignored — the #288 "
+            f"pattern grew over run-trail evidence (exit {probe.returncode})"
+        )
+
+    def test_no_log_is_tracked_under_the_run_trails(self) -> None:
+        probe = _git("ls-files", "--", "docs/agent-ops", cwd=REPO_ROOT)
+        logs = [line for line in probe.stdout.splitlines() if line.endswith(".log")]
+        assert not logs, (
+            f"gate-log files are tracked under docs/agent-ops: {logs!r} — the #288 "
+            "untrack removed the one committed log; these must not return"
+        )
