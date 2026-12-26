@@ -821,7 +821,7 @@ class TestRememberFactColdLake:
         tool = tools["remember_fact"]
         repo = tool._signal_repo()
         text = "Project Alpha is active"
-        signal = await repo.record("coder", dumps(text), external_id=_external_id(text))
+        signal = (await repo.record("coder", dumps(text), external_id=_external_id(text))).signal
 
         assert await tool._claim(signal.id) is True
 

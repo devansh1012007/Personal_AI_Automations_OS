@@ -76,7 +76,7 @@ scheme (which made retries impossible under a UNIQUE constraint).
 
 ### Creation
 `MemoryCreator.run_batch()` (`memory/creator.py`) claims unprocessed signals
-(`SignalRepository.claim_unprocessed`, `signals.py:212`) and writes entities
+(`SignalRepository.claim_unprocessed`, `signals.py:292`) and writes entities
 Facts are **never overwritten**: `add_fact` appends a new version — an exact
 duplicate collapses into the live row it repeats instead (issue #141) — and
 `supersede` links `old → new` (`memory/facts.py:1172`, refuses cycles). The
@@ -215,7 +215,7 @@ Daemon ingestion loop (`daemon.py:160`) → `MemoryCreator.run_batch()` claims
 ### Retention
 No explicit TTL or archival policy for signals found in code. `sync_status`
 tracks `unprocessed`/`processing`/`processed`/`malformed`/`quarantined`
-(`storage/coldlake/signals.py:63`).
+(`storage/coldlake/signals.py:73`).
 
 ## 6. Queue message lifecycle
 
