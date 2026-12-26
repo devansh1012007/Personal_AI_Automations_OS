@@ -320,11 +320,11 @@ a broken image.
 
 ## Known-stale references (don't chase these)
 
-- `docs/adr/README.md` indexes ADRs 0001–0056 (0048/0049 are number gaps: no row, no
-  file); ADR-0057 (the repository policy file) exists on disk with its index row still
-  to be added. The early numbers' **index-only** pattern is a P0-era artifact — every
-  indexed ADR (0036–0056) has a body — so the ROADMAP's cross-cutting *Docs* item
-  is down to that one row.
+- `docs/adr/README.md` indexes ADRs 0001–0064 except 0027 (reserved) and 0048/0049
+  (number gaps: no row, no file). The early numbers' **index-only** pattern is a
+  P0-era artifact — every indexed ADR since 0036 has a body on disk — and
+  `tests/conventions/test_adr_index.py` keeps the index and the tree in step, so
+  the ROADMAP's cross-cutting *Docs* item is down to those fifteen early rows.
 - `README.md`'s paths are POSIX since the W9A round, and its build-status counts were
   reconciled against a measured collection (2026-12-15) — the generated block stays the total's authority.
 - `src/paa/agents/specialists/` holds the `coding` pilot specialist (ADR-0041); the others are not built.
