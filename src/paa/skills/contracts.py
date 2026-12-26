@@ -501,7 +501,8 @@ class SkillInvocation(BaseModel):
 
     env_allowlist: tuple[str, ...] = ()
     """Secret names the skill may resolve via the broker; an absent or empty
-    allowlist resolves nothing (fail closed). Names, never values — see :mod:`paa.skills.secrets`."""
+    allowlist resolves nothing (fail closed). Names, never values — see
+    :mod:`paa.skills.secrets`."""
 
     @field_validator("target")
     @classmethod
