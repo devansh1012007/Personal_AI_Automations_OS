@@ -161,7 +161,7 @@ Degradation impact:
 - No vector → context gatherer semantic search returns `[]` (`context_agents.py:263-267`).
 - No graph → graph neighbours returns `[]` (`context_agents.py:412-422`).
 - No queue → orchestrator submit skips enqueue (`src/paa/agents/orchestrator.py:300`); daemon dispatch sleeps (`daemon.py:182`).
-- No S3 → cold lake uses local CAS (`storage/coldlake/__init__.py:68`).
+- No S3 → cold lake uses local CAS (`storage/coldlake/__init__.py:70`).
 
 ## 8. Consistency and parity
 
