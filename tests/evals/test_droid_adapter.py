@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from paa.evals.harnesses import DROID, get_adapter
+from tests.evals.conftest import src_on_path
 
 _PY = sys.executable
 
@@ -138,6 +139,43 @@ class TestTheLauncherContract:
         proc = _launch(droid_stub, tmp_path, run_dir=tmp_path, rng=">=2.0.0,<3.0.0")
         assert proc.returncode == 2
         assert "outside the declared range" in proc.stderr
+
+    def test_the_boundary_resolves_a_relative_bin_seam_absolute(
+        self, droid_stub: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#262: the launcher re-reads the seam from the workspace jail — a
+        different cwd than the one the adapter validated it from — so the
+        adapter's child env carries it resolved absolute. The stub exists
+        only in the parent cwd; before the fix this run died on "no droid
+        binary" even though the factory had accepted the override."""
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("PAA_EVAL_HARNESS_BIN", droid_stub.name)
+        assert not (workspace / droid_stub.name).exists()
+        env = dict(DROID.child_env(_scratch_task(), workspace))
+        env["PAA_RECORD_RUN_DIR"] = str(tmp_path)
+        env["PYTHONPATH"] = src_on_path()["PYTHONPATH"]
+        env["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")
+        assert Path(env["PAA_EVAL_HARNESS_BIN"]).is_absolute()
+        from paa.evals.harnesses import _harness_script
+
+        proc = subprocess.run(
+            [_PY, "-u", str(_harness_script("droid.py"))],
+            cwd=workspace,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert "no droid binary" not in proc.stderr
+        import json
+
+        witness = tmp_path / "stub-argv.txt"
+        seen = json.loads(witness.read_text(encoding="utf-8"))
+        assert seen["argv"][0] == "exec"
 
     def test_the_exec_handoff_is_positional_and_carries_the_byok_door(
         self, droid_stub: Path, tmp_path: Path

@@ -470,6 +470,23 @@ def _resolve_harness_bin() -> str | None:
     return shutil.which(_CLAUDE_BINARY_NAME)  # VF-1 ASSUMED
 
 
+def _resolved_harness_bin_override() -> str | None:
+    """``PAA_EVAL_HARNESS_BIN`` resolved absolute against THIS cwd (#262).
+
+    The command factories validate the override from the parent process's
+    working directory, but the launchers re-read it after the sandbox has
+    chdir'd into the workspace jail — a relative value that passed the
+    first check points somewhere else there and dies as a misleading
+    "binary not found". The adapter boundary therefore resolves it BEFORE
+    forwarding: the child always receives an absolute path, so both
+    validations see the same file.
+    """
+    override = os.environ.get("PAA_EVAL_HARNESS_BIN", "")
+    if not override:
+        return None
+    return str(Path(override).resolve())
+
+
 def _claude_command(task: EvalTask, workspace: Path) -> tuple[str, ...]:
     """The claude-code command factory: launcher script, cheaply refused.
 
@@ -506,6 +523,10 @@ def _claude_child_env(task: EvalTask, workspace: Path) -> dict[str, str]:
     for name in CLAUDE_CODE.env_allowlist:
         if name in os.environ:
             env[name] = os.environ[name]
+    # #262: the bin seam crosses absolute — the launcher re-reads it from
+    # the workspace jail, a different cwd than this validation's.
+    if (bin_override := _resolved_harness_bin_override()) is not None:
+        env["PAA_EVAL_HARNESS_BIN"] = bin_override
     leaked = RESERVED_CHILD_ENV.intersection(env)
     if leaked:
         raise EvalError(
@@ -546,6 +567,10 @@ def _droid_child_env(task: EvalTask, workspace: Path) -> dict[str, str]:
     for name in DROID.env_allowlist:
         if name in os.environ:
             env[name] = os.environ[name]
+    # #262: the bin seam crosses absolute — the launcher re-reads it from
+    # the workspace jail, a different cwd than this validation's.
+    if (bin_override := _resolved_harness_bin_override()) is not None:
+        env["PAA_EVAL_HARNESS_BIN"] = bin_override
     leaked = RESERVED_CHILD_ENV.intersection(env)
     if leaked:
         raise EvalError(
@@ -688,6 +713,10 @@ def _opencode_child_env(task: EvalTask, workspace: Path) -> dict[str, str]:
     for name in OPENCODE.env_allowlist:
         if name in os.environ:
             env[name] = os.environ[name]
+    # #262: the bin seam crosses absolute — the launcher re-reads it from
+    # the workspace jail, a different cwd than this validation's.
+    if (bin_override := _resolved_harness_bin_override()) is not None:
+        env["PAA_EVAL_HARNESS_BIN"] = bin_override
     leaked = RESERVED_CHILD_ENV.intersection(env)
     if leaked:
         raise EvalError(
