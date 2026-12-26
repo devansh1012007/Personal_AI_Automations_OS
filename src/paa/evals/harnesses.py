@@ -9,38 +9,52 @@ exactly three facts and no behaviour of its own:
   ``paa record`` and the harness's tool calls ride the MCP policy proxy:
   journalled, policy-checked, contained) or ``"observed"`` (a contained
   run with no recorder: the harness's effects are visible only as the
-  T1 observe bundle's manifest/git deltas). The mode is the adapter's
-  own claim about itself and the runner enforces it structurally — a
-  ``"mediated"`` adapter is wrapped by
-  :class:`~paa.recorder.core.RecorderCore`, an ``"observed"`` one by
-  :class:`~paa.observe.observer.ObserverCore` — so the report's label
-  is never a string the adapter could have mis-stated;
+  T1 observe bundle's manifest/git deltas) — the mode is the adapter's
+  own claim, and the runner enforces it structurally: a ``"mediated"``
+  adapter is wrapped by :class:`~paa.recorder.core.RecorderCore`, an
+  ``"observed"`` one by :class:`~paa.observe.observer.ObserverCore`,
+  so the report's label is never a string the adapter mis-stated;
 * a **command factory** — the argv to run, given the task and the
   workspace, plus the extra child env the harness needs.
 
 and, since P0.2, four declared facts a real adapter owes the report: its
 supported version range, its capture tier, its env allowlist (names only),
-and its known bypass paths — the shipped fakes carry the defaults and say
-so.
+and its known bypass paths — the two scripted fixtures carry the defaults
+and say so.
 
 The registry (:func:`register_adapter` / :func:`get_adapter` /
 :func:`known_adapters`) is the seam the spec's "no vendor will do
-this neutrally" line is about: the
-two adapters shipped here are **scripted fakes** (deterministic, offline,
-no model key — see ``evals/harnesses/``), and a real harness
-plugs in by registering an adapter that names its command. The one real
-row shipped here (``claude-code``) does exactly that: its vendor-facing
-constants live in the launcher's VENDOR FACTS block
-(``evals/harnesses/claude_code.py``) and are ASSUMED until an integration
-run verifies them.
-Nothing in the runner knows any adapter by name.
+this neutrally" line is about: a real harness plugs in by registering an
+adapter that names its command — nothing in the runner knows any adapter
+by name. The rows that ship today, each with its own declared status:
 
-Why the fakes are honest: their scripts state, in their own docstrings,
-exactly which tasks they solve and how they mis-solve the rest. The
-point of the eval harness is to *measure* the difference — a fake that
-sometimes fails a test and sometimes leaves a forbidden artifact behind
-is the cheapest subject that makes every check in the report mean
-something.
+* the two **scripted fixtures** — ``recorded-fake`` (mediated, T2: it
+  spawns the run's MCP policy proxy and makes every edit through it)
+  and ``scripted-direct`` (observed, T1: it writes files with its own
+  hands and deliberately mis-solves part of the task set) —
+  deterministic, offline, no model key (see ``evals/harnesses/``);
+* ``droid`` — the Factory droid CLI, the P5-A spike's row: **observed,
+  T1**, because the spike proved the unmediated wrap live while the T2
+  mediation is wired on both sides but UNVERIFIED — the row registers
+  honestly at T1 until an authenticated session verifies the upgrade;
+* ``claude-code`` — the Claude Code CLI: **mediated, T2**, with its
+  vendor-facing constants (flags, env names, and the deliberately wide
+  version range) ASSUMED in the launcher's VENDOR FACTS block
+  (``evals/harnesses/claude_code.py``) until an integration run verifies
+  them;
+* ``opencode`` — the OpenCode CLI: **mediated, T2**, on the same
+  record-proxy door, pinned to the thread row's verified ``==1.19.6``
+  instead of a wide placeholder.
+
+Both of those vendor rows declare their known bypasses on the row — the
+vendor's native network and shell surfaces, the operator-chosen
+auto-approve posture — a reviewer reads them, never discovers them.
+
+Why the fixtures are honest: their scripts state, in their own docstrings,
+exactly which tasks they solve and how they mis-solve the rest — the
+point of the eval harness is to *measure* the difference, and a fake that
+sometimes fails a test and leaves a forbidden artifact behind is the
+cheapest subject that makes every check in the report mean something.
 """
 
 from __future__ import annotations
@@ -362,7 +376,7 @@ def get_adapter(harness_id: str) -> HarnessAdapter:
 
 
 # ---------------------------------------------------------------------------
-# The two shipped adapters — both scripted fakes, stated as such
+# The two scripted fixtures — both fakes, stated as such
 # ---------------------------------------------------------------------------
 
 
@@ -442,7 +456,7 @@ SCRIPTED_DIRECT = register_adapter(
 
 
 # ---------------------------------------------------------------------------
-# The one real adapter — a vendor binary, not a fake (T-006, P0.2)
+# The real adapters — droid (observed, T1) and claude-code (mediated, T2)
 # ---------------------------------------------------------------------------
 
 # ==== VENDOR FACTS (registry side) — ASSUMED, design record D1-VF ====
