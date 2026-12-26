@@ -172,6 +172,150 @@ class TestReadCap:
         assert len(served.content) == MAX_READ_BYTES
 
 
+class TestOffsetPaging:
+    """Read by byte offset with a continuation cursor (issue #285).
+
+    The 64 KB cap is per *call*, not per file: ``offset`` moves the read
+    window forward from byte 0, and a truncated window carries
+    ``next_offset`` — the offset the next call passes to continue. A
+    ``line``/``limit`` window past the old cap is reachable by paging to the
+    window that holds it, and the cursor is character-aligned, so walking
+    the windows reassembles the file exactly.
+    """
+
+    async def test_a_window_past_the_cap_serves_real_content_and_the_cursor(
+        self, tmp_path: Path
+    ) -> None:
+        payload = "a" * MAX_READ_BYTES + "b" * (MAX_READ_BYTES + 5)
+        (tmp_path / "big.txt").write_text(payload)
+        served = read_scoped_text_file(
+            tmp_path, str(tmp_path / "big.txt"), offset=MAX_READ_BYTES
+        )
+        assert served.content == "b" * MAX_READ_BYTES
+        assert served.truncated is True
+        assert served.next_offset == 2 * MAX_READ_BYTES
+
+    async def test_the_last_window_is_untruncated_and_carries_no_cursor(
+        self, tmp_path: Path
+    ) -> None:
+        payload = "a" * MAX_READ_BYTES + "b" * 10
+        (tmp_path / "big.txt").write_text(payload)
+        served = read_scoped_text_file(
+            tmp_path, str(tmp_path / "big.txt"), offset=MAX_READ_BYTES
+        )
+        assert served.content == "b" * 10
+        assert served.truncated is False
+        assert served.next_offset is None
+
+    async def test_a_line_window_past_the_cap_returns_real_content(
+        self, tmp_path: Path
+    ) -> None:
+        # 1024-byte lines: the cap holds exactly 64 of them, so every line
+        # from 65 on lives past the cap — reachable only through a paged
+        # window. Before issue #285 such a line was an unexplained "".
+        line = "x" * 1023 + "\n"
+        payload = line * 130  # 133120 bytes ≈ two windows
+        (tmp_path / "lines.txt").write_text(payload)
+        first = read_scoped_text_file(tmp_path, str(tmp_path / "lines.txt"))
+        assert first.truncated is True
+        assert first.next_offset == MAX_READ_BYTES
+        second = read_scoped_text_file(
+            tmp_path,
+            str(tmp_path / "lines.txt"),
+            offset=first.next_offset,
+            line=2,
+            limit=1,
+        )
+        # Window two starts at file line 65, so its line 2 is file line 66 —
+        # real content, equal to what slicing the whole file would give.
+        assert second.content == payload.split("\n")[65]
+
+    async def test_paging_with_the_cursor_walks_the_whole_file(self, tmp_path: Path) -> None:
+        # Three-byte characters throughout, so both window boundaries land
+        # inside multi-byte characters: the walk still has to reassemble the
+        # file exactly, which is what the cursor's step back guarantees.
+        unit = "語" * 16 + "\n"  # 49 bytes per line
+        text = unit * 3000  # 147000 bytes ≈ 2.2 windows
+        (tmp_path / "cjk.txt").write_text(text)
+        walked: list[str] = []
+        offset: int | None = None
+        calls = 0
+        while True:
+            served = read_scoped_text_file(
+                tmp_path, str(tmp_path / "cjk.txt"), offset=offset
+            )
+            calls += 1
+            walked.append(served.content)
+            if not served.truncated:
+                break
+            assert served.next_offset is not None
+            assert served.next_offset > (offset or 0)  # paging always moves forward
+            offset = served.next_offset
+        assert calls == 3
+        assert "".join(walked) == text
+
+    async def test_the_cursor_steps_back_over_a_split_character(
+        self, tmp_path: Path
+    ) -> None:
+        # Byte MAX_READ_BYTES - 1 is the lead byte of a two-byte é; the first
+        # window ends inside it, so the cursor steps back one byte and the
+        # NEXT window decodes the é whole at its start instead of refusing.
+        text = "a" * (MAX_READ_BYTES - 1) + "é" * 64
+        (tmp_path / "split.txt").write_bytes(text.encode("utf-8"))
+        first = read_scoped_text_file(tmp_path, str(tmp_path / "split.txt"))
+        assert first.truncated is True
+        assert first.next_offset == MAX_READ_BYTES - 1
+        second = read_scoped_text_file(
+            tmp_path, str(tmp_path / "split.txt"), offset=first.next_offset
+        )
+        assert second.content == "é" * 64
+        assert second.truncated is False
+
+    async def test_an_offset_past_eof_serves_empty_untruncated_content(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "tiny.txt").write_text("tiny")
+        served = read_scoped_text_file(
+            tmp_path, str(tmp_path / "tiny.txt"), offset=10_000
+        )
+        assert served.content == ""
+        assert served.truncated is False
+        assert served.next_offset is None
+
+    async def test_an_offset_that_splits_a_character_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        # é is two bytes; offset 1 lands on its trailing byte, which a fresh
+        # decoder must refuse — page with the cursor instead (it is always
+        # character-aligned).
+        (tmp_path / "accent.txt").write_bytes(("é" * 32 + "tail").encode("utf-8"))
+        with pytest.raises(wire.AcpError) as raised:
+            read_scoped_text_file(tmp_path, str(tmp_path / "accent.txt"), offset=1)
+        assert raised.value.code == wire.INVALID_PARAMS
+        assert "not valid UTF-8" in raised.value.message
+
+    async def test_a_bad_offset_is_invalid_params(self, tmp_path: Path) -> None:
+        (tmp_path / "lines.txt").write_text("one")
+        for bad in (-1, "65536", 1.5, True):
+            with pytest.raises(wire.AcpError) as raised:
+                read_scoped_text_file(
+                    tmp_path, str(tmp_path / "lines.txt"), offset=bad
+                )
+            assert raised.value.code == wire.INVALID_PARAMS
+
+    async def test_no_offset_is_the_byte_zero_window(self, tmp_path: Path) -> None:
+        """Backward compatibility: no ``offset`` means byte 0, byte for byte."""
+        payload = "a" * (2 * MAX_READ_BYTES)
+        (tmp_path / "big.txt").write_text(payload)
+        default = read_scoped_text_file(tmp_path, str(tmp_path / "big.txt"))
+        explicit = read_scoped_text_file(
+            tmp_path, str(tmp_path / "big.txt"), offset=0
+        )
+        assert explicit.content == default.content == "a" * MAX_READ_BYTES
+        assert explicit.truncated == default.truncated is True
+        assert explicit.next_offset == default.next_offset == MAX_READ_BYTES
+
+
 class TestCappedSliceDecode:
     """The cap boundary must not turn a valid UTF-8 file into "binary".
 
