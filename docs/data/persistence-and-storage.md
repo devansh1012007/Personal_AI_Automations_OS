@@ -66,20 +66,23 @@ Immutable, zstd-compressed, deduplicating blob store on the local filesystem.
 Configuration: `StorageSettings.cold_lake_path` (default `~/.paa/cold_lake`),
 `StorageSettings.zstd_level` (default 3, range 1–22).
 
-### `SignalRepository` (`signals.py:99`)
+### `SignalRepository` (`signals.py:144`)
 Write-once intake for raw external events:
-- Idempotent on `(channel, external_id)`; a pre-existing row returns the
-  incumbent via the `duplicate` flag (`api/app.py:256`).
+- Idempotent on `(channel, external_id)`; `record()` returns a
+  `SignalRecordResult` whose `created` flag reports insert-winner vs
+  incumbent atomically — the API derives its `duplicate` flag as
+  `not created` (`api/app.py:358`), so racing redeliveries cannot both
+  answer "new" (#292).
 - Oversized payloads (> `DEFAULT_INLINE_THRESHOLD_BYTES = 65536`) offloaded to
   CAS with a `cas://` stub in `raw_payload`.
 - `record()` validates UTF-8/JSON before INSERT (`StorageError` on invalid;
-  `storage/coldlake/signals.py:410`).
+  `storage/coldlake/signals.py:591`).
 - `claim_unprocessed(limit)` atomically claims + flips status to `processing`
-  (`signals.py:209`).
+  (`signals.py:292`).
 - Status transitions: `mark_processed`, `mark_malformed`, `mark_quarantined`,
   `release` (back to `unprocessed` only if currently `processing`).
 
-Consumers: API `POST /signals` (`api/app.py:175`), daemon ingestion loop
+Consumers: API `POST /signals` (`api/app.py:327`), daemon ingestion loop
 (`daemon.py:239` → `MemoryCreator`).
 
 ## 3. Vector — `src/paa/storage/vector/`
