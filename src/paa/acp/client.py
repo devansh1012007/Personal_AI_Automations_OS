@@ -608,7 +608,9 @@ class AcpClient:
         if self._workspace is None:  # pragma: no cover - start() gates every path here
             raise AcpError(INTERNAL_ERROR, "the client has no workspace to read from")
         arguments = {
-            key: params[key] for key in ("path", "line", "limit") if params.get(key) is not None
+            key: params[key]
+            for key in ("path", "line", "limit", "offset")
+            if params.get(key) is not None
         }
         ctx = ToolCtx(
             session_id=_journal_session_id(params),
@@ -627,6 +629,7 @@ class AcpClient:
                 params.get("path"),
                 line=params.get("line"),
                 limit=params.get("limit"),
+                offset=params.get("offset"),
             )
         except AcpError as exc:
             if journal is not None:
@@ -643,9 +646,15 @@ class AcpClient:
             # The mirror of the server front's own marker (``_handle_fs_read``):
             # ACP's result carries only ``content``, so a capped read is marked
             # on ``_meta`` — the protocol's extensibility slot — never silent.
-            # An agent that believes a 64 KB prefix is the whole file is the
-            # exact cross-front drift fs.py's docstring warns about.
-            result["_meta"] = {"truncated": True}
+            # The ``nextOffset`` cursor beside it is the paging half of the
+            # same marker (issue #285): the offset the agent passes back as
+            # ``offset`` to read past the 64 KB cap. An agent that believes a
+            # 64 KB prefix is the whole file is the exact cross-front drift
+            # fs.py's docstring warns about.
+            meta: dict[str, Any] = {"truncated": True}
+            if served.next_offset is not None:
+                meta["nextOffset"] = served.next_offset
+            result["_meta"] = meta
         return result_response(request_id, result)
 
     def _journal_for(self, ctx: ToolCtx) -> LedgerToolJournal | None:
