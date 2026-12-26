@@ -26,7 +26,10 @@ exactly as :class:`paa.skills.adapters.mcp.MCPClient` does: a line beginning
 ``Content-Length:`` switches that message to LSP-style header framing, and
 anything else is treated as one whole-line JSON object — so a client
 configured for either framing works, while everything this server emits is
-NDJSON.
+NDJSON. A line over the reader's 64 KiB limit is discarded whole — tail
+included, across whichever chunks carry it — so one oversized frame can
+neither end the session nor smuggle its remainder back in as a request
+(#276).
 
 JSON-RPC error codes
 --------------------
@@ -250,19 +253,14 @@ async def read_frame(reader: asyncio.StreamReader) -> str | None:
     a line beginning ``Content-Length:`` switches to header framing (drain the
     remaining headers to the blank separator line, then read exactly that many
     bytes); anything else is one NDJSON line. Blank lines are skipped, so a
-    peer that terminates lines over-eagerly cannot inject empty requests.
+    peer that terminates lines over-eagerly cannot inject empty requests. A
+    line over the reader's 64 KiB limit is discarded whole by :func:`_read_line`
+    — tail included, however many later chunks carry it — so one oversized
+    frame neither ends the connection nor leaks its remainder back as a fresh
+    request (#276).
     """
     while True:
-        try:
-            line = await reader.readline()
-        except ValueError:
-            # The reader's 64 KiB line limit overflowed: one frame too large
-            # for the StreamReader. readline() already discarded the buffered
-            # chunk (through its newline when the separator was reached, else
-            # cleared to drain the remainder), so skipping on resyncs the
-            # stream at the next line boundary — one oversized frame must not
-            # end the connection, the serve loop's own resilience contract.
-            continue
+        line = await _read_line(reader)
         if not line:
             return None  # EOF: the client closed the pipe (cleanly or by crash)
         text = line.decode("utf-8", errors="replace").strip()
@@ -271,6 +269,76 @@ async def read_frame(reader: asyncio.StreamReader) -> str | None:
         if text.lower().startswith("content-length:"):
             return await _read_content_length(reader, text)
         return text
+
+
+async def _read_line(reader: asyncio.StreamReader) -> bytes | None:
+    """One newline-terminated line, with oversized lines discarded whole (#276).
+
+    Returns ``None`` at end of stream. ``readline`` cannot promise that discard:
+    when its separator was already buffered it removes the overrun through
+    its newline and the stream resyncs at the next line boundary, but when the
+    separator is *not* yet buffered it clears the buffer — and clearing drains
+    nothing that arrives after it, so the oversized line's tail used to come
+    back as a fresh message (and, with JSON-whitespace padding, as a
+    dispatchable request). The line is therefore read with
+    :meth:`~asyncio.StreamReader.readuntil`, whose
+    :class:`~asyncio.LimitOverrunError` carries exactly how far the overrun
+    reached: the discard consumes through the newline when the overrun already
+    found it, and otherwise stays in discard mode — skipping every byte until
+    the next newline, whichever later chunk carries it — so no byte of an
+    oversized line is ever returned as a line. The next returned line is
+    always the next line-framed message, and a truncated final line at EOF
+    is served as-is, exactly what ``readline`` yields there.
+
+    Readers without ``readuntil`` (the recorder proxy's guard wrapper) keep
+    ``readline``'s own overflow semantics unchanged — that wrapper owns the
+    overrun policy on its door.
+    """
+    if not hasattr(reader, "readuntil"):
+        while True:
+            try:
+                return await reader.readline()
+            except ValueError:
+                # readline's own overrun cleanup: it removed the overrun
+                # through its newline when the separator was buffered, else
+                # cleared the buffer.
+                continue
+    discarding = False  # inside an oversized line: skip through its newline
+    while True:
+        try:
+            line = await reader.readuntil(b"\n")
+        except asyncio.LimitOverrunError as exc:
+            # The reader's 64 KiB line limit overflowed; readuntil left the
+            # bytes buffered, so consume them here. When the overrun's
+            # separator was already found — or the very next inbound byte
+            # turns out to be the newline — the discard ends at the newline
+            # and the stream is resynced at the next line boundary: one
+            # oversized frame must not end the connection, the serve loop's
+            # own resilience contract. Otherwise only a prefix was consumed
+            # and the oversized line's tail is still inbound (#276): stay in
+            # discard mode and let the loop below skip it through the
+            # newline, even when that newline arrives in a later chunk.
+            try:
+                discarded = await reader.readexactly(exc.consumed + 1)
+            except asyncio.IncompleteReadError:
+                return None  # the stream died inside the oversized line
+            discarding = not discarded.endswith(b"\n")
+            continue
+        except asyncio.IncompleteReadError as exc:
+            # EOF. A non-empty partial is the truncated final line — served
+            # as-is, as readline serves it — unless it is the oversized
+            # line's discarded tail, which never leaves this function.
+            if discarding or not exc.partial:
+                return None
+            return exc.partial
+        if discarding:
+            # The oversized line's tail: readuntil returned it only because
+            # it fits the limit, not because it is a fresh message. It ends
+            # at the oversized line's own newline, so the discard is
+            # complete and framing resumes at the next byte.
+            discarding = False
+            continue
+        return line
 
 
 async def _read_content_length(
@@ -296,16 +364,11 @@ async def _read_content_length(
         # (``if length < 0: ... return ""``), so the server keeps the same
         # parity: skip the block, keep the loop alive.
         return ""
+    # The header drain rides the same oversized-line discard: an oversized
+    # header line is dropped whole, and the drain still reaches the block's
+    # blank separator — one bad header must not end the session.
     while True:
-        try:
-            extra = await reader.readline()
-        except ValueError:
-            # The drain itself can hit the reader's 64 KiB line limit (an
-            # oversized header *inside* the block). readline has already
-            # discarded the overlong chunk through its line boundary, so
-            # resuming at the next line still consumes the block to its
-            # blank separator — one bad header must not end the session.
-            continue
+        extra = await _read_line(reader)
         if not extra or extra.strip() == b"":
             break
     try:
