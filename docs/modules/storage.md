@@ -46,7 +46,9 @@ Immutable zstd-compressed blobs addressed by SHA-256; hash-verified on read;
 atomic staging→rename; `put_stream` never materialises full payload.
 
 ### `coldlake/signals.py` — SignalRepository
-Idempotent on `(channel, external_id)`; oversized payloads offloaded to CAS;
+Idempotent on `(channel, external_id)` — `record()` returns the row plus a
+`created` flag decided by the same insert the unique index arbitrates
+(`SignalRecordResult`); oversized payloads offloaded to CAS;
 `claim_unprocessed` atomically claims + flips to `processing`.
 
 ### `vector/` — Qdrant embedded/server or numpy brute-force fallback.
@@ -60,7 +62,7 @@ DEGRADED/SHEDDING; 11 `StreamName`s; `ORCHESTRATOR_CORE` is control plane.
 |---|---|---|---|
 | `Database.connect()` | path | — | creates schema, opens connections |
 | `LedgerStore.append(event)` | `LedgerEvent` | sealed event | writes `system_state_ledger` + head |
-| `SignalRepository.record(channel, payload, external_id?)` | signal | `Signal` | writes `cold_lake_signals` (+ CAS blob) |
+| `SignalRepository.record(channel, payload, external_id?)` | signal | `SignalRecordResult` (`signal`, `created`) | writes `cold_lake_signals` (+ CAS blob) |
 | `ContentAddressedStore.put(data)` | bytes | `BlobRef` | writes blob file |
 | `get_vector_store(settings)` | settings | `VectorStore` | opens store on first op |
 | `get_queue(settings, db)` | settings + db | `MessageQueue` | shares ledger DB |
@@ -74,7 +76,7 @@ DEGRADED/SHEDDING; 11 `StreamName`s; `ORCHESTRATOR_CORE` is control plane.
 | `PolicyRiskAgent` → `Database` | policy rules SQL | Operator rules | `policy.py:273` |
 | `Context builders` → `Database` | facts SQL | Context candidates | `context_agents.py:144` |
 | `Memory/*` → `Database` | entities/facts SQL | Memory persistence | `memory/facts.py:373` |
-| `SignalRepository` → `Database` + `CAS` | signal row + blob | Signal intake | `storage/coldlake/signals.py:115` |
+| `SignalRepository` → `Database` + `CAS` | signal row + blob | Signal intake | `storage/coldlake/signals.py:144` |
 | `Observability runs` → `Database` | run rows | Execution traces | `runs.py` |
 | `Skills registry` → `Database` | skill rows | Skill catalog | `skills/registry.py:95` |
 | `Marketplace installer` → `Database` | package rows | Package registry | `src/paa/marketplace/installer.py:99` |

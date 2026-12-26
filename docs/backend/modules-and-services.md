@@ -207,8 +207,9 @@ mark_quarantined/release`.
 
 **Failure behavior:** Hash mismatch on `get` → `StorageError` (`cas.py:311`).
 Non-JSON/non-UTF-8 payload → `StorageError` before INSERT
-(`storage/coldlake/signals.py:410`). Idempotency race on `record()` re-fetches incumbent
-(`storage/coldlake/signals.py:142`).
+(`storage/coldlake/signals.py:591`). Idempotency race on `record()` re-fetches
+the incumbent and reports `created=False`
+(`storage/coldlake/signals.py:260`).
 
 ### `storage/vector/` — vector recall
 **Responsibility:** `get_vector_store(settings)` selects Qdrant (embedded or
