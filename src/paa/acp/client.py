@@ -51,6 +51,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Final
+from urllib.parse import quote
 
 import structlog
 
@@ -667,11 +668,15 @@ def _journal_session_id(params: dict[str, Any]) -> str:
     there makes the split ambiguous (the journal refuses it outright, and
     the ask would die as an internal error instead of being mediated), and
     two agents reusing one id would collapse their rows together. The id is
-    neutralised here so an agent string can never break or share the audit
-    namespace; the agent's own value stays visible on the wire, not in the
-    journal's key space.
+    percent-encoded — reversibly, with nothing left safe — so an agent
+    string can neither break nor share the audit namespace: the encoding
+    is injective (``a:b`` and ``a_b`` stay distinct keys, where a blind
+    ``_`` substitution folded them together) and no ``:`` survives it into
+    the discriminator. The agent's own value stays visible on the wire, not
+    in the journal's key space.
     """
-    return str(params.get("sessionId") or "acp").replace(":", "_")
+    raw = params.get("sessionId")
+    return quote(str(raw) if raw else "acp", safe="")
 
 
 def _select_permission_option(options: list[Any], *, allow: bool) -> tuple[str, str | None]:
@@ -713,14 +718,43 @@ def _outcome_sha256(payload: dict[str, Any]) -> str:
 
 
 def _result_of(reply: dict[str, Any], method: str) -> dict[str, Any]:
-    """The result object of a reply, raising the reply's error if any."""
+    """The result object of a reply, raising the reply's error if any.
+
+    The reply is an agent's field, read blind: its ``error`` may arrive as
+    any shape JSON allows — a bare string, a dict whose ``code`` is not a
+    number — and every malformed one still raises the typed
+    :class:`AcpError` this module's callers already catch, never the
+    ``AttributeError``/``ValueError`` of parsing it (see :func:`_error_of`).
+    """
     if "error" in reply:
-        error = reply["error"]
-        raise AcpError(
-            int(error.get("code", INTERNAL_ERROR)),
-            str(error.get("message", "agent error")),
-        )
+        raise _error_of(reply["error"])
     result = reply.get("result")
     if not isinstance(result, dict):
         raise AcpError(INTERNAL_ERROR, f"{method} returned no result object")
     return result
+
+
+def _error_of(error: Any) -> AcpError:
+    """One reply ``error`` member as an :class:`AcpError`, defensively.
+
+    A non-object error carries no members to read: it resolves to
+    ``INTERNAL_ERROR`` with the object's own text as the message — a bare
+    string is a whole failure statement a sloppy agent sent — or a
+    statement of the shape when it has no text. An object's ``code``
+    survives while it is an integer or int-like (a numeric string, a
+    float) and resolves to ``INTERNAL_ERROR`` otherwise, never the cast's
+    own exception; the message is the object's text when it carried one,
+    and a statement of the object when it did not.
+    """
+    if not isinstance(error, dict):
+        message = error if isinstance(error, str) and error else f"agent error: {error!r}"
+        return AcpError(INTERNAL_ERROR, message)
+    code = error.get("code", INTERNAL_ERROR)
+    if isinstance(code, bool) or not isinstance(code, int):
+        try:
+            code = int(code)
+        except (TypeError, ValueError, OverflowError):
+            code = INTERNAL_ERROR
+    raw = error.get("message")
+    message = raw if isinstance(raw, str) and raw else f"agent error: {error!r}"
+    return AcpError(code, message)
