@@ -30,6 +30,10 @@ Modes:
     answers the version probe, then exits 3 (an honest failed row).
 ``slow-version``
     sleeps 60 s BEFORE answering the version probe (the bounded-probe pin).
+``version-fail``
+    answers the version probe with the banner, then exits 3 — a probe
+    that printed a supported-looking version but failed (issue #264's
+    nonzero-exit pin).
 """
 
 from __future__ import annotations
@@ -171,6 +175,8 @@ def main() -> int:
         if MODE == "slow-version":
             time.sleep(SLEEP_SECONDS)
         print(VERSION, flush=True)
+        if MODE == "version-fail":
+            return 3
         return 0
     if MODE == "exit-3":
         return 3
@@ -198,7 +204,7 @@ def write_claude_stub(
     deterministically on any host (no ``/usr/bin/env`` dependency, no PATH
     requirement inside the sandbox's minimal three-dir PATH).
     """
-    known_modes = ("cooperate", "ignore-term", "exit-3", "slow-version")
+    known_modes = ("cooperate", "ignore-term", "exit-3", "slow-version", "version-fail")
     if mode not in known_modes:
         raise ValueError(f"stub mode {mode!r} is not one of {known_modes}")
     stub = tmp_path / "claude-stub.py"

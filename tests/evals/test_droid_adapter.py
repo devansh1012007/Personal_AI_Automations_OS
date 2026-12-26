@@ -139,6 +139,32 @@ class TestTheLauncherContract:
         assert proc.returncode == 2
         assert "outside the declared range" in proc.stderr
 
+    def test_a_nonzero_version_probe_exit_refuses(self, tmp_path: Path) -> None:
+        """Issue #264: the stub prints the in-range version and exits 3 —
+        the launcher refuses by name quoting the status, and the vendor's
+        exec argv is never handed over (the stub's witness never appears)."""
+        stub = tmp_path / "droid"
+        witness = tmp_path / "stub-argv.txt"
+        stub.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "if '--version' in sys.argv:\n"
+            "    print('1.36.0')\n"
+            "    sys.exit(3)\n"
+            f"witness = {str(witness)!r}\n"
+            "with open(witness, 'w') as handle:\n"
+            "    handle.write(json.dumps({'argv': sys.argv[1:]}))\n"
+            "sys.exit(0)\n",
+            encoding="utf-8",
+        )
+        stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+        proc = _launch(stub, tmp_path, run_dir=tmp_path, rng=">=1.36.0,<2.0.0")
+        assert proc.returncode == 2
+        assert "droid-launcher" in proc.stderr
+        assert "version probe exited 3" in proc.stderr
+        assert "refusing" in proc.stderr
+        assert not witness.exists()
+
     def test_the_exec_handoff_is_positional_and_carries_the_byok_door(
         self, droid_stub: Path, tmp_path: Path
     ) -> None:

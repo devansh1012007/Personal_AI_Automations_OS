@@ -430,6 +430,20 @@ class TestTheLauncher:
         assert "could not parse an X.Y.Z version" in completed.stderr
         assert "banana" in completed.stderr
 
+    def test_the_launcher_refuses_a_version_probe_that_exits_nonzero(self, tmp_path) -> None:
+        # Issue #264: the probe's exit status is a gate fact, not just its
+        # banner — a stub that prints the in-range version and then exits 3
+        # is refused by name quoting the status, and the vendor command is
+        # never launched (no argv report, byte-identical workspace).
+        stub = write_claude_stub(tmp_path, version="1.2.3", mode="version-fail")
+        completed, _ws, before, after = _spawn_launcher(tmp_path, stub)
+        assert completed.returncode == 2
+        assert "claude-code adapter" in completed.stderr
+        assert "the version probe exited 3" in completed.stderr
+        assert "refusing" in completed.stderr
+        assert "argv" not in completed.stdout
+        assert before == after
+
     @pytest.mark.slow
     def test_the_launcher_bounds_the_version_probe(self, tmp_path) -> None:
         # A hanging version banner is refused at the probe's own bound — the
