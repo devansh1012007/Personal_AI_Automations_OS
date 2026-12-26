@@ -1,9 +1,10 @@
-"""The ``paa tui`` command — a live terminal dashboard over the runtime.
+"""The ``paa dashboard`` command — a live terminal dashboard over the runtime.
 
 Interactive counterpart to the one-shot CLI commands in :mod:`paa.cli.main`.
 Instead of a goal string on the command line, the operator types commands into
 a prompt at the bottom of a full-width dashboard. The package exposes the two
-building blocks the CLI layer composes into ``paa tui``:
+building blocks the CLI layer composes into ``paa dashboard``. The historical
+``paa tui`` spelling remains as a hidden compatibility alias:
 
 * :mod:`paa.tui.dispatcher` — pure command parser returning a structured result
 * :mod:`paa.tui.runner` — the interactive driver that polls the runtime and

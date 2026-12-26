@@ -140,7 +140,7 @@ _log_handle: object | None = None
 
 app = typer.Typer(
     name="chat",
-    help="Talk to the runtime with persistent memory (TUI; --plain for terminals only).",
+    help="Talk to the runtime with persistent memory (dashboard; --plain for terminals only).",
     invoke_without_command=True,
 )
 
@@ -232,7 +232,7 @@ def _check_model(settings: Settings) -> None:
 
 
 def resolve_theme_option(name: str | None) -> Theme:
-    """The ``--theme`` door lookup, shared by ``paa chat`` and ``paa tui``.
+    """The ``--theme`` door lookup, shared by ``paa chat`` and ``paa dashboard``.
 
     ``None`` (the flag absent) falls back to the persisted palette
     ``PAA_CHAT__THEME`` (issue #61's ``/theme save`` key) before the shipped

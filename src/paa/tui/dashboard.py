@@ -50,7 +50,7 @@ def _phase_colour(phase: TaskPhase, theme: Theme) -> str:
 
 def render_help(theme: Theme = DEFAULT_THEME) -> Panel:
     lines = [
-        "paa tui — command reference",
+        "paa dashboard — command reference",
         "",
         "new <goal>          submit a task and let the agent work",
         "drive <id>          drive a queued task to completion right now",
