@@ -32,6 +32,9 @@ windows still work on files far larger than 64 KB (issue #285).
 from __future__ import annotations
 
 import codecs
+import errno
+import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -123,12 +126,29 @@ def read_scoped_text_file(
     if not resolved.is_file():
         raise AcpError(RESOURCE_NOT_FOUND, "file not found", path=raw_path)
 
+    # Open the checked path without following a link at its final component,
+    # then confirm the descriptor is a regular file. The checks above run
+    # first, so a file swapped for a symlink in between (issue #273) is refused
+    # here (ELOOP) instead of serving the link's target. O_NOFOLLOW is absent on
+    # some platforms, where the explicit is_symlink check is the guard. Links in
+    # the directory components were resolved by assert_inside_workspace.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
-        with resolved.open("rb") as handle:
+        if resolved.is_symlink():
+            raise OSError(errno.ELOOP, "symbolic link")
+        fd = os.open(resolved, flags)
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise AcpError(INVALID_PARAMS, "path is not a regular file")
             if byte_offset:
                 handle.seek(byte_offset)
             chunk = handle.read(MAX_READ_BYTES + 1)
     except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise AcpError(
+                INVALID_PARAMS,
+                "refused: the path is a symbolic link",
+            ) from exc
         raise AcpError(
             INVALID_PARAMS,
             f"cannot read file: {exc.strerror or type(exc).__name__}",

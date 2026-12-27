@@ -359,3 +359,35 @@ class TestCappedSliceDecode:
         with pytest.raises(wire.AcpError) as raised:
             read_scoped_text_file(tmp_path, str(tmp_path / "tail.txt"))
         assert raised.value.code == wire.INVALID_PARAMS
+
+
+class TestSwapAfterTheCheck:
+    """Issue #273: a file swapped for a symlink between the check and the open."""
+
+    async def test_a_symlink_swapped_in_after_the_check_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from paa.acp.fs import read_scoped_text_file
+        from paa.acp.protocol import AcpError
+
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        target = workspace / "notes.txt"
+        target.write_text("in scope", encoding="utf-8")
+        host_file = tmp_path / "host-secret.txt"
+        host_file.write_text("HOST SECRET", encoding="utf-8")
+        checked = target.resolve()
+
+        original_is_file = Path.is_file
+
+        def swap_after_check(self: Path) -> bool:
+            result = original_is_file(self)
+            if self == checked:
+                checked.unlink()
+                checked.symlink_to(host_file)
+            return result
+
+        monkeypatch.setattr(Path, "is_file", swap_after_check)
+        with pytest.raises(AcpError) as refused:
+            read_scoped_text_file(workspace, str(target))
+        assert "HOST SECRET" not in str(refused.value)
