@@ -136,6 +136,14 @@ _UNNAMED_DECISION: Final = PermissionDecision(
 UpdateSink = Callable[[dict[str, Any]], Awaitable[None]]
 
 
+#: The largest line buffered from an agent before its newline (issue #278),
+#: the same 4 MiB cap the MCP client applies to a Content-Length body.
+_MAX_LINE_BYTES = 4 * 1024 * 1024
+#: Agent-to-client requests served at once. Past this a request is refused with
+#: a JSON-RPC error and not queued, so an agent cannot grow the task set (#278).
+_MAX_AGENT_REQUESTS = 32
+
+
 class AcpClient:
     """A mediated ACP conversation with one contained external agent.
 
@@ -436,6 +444,10 @@ class AcpClient:
         """
         newline = self._buffer.find(b"\n")
         if newline < 0:
+            if len(self._buffer) > _MAX_LINE_BYTES:
+                # The agent is not speaking the protocol: end the read loop, which
+                # fails every pending call (issue #278).
+                raise ConnectionError("ACP agent sent a line longer than the cap")
             return None
         line = bytes(self._buffer[:newline])
         del self._buffer[: newline + 1]
@@ -463,6 +475,18 @@ class AcpClient:
                 log.warning("acp.client.unknown_response_id", id=message_id)
             return
         if "id" in message:
+            if len(self._request_tasks) >= _MAX_AGENT_REQUESTS:
+                # Refused with a reply, not queued: a flood cannot grow the task set
+                # without bound, and the agent is never left waiting (issue #278).
+                refusal = error_response(
+                    message.get("id"),
+                    INTERNAL_ERROR,
+                    "the ACP client is serving too many agent requests; retry",
+                )
+                task = asyncio.create_task(self._send_quietly(refusal))
+                self._request_tasks.add(task)
+                task.add_done_callback(self._request_tasks.discard)
+                return
             # An agent→client request: served by its own task so the read
             # loop keeps flowing (a permission ask must not block the stream
             # that carries the notification that answers it).
@@ -495,6 +519,11 @@ class AcpClient:
         self._pending.clear()
 
     # -- agent→client requests: the mediated surface --------------------------------
+
+    async def _send_quietly(self, message: dict[str, Any]) -> None:
+        """Send a reply that nothing can act on if the agent is already gone."""
+        with contextlib.suppress(ConnectionError):
+            await self._send(message)
 
     async def _serve_agent_request(self, message: dict[str, Any]) -> None:
         """Answer one agent request under the write lock. Total over input."""
