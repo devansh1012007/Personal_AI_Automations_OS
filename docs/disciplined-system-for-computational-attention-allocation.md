@@ -466,6 +466,11 @@ SCORE \= (0.1 × 0.3 × 1.0 × 0.5) / (2 × 0.0 × 0.01) \= 0.015 / tiny \= MODE
 
 Instead of a generic todo list, the system maintains a **dynamically sorted task queue** based on attention scores:
 
+> **Status in this repository (issue #309):** the scoring exists as an off-by-default consumer,
+> `AllocatorSettings.enabled` in `paa.context.allocator`, and that stream has never carried traffic.
+> No CLI, TUI or API surface lists a sorted queue yet, so the listing below is the design, not a
+> view a user can open today.
+
 ACTIVE QUEUE (today)  
   \[1\] Review and finalize startup pitch (score: 24.1)  
   \[2\] Schedule follow-up with investor (score: 18.3)  
