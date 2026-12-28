@@ -1129,7 +1129,10 @@ class BuiltinPlanExecuteCritique:
         Enforces both hard rules of :class:`WorkerContextBuilder` before the
         worker is dispatched: missing required primitives (``hydration_required``)
         and any other builder failure (including the narrative-leak guard)
-        refuse the step cleanly instead of running an unhydrated worker.
+        refuse the step cleanly instead of running an unhydrated worker. A
+        builder failure therefore fails the task before the retry loop starts,
+        consuming none of the step's retry budget — the planner stage's
+        fail-fast posture, a conscious asymmetry rather than an accident.
         """
         agent_ctx = ctx.agent_ctx
         message = self._host.message(

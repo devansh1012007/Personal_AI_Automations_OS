@@ -17,6 +17,7 @@ What these tests pin that tests/agents/test_orchestrator.py does not:
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Any
 
@@ -630,6 +631,59 @@ class TestWorkerContextHydration:
         assert packet["vacant_slots"] == []
         domains = {el["memory_domain"] for el in packet["elements"]}
         assert "narrative" not in domains
+        assert any("reports/q3.md" in el["content"] for el in packet["elements"])
+
+    async def test_the_delivered_packet_reaches_the_sandbox_env(
+        self, ledger: LedgerStore, db: Any
+    ) -> None:
+        """End to end: builder → `EXECUTION_REQUEST` → worker → child env.
+
+        The delivery test above stops at a capturing fake worker; this one
+        drives the real ``WorkerCell`` so the chain the PR's docs describe —
+        hydrate, attach, consume — is asserted as one behaviour: the packet
+        the builder compiled is the JSON the sandboxed step would read from
+        ``PAA_WORKER_CONTEXT``.
+        """
+        from paa.agents.context_agents import WorkerContextBuilder
+        from paa.agents.reasoning import WorkerCell
+        from paa.memory.facts import FactRepository
+        from paa.sandbox.dryrun_backend import DryRunSandbox
+
+        repo = FactRepository(db)
+        entity_id = await repo.upsert_entity("concept", "Report")
+        await repo.add_fact(
+            entity_id,
+            "output_path",
+            "reports/q3.md",
+            confidence=0.95,
+            domain="operational",
+        )
+
+        dry = DryRunSandbox()
+        orch = _orchestrator(
+            ledger,
+            worker_context_builder=WorkerContextBuilder(db=db),
+            planner=_FakeAgent(
+                AgentRole.STRATEGIC_PLANNER,
+                {
+                    "execution_steps": [
+                        {
+                            "index": 0,
+                            "action": "write the report output_path",
+                            "requires": ["output_path"],
+                        }
+                    ],
+                    "step_requirements": {},
+                },
+            ),
+            worker=WorkerCell(sandbox=dry),
+        )
+        cid = await orch.submit(TaskRequest(goal="write report"))
+        outcome = await orch.run(cid)
+
+        assert outcome.phase is TaskPhase.COMMITTED
+        packet = json.loads(dry.last_invocation["env"]["PAA_WORKER_CONTEXT"])
+        assert packet["vacant_slots"] == []
         assert any("reports/q3.md" in el["content"] for el in packet["elements"])
 
     async def test_hydration_required_refuses_step_before_worker_runs(
