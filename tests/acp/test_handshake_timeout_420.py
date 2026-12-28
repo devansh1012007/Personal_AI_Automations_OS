@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,7 +14,8 @@ from paa.cli.acp import app as acp_cli_app
 
 def test_acp_client_cli_exposes_handshake_timeout_option() -> None:
     cmd = next(c for c in acp_cli_app.registered_commands if c.name == "client")
-    sig = inspect.signature(cmd.callback)  # type: ignore[arg-type]
+    assert cmd.callback is not None
+    sig = inspect.signature(cmd.callback)
     assert "handshake_timeout_s" in sig.parameters
 
 
@@ -51,9 +53,11 @@ async def test_pipelines_acp_client_passes_derived_handshake_timeout(
     from paa.pipelines.acp_client import AcpExchangeFacade
 
     monkeypatch.setattr(acp_client_mod, "AcpClient", _StubClient)
+    stub_sandbox: Any = SimpleNamespace()
+    stub_journal: Any = SimpleNamespace(run_id="run-420")
     facade = AcpExchangeFacade(
-        sandbox=object(),  # type: ignore[arg-type]
-        journal=object(),  # type: ignore[arg-type]
+        sandbox=stub_sandbox,
+        journal=stub_journal,
         workspace=tmp_path,
         ledger=None,
     )
