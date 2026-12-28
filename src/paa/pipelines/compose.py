@@ -59,7 +59,15 @@ deterministic: the decomposition is the **operator's word** — the
 request's ``delegations`` list — not a model's guess, keeping with the
 house rule that no generative reasoning sits in a control path. A
 model-driven manager is a ``think``-granted pipeline composing this one,
-not a change to this one.
+not a change to this one. The delegation *loop* is a fan-out (#405):
+the delegations run as concurrent tasks in the operator's order, under
+:data:`MAX_DELEGATION_CONCURRENCY` in-flight slots. What makes that safe
+is the composer's own shape, not new machinery — ``run_child``'s
+guards, halving and seq assignment are synchronous up to its first
+``await``, so concurrently launched tasks still spend the wallet in
+delegation order and every child's grant is the grant the sequential
+loop computed; a refused delegation drains its in-flight siblings to
+their journalled outcomes and then propagates to the root.
 """
 
 from __future__ import annotations
@@ -112,6 +120,7 @@ from paa.pipelines.slots import PipelineDeclaration
 __all__ = [
     "CONTROL_ERRORS",
     "MAX_COMPOSITION_DEPTH",
+    "MAX_DELEGATION_CONCURRENCY",
     "ChildRun",
     "CompositionHost",
     "ManagerPipeline",
@@ -130,6 +139,18 @@ __all__ = [
 #: manifest ships ``max_sub_runs = 2``, and a composition deeper than a
 #: handful of levels is a decomposition smell, not a workload.
 MAX_COMPOSITION_DEPTH = 8
+
+#: The manager's in-flight delegation bound (issue #405): at most this many
+#: of one run's delegations execute at once. The wallet's own
+#: ``max_sub_runs`` count already bounds a run's *total* delegations
+#: (and therefore its in-flight ones) whenever it is declared — the
+#: manager's own manifest ships 2 — so this cap is the bound for the
+#: unbounded-count run (``RunLimits`` keys may be ``None``), the same way
+#: ``MAX_COMPOSITION_DEPTH`` bounds the unbounded case for depth. Four is
+#: the platform's other fan-out width: the daemon's claim batch (#406) —
+#: and the model router's own ``max_concurrent_streams`` semaphore still
+#: bounds concurrent model calls across the children (RFC §6.2).
+MAX_DELEGATION_CONCURRENCY = 4
 
 #: The manifest's declarable capability keys (ADR-0052's closed set), mapped
 #: to the facade vocabulary. ``gate``/``plan_submit``/``policy_check`` are
@@ -644,6 +665,22 @@ class ManagerPipeline:
     ``not_implemented``, #106) outranks ``completed`` exactly as a
     failure does: a composition that did not do all of its work is
     never a success, whatever the executed children said.
+
+    The delegations run **concurrently** (#405): each is launched as
+    its own task, in the operator's order, under
+    :data:`MAX_DELEGATION_CONCURRENCY` in-flight slots. Concurrency
+    changes neither the budget nor the guards: ``run_child``'s prefix —
+    validate, guard, resolve, halve, number, journal the PROPOSED row —
+    is synchronous up to its first ``await``, so tasks launched in
+    order spend the wallet and take their seqs in that order, and every
+    child's grant is the grant the sequential loop would have computed.
+    A refused delegation (a control error) is raised from its own task
+    before the ledger sees it; the already-launched siblings drain to
+    their journalled outcomes — none is left dangling — and the refusal
+    then propagates to the root, as the sequential loop propagated it.
+    Children complete in whatever order they finish; their rows are
+    identified by seq, and the fold is order-free, so a slower sibling
+    changes wall-clock, never the recorded run.
     """
 
     name = "builtin.manager"
@@ -668,6 +705,32 @@ class ManagerPipeline:
                 },
             )
 
+        # The fan-out (#405): one task per delegation, launched in the
+        # operator's order, all awaited at once. The composer needs no
+        # change for this — ``run_child``'s prefix (guards, halving, seq,
+        # the PROPOSED row) is synchronous up to its first ``await``, so
+        # tasks launched in order mutate the wallet and number their
+        # calls in that order — but the semaphore does: without it an
+        # unbounded-count run could hold every runner in flight at once.
+        # ``await ctx.progress`` never yields (it is a debug log), so the
+        # launch loop itself is atomic: no task begins preparing before
+        # every later delegation is launched.
+        gate = asyncio.Semaphore(MAX_DELEGATION_CONCURRENCY)
+        tasks: list[asyncio.Task[PipelineResult]] = []
+        for index, entry in enumerate(delegations, start=1):
+            await ctx.progress(
+                f"delegating {index}/{len(delegations)} to {entry['pipeline']}"
+            )
+            child_input = {"goal": entry["goal"], **entry["input"]}
+            tasks.append(
+                asyncio.create_task(
+                    self._delegate(ctx, gate, entry["pipeline"], child_input)
+                )
+            )
+        outcomes: list[PipelineResult | BaseException] = list(
+            await asyncio.gather(*tasks, return_exceptions=True)
+        )
+
         counts = {
             "completed": 0,
             "failed": 0,
@@ -676,12 +739,20 @@ class ManagerPipeline:
         }
         children: list[dict[str, Any]] = []
         artifacts: list[PipelineArtifact] = []
-        for index, entry in enumerate(delegations, start=1):
-            await ctx.progress(
-                f"delegating {index}/{len(delegations)} to {entry['pipeline']}"
-            )
-            child_input = {"goal": entry["goal"], **entry["input"]}
-            result = await ctx.sub_run(entry["pipeline"], child_input)
+        for entry, outcome in zip(delegations, outcomes, strict=True):
+            if isinstance(outcome, BaseException):
+                # Drain-then-raise: ``gather`` already waited for every
+                # task, so the launched siblings have journalled their
+                # outcomes and none is left dangling — the refusal is the
+                # composition's (a guard, a budget, a replay halt; a
+                # child's own crash was isolated into a failed result and
+                # never reaches this branch) — and it propagates to the
+                # root as the sequential loop propagated its own. The
+                # first refusal in delegation order is the one raised:
+                # the order is the operator's and the choice is
+                # deterministic, never a race between failing tasks.
+                raise outcome
+            result = outcome
             counts[result.status.value] += 1
             children.append(
                 {
@@ -715,6 +786,27 @@ class ManagerPipeline:
             metrics={"delegations": len(delegations), **counts, "children": children},
             artifacts=artifacts,
         )
+
+    async def _delegate(
+        self,
+        ctx: CapabilityFacade,
+        gate: asyncio.Semaphore,
+        pipeline: str,
+        child_input: Mapping[str, Any],
+    ) -> PipelineResult:
+        """One delegation's task body: one semaphore slot around one ``sub_run``.
+
+        The slot covers the whole call — the composer's guards and
+        halving as well as the child's execution — so a task still
+        waiting on the gate has not yet journalled its PROPOSED row and
+        never holds budget it has not spent, while a holder is the only
+        writer of its own call rows. The gate bounds breadth, never
+        order: ``asyncio`` queues semaphore waiters FIFO, so slots are
+        taken in launch order and the wallet's arithmetic stays the
+        sequential one whatever the breadth (#405).
+        """
+        async with gate:
+            return await ctx.sub_run(pipeline, child_input)
 
 
 def _delegations_of(request: Mapping[str, Any]) -> list[dict[str, Any]] | str:

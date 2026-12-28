@@ -1372,12 +1372,12 @@ def serve(
         # true one (REV-1 M-8).
         if settings.api_token is not None:
             console.print(
-                "[dim]api auth: mutating endpoints require the bearer token "
+                "[dim]api auth: all endpoints except /health require the bearer token "
                 "set in PAA_API_TOKEN[/dim]"
             )
         else:
             console.print(
-                f"[dim]api auth: mutating endpoints require the bearer token at "
+                f"[dim]api auth: all endpoints except /health require the bearer token at "
                 f"{settings.home / 'api-token'} (mode 0600)[/dim]"
             )
         try:
