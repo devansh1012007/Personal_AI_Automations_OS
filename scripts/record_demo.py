@@ -32,7 +32,7 @@ with open("unmediated.txt", "w") as fh:
     fh.write("the harness did this alone\n")
 
 proxy = subprocess.Popen(
-    [sys.executable, "-c", "from paa.cli.main import app; app()",
+    [sys.executable, "-u", "-c", "from paa.cli.main import app; app()",
      "record", "proxy", "--run-dir", run_dir],
     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
@@ -159,28 +159,41 @@ def main() -> None:
     ).stdout
     (DEMO / "PR-BODY.md").write_text(pr_body, encoding="utf-8")
 
-    # 4. the flipped-byte refusal — one byte in the record, verification red
-    tampered = DEMO / "tampered-example"
-    shutil.copytree(run_dir, tampered)
-    lines = (tampered / "record.jsonl").read_text().splitlines()
-    event = json.loads(lines[2])
-    event["data"]["mode"] = "bypass"
-    lines[2] = json.dumps(event, separators=(",", ":"), sort_keys=True)
-    (tampered / "record.jsonl").write_text("\n".join(lines) + "\n")
-    flip = subprocess.run(  # noqa: S603  # argv is fixed: sys.executable + literal subcommand, no shell, no caller input
-        [sys.executable, "-m", "paa.cli.main", "record", "verify", str(tampered)],
-        capture_output=True, text=True,
-    )
-    (DEMO / "flipped-byte-refusal.txt").write_text(
-        "One byte flipped in the third event (the policy_config row's mode "
-        "field, 'ask' → 'bypass') — the chain names the exact line:\n\n"
-        "$ paa record verify tampered-example\n"
-        + flip.stdout
-        + ("\nexit code: " + str(flip.returncode))
-        + "\n",
-        encoding="utf-8",
-    )
-    assert flip.returncode != 0
+    # 4. the flipped-byte refusal — one byte in the record, verification red.
+    #    The tamper leg is staged OUTSIDE the demo and proven there first
+    #    (issue #369): `paa record verify` must refuse — asserted — BEFORE
+    #    any tamper-leg file is written into DEMO. On an unexpected green
+    #    exit the assert fires with nothing half-built published claiming a
+    #    refusal that did not happen.
+    staging = Path(tempfile.mkdtemp(prefix="paa-demo-tampered-"))
+    try:
+        tampered = staging / "tampered-example"
+        shutil.copytree(run_dir, tampered)
+        lines = (tampered / "record.jsonl").read_text().splitlines()
+        event = json.loads(lines[2])
+        event["data"]["mode"] = "bypass"
+        lines[2] = json.dumps(event, separators=(",", ":"), sort_keys=True)
+        (tampered / "record.jsonl").write_text("\n".join(lines) + "\n")
+        flip = subprocess.run(  # noqa: S603  # argv is fixed: sys.executable + literal subcommand, no shell, no caller input
+            [sys.executable, "-m", "paa.cli.main", "record", "verify", str(tampered)],
+            capture_output=True, text=True,
+        )
+        # Proven before published: this fires while the demo is still
+        # untouched by the tamper leg.
+        assert flip.returncode != 0
+        # The refusal held — only now publish the tamper leg into the demo.
+        shutil.copytree(tampered, DEMO / "tampered-example")
+        (DEMO / "flipped-byte-refusal.txt").write_text(
+            "One byte flipped in the third event (the policy_config row's mode "
+            "field, 'ask' → 'bypass') — the chain names the exact line:\n\n"
+            "$ paa record verify tampered-example\n"
+            + flip.stdout
+            + ("\nexit code: " + str(flip.returncode))
+            + "\n",
+            encoding="utf-8",
+        )
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
     # 5. the demo's own README
     summary = json.loads((DEMO / "record.json").read_text())

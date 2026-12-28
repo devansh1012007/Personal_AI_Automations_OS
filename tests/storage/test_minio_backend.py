@@ -1113,7 +1113,7 @@ async def test_signal_repository_accepts_the_s3_store(store: S3BlobStore) -> Non
         try:
             repo = SignalRepository(db, store, inline_threshold_bytes=64)
             big = {"blob": "x" * 500}  # comfortably over the inline threshold
-            signal = await repo.record("email", big)
+            signal = (await repo.record("email", big)).signal
             assert signal.blob_uri is not None
             assert signal.blob_uri.startswith("cas://")
             assert await repo.payload_json(signal) == big

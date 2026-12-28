@@ -32,6 +32,10 @@ Modes:
     answers the version probe, then exits 3 (an honest failed row).
 ``slow-version``
     sleeps 60 s BEFORE answering the version probe (the bounded-probe pin).
+``version-fail``
+    answers the version probe with the banner, then exits 3 — a probe
+    that printed a supported-looking version but failed (issue #264's
+    nonzero-exit pin).
 ``crash``
     answers the version probe, performs ONE mediated write through the
     proxy named in the config (``before-the-kill.txt``), closes the proxy,
@@ -284,6 +288,8 @@ def main() -> int:
         if MODE == "slow-version":
             time.sleep(SLEEP_SECONDS)
         print(VERSION, flush=True)
+        if MODE == "version-fail":
+            return 3
         return 0
     if MODE == "exit-3":
         return 3
@@ -342,6 +348,7 @@ def write_opencode_stub(
         "ignore-term",
         "exit-3",
         "slow-version",
+        "version-fail",
         "crash",
         "crash-parent",
         "overrun",

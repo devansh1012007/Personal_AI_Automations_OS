@@ -22,7 +22,11 @@ path (top-level ``.git``, any-depth ``.env*``, ``PAA_HOME``). A read is
 capped at :data:`paa.coder.fs_read_tools.MAX_READ_BYTES` with truncation
 *marked* in the return value (the ACP result object has no truncation field,
 so the marker is the caller's to surface), and binary content is refused,
-never decoded with replacement characters.
+never decoded with replacement characters. The cap is per *call*, not per
+file: an ``offset`` moves the read window forward from byte 0, and every
+truncated window returns a continuation cursor — the byte offset the next
+call passes back — so a caller pages past the cap and its ``line``/``limit``
+windows still work on files far larger than 64 KB (issue #285).
 """
 
 from __future__ import annotations
@@ -46,6 +50,14 @@ class ScopedFileRead:
     content: str
     truncated: bool
     """The 64 KB read cap was hit; ``content`` is a prefix, not the file."""
+    next_offset: int | None = None
+    """The continuation cursor for a truncated window: the byte offset the
+    next call should pass as ``offset`` to read on past the cap. Always
+    character-aligned (a cap that would split a multi-byte character steps
+    back over it), so the next window decodes whole characters from its
+    first byte; ``None`` whenever ``truncated`` is false — there is nothing
+    left to continue into.
+    """
 
 
 def read_scoped_text_file(
@@ -54,6 +66,7 @@ def read_scoped_text_file(
     *,
     line: Any = None,
     limit: Any = None,
+    offset: Any = None,
 ) -> ScopedFileRead:
     """Read one text file inside ``root``, jailed and protected.
 
@@ -61,7 +74,18 @@ def read_scoped_text_file(
     relative paths are refused rather than resolved against this process's
     cwd, which would silently re-scope the read. ``line`` is 1-based and
     ``limit`` bounds the number of lines served; both are validated, never
-    trusted.
+    trusted, and both count the lines of the content *this call serves*.
+
+    ``offset`` pages past the read cap (issue #285): the call serves the
+    file's bytes ``[offset, offset + MAX_READ_BYTES)`` (or to EOF) instead
+    of the prefix from byte 0, and a truncated window carries the
+    continuation cursor :attr:`ScopedFileRead.next_offset` — the byte
+    offset to pass as the next call's ``offset``. The cursor is
+    character-aligned (it steps back over a multi-byte character the cap
+    would otherwise split), so walking the windows reassembles the file
+    exactly; a hand-made offset that splits a character is refused like
+    any other non-UTF-8 content, and one at or past EOF serves empty,
+    untruncated content — paging simply ends.
 
     :raises AcpError: ``-32602`` for a malformed path, an escape from the
         workspace, a protected path, a directory, or binary/non-UTF-8
@@ -78,6 +102,7 @@ def read_scoped_text_file(
         )
     start_line = _positive_int(line, "line", minimum=1) if line is not None else None
     max_lines = _positive_int(limit, "limit", minimum=1) if limit is not None else None
+    byte_offset = _positive_int(offset, "offset", minimum=0) if offset is not None else 0
 
     # Jail first, protection second — the ADR-0045 frozen order. An escape
     # attempt that also names a protected subtree must report the escape.
@@ -100,6 +125,8 @@ def read_scoped_text_file(
 
     try:
         with resolved.open("rb") as handle:
+            if byte_offset:
+                handle.seek(byte_offset)
             chunk = handle.read(MAX_READ_BYTES + 1)
     except OSError as exc:
         raise AcpError(
@@ -117,7 +144,20 @@ def read_scoped_text_file(
 
     if start_line is not None or max_lines is not None:
         content = _slice_lines(content, start_line, max_lines)
-    return ScopedFileRead(content=content, truncated=truncated)
+
+    # The continuation cursor (issue #285): a capped window tells the caller
+    # where the next one continues — the first byte this call did not serve,
+    # stepped back over an incomplete trailing character so the next window
+    # decodes it whole instead of starting mid-character (which a fresh
+    # decoder must refuse as invalid UTF-8).
+    next_offset = (
+        byte_offset + MAX_READ_BYTES - _incomplete_utf8_tail(raw_bytes)
+        if truncated
+        else None
+    )
+    return ScopedFileRead(
+        content=content, truncated=truncated, next_offset=next_offset
+    )
 
 
 def _decode_capped_slice(raw: bytes, *, truncated: bool) -> str:
@@ -146,6 +186,35 @@ def _decode_capped_slice(raw: bytes, *, truncated: bool) -> str:
         # far is the complete, valid prefix — the partial character sits
         # past the cap, in the truncated-away remainder.
     return content
+
+
+def _incomplete_utf8_tail(raw: bytes) -> int:
+    """Length of an incomplete UTF-8 sequence ending a capped slice.
+
+    The continuation cursor a capped read hands back must land on a
+    character boundary: a window that ends inside a multi-byte character
+    would make the *next* window begin with that character's trailing
+    bytes, which a fresh decoder must refuse as invalid UTF-8 — paging
+    would break on exactly the files that need it. Probing the last 1-3
+    bytes with a fresh incremental decoder is the same machinery
+    :func:`_decode_capped_slice` already trusts: a suffix that decodes to
+    nothing without raising is buffered as an incomplete sequence, so the
+    cursor steps back over it and the next window re-reads those bytes,
+    decoding the straddled character whole. Plain ``utf-8`` (not the
+    ``-sig`` variant), so a complete BOM-shaped suffix decodes to a
+    character rather than being silently stripped and mistaken for an
+    incomplete one.
+    """
+    for width in (1, 2, 3):
+        if len(raw) < width:
+            return 0
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        try:
+            if decoder.decode(raw[-width:], False) == "":
+                return width
+        except UnicodeDecodeError:
+            continue
+    return 0
 
 
 def _positive_int(value: Any, name: str, *, minimum: int) -> int:

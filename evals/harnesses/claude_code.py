@@ -12,11 +12,13 @@ cannot:
    and ``paa record`` provide; absent → exit 1, like the fakes;
 3. reads the declared range — ``PAA_EVAL_HARNESS_RANGE`` (set by the
    adapter's own child env); absent → exit 2 (never run ungated);
-4. gates the vendor version — a bounded probe of the binary's version flag,
-   parsed with the SAME grammar the registry validated
-   (``paa.evals.harnesses.version_in_range`` — one parser, two call sites,
-   no drift); unparseable → exit 2 (R1), outside the range → exit 2 (R2),
-   both fail closed;
+4. gates the vendor version — a bounded probe of the binary's version flag
+   whose exit status is read BEFORE its banner (issue #264: a probe that
+   exits nonzero → exit 2, R0, quoting the status — the native ACP
+   resolver's own contract), parsed with the SAME grammar the registry
+   validated (``paa.evals.harnesses.version_in_range`` — one parser, two
+   call sites, no drift); unparseable → exit 2 (R1), outside the range →
+   exit 2 (R2), all three fail closed;
 5. generates the MCP config naming the run's policy proxy — the
    recorded_fake precedent verbatim, as argv (no file is ever written);
 6. runs the vendor child with the config and the one-shot prompt, forwards
@@ -27,8 +29,9 @@ cannot:
 
 Run under the eval runner, never by hand. Exit codes: 0 clean, 1 the run
 markers are missing, 2 any adapter-contract refusal (no binary, no range,
-unparseable/outside version), the vendor child's own exit status otherwise
-(a signal-mapped 128+N when this launcher had to kill it).
+unparseable/outside version, a probe that exits nonzero), the vendor child's
+own exit status otherwise (a signal-mapped 128+N when this launcher had to
+kill it).
 """
 
 from __future__ import annotations
@@ -153,6 +156,15 @@ def _version_gate(bin_path: str, range_str: str) -> str | None:
             f"claude-code adapter: could not run the version probe on "
             f"{bin_path}: {exc} — refusing"
         )
+    # The probe's exit status is read BEFORE the banner is parsed (issue
+    # #264, the native ACP resolver's own order): a version that printed
+    # and then failed is a refusal, not a pass.
+    if probe.returncode != 0:
+        return (
+            f"claude-code adapter: the version probe exited {probe.returncode} — "
+            "refusing (the probe must exit 0 before its banner is believed; "
+            f"the declared range is {range_str})"
+        )
     banner = _bounded_output(probe.stdout)
     try:
         in_range = version_in_range(banner, range_str)
@@ -183,14 +195,18 @@ def _mcp_config_json(run_dir: str) -> str:
     the proxy command is this checkout's CLI under THIS interpreter, because
     the child PATH is the sandbox's minimal three-dir PATH and the runner's
     child env forwards what the grandchild needs to import the same tree the
-    scorer did. The config carries NO secrets — only a command and argv — and
-    rides the vendor's config flag as an argv element, so nothing is written.
+    scorer did. The argv carries ``-u`` (issue #370): the proxy grandchild's
+    stdout is the NDJSON protocol stream the vendor reads frame by frame, so
+    the interpreter must not block-buffer a reply on it. The config carries
+    NO secrets — only a command and argv — and rides the vendor's config
+    flag as an argv element, so nothing is written.
     """
     config = {
         "mcpServers": {
             "paa-record": {
                 "command": sys.executable,
                 "args": [
+                    "-u",
                     "-c",
                     "from paa.cli.main import app; app()",
                     "record",

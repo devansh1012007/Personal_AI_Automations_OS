@@ -10,10 +10,13 @@ Two properties this repository owes its callers
 **Idempotency.** Ingestion adapters poll. A webhook retries. Both replay the
 same event, and ``(channel, external_id)`` is the natural key that makes the
 second delivery a no-op — :meth:`SignalRepository.record` returns the existing
-row rather than filing a duplicate or raising. This mirrors how the ledger
-treats a duplicate ``idempotency_key`` (see :mod:`paa.ledger.store`): at-least-
-once delivery is made effectively-once at the storage boundary, not by asking
-every adapter to be careful.
+row rather than filing a duplicate or raising, and the
+:class:`SignalRecordResult` it returns says *which* of the two happened
+(``created``), so a caller answering "was this a duplicate?" reads the flag
+the same insert the unique constraint arbitrates already decided (#292). This
+mirrors how the ledger treats a duplicate ``idempotency_key`` (see
+:mod:`paa.ledger.store`): at-least-once delivery is made effectively-once at
+the storage boundary, not by asking every adapter to be careful.
 
 **Bounded row size.** A payload over ``inline_threshold_bytes`` goes to the
 content-addressed store and the row keeps a ``cas://`` pointer. Without that, a
@@ -29,6 +32,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
@@ -43,7 +47,13 @@ from paa.storage.relational.base import RelationalBackend
 from paa.storage.relational.database import dumps, from_iso, to_iso, utc_now
 from paa.storage.relational.errors import UniqueViolation
 
-__all__ = ["DEFAULT_INLINE_THRESHOLD_BYTES", "Signal", "SignalRepository", "SignalStatus"]
+__all__ = [
+    "DEFAULT_INLINE_THRESHOLD_BYTES",
+    "Signal",
+    "SignalRecordResult",
+    "SignalRepository",
+    "SignalStatus",
+]
 
 log = structlog.get_logger(__name__)
 
@@ -112,6 +122,25 @@ class Signal(BaseModel):
         return self.blob_uri is not None
 
 
+@dataclass(frozen=True, slots=True)
+class SignalRecordResult:
+    """The insert-vs-incumbent outcome of one :meth:`SignalRepository.record`.
+
+    ``signal`` is the row that stands for the event after the call — the one
+    this call wrote, or the one already on file. ``created`` is which of those
+    two happened, decided by the same mechanism that enforces
+    ``(channel, external_id)`` uniqueness: the pre-check read that found the
+    incumbent, or the unique index rejecting the loser's INSERT when two
+    deliveries race. No caller-side re-read can produce that answer — two
+    concurrent deliveries both observe "no row yet" and both claim to have
+    written it — so the repository reports it here (#292). A caller that only
+    needs the row takes ``.signal`` and ignores the flag.
+    """
+
+    signal: Signal
+    created: bool
+
+
 class SignalRepository:
     """Read/write access to ``cold_lake_signals``.
 
@@ -148,14 +177,19 @@ class SignalRepository:
         external_id: str | None = None,
         *,
         session_id: str | None = None,
-    ) -> Signal:
+    ) -> SignalRecordResult:
         """File a signal, or return the one already filed for this external id.
 
         Idempotent on ``(channel, external_id)``. The pre-check handles the
         common case without an exception; the ``IntegrityError`` catch handles
         the race where two adapters deliver the same event concurrently and both
-        pass the pre-check. Both paths return the incumbent, so callers never
-        have to distinguish "I wrote it" from "someone beat me to it".
+        pass the pre-check. Both paths return the incumbent — and report it via
+        ``created=False`` — while the fresh insert reports ``created=True``, so
+        a caller can tell "I wrote it" from "someone beat me to it" *from the
+        same operation that the unique constraint arbitrated*. That is the
+        decision the API's ``duplicate`` flag needs under the race, and it
+        cannot be reconstructed by any caller-side read: two concurrent
+        deliveries both observe no row before either writes (#292).
 
         ``session_id`` (#107, ADR-0063) defaults *from the payload*: when the
         payload is a mapping carrying a non-empty string ``session_id``, the
@@ -176,7 +210,7 @@ class SignalRepository:
                 log.debug(
                     "signal.duplicate_suppressed", channel=channel, external_id=external_id
                 )
-                return existing
+                return SignalRecordResult(existing, created=False)
 
         text = _as_json_text(raw_payload)
         if session_id is None:
@@ -227,7 +261,10 @@ class SignalRepository:
             if external_id is not None:
                 racer = await self.get_by_external_id(channel, external_id)
                 if racer is not None:
-                    return racer
+                    # The unique index arbitrated the race: this call lost the
+                    # insert, so the incumbent — not a fresh row — stands for
+                    # the event, and `created=False` says exactly that (#292).
+                    return SignalRecordResult(racer, created=False)
             raise StorageError(
                 f"signal insert rejected: {exc}",
                 substrate=_SUBSTRATE,
@@ -235,18 +272,21 @@ class SignalRepository:
                 external_id=external_id,
             ) from exc
 
-        return Signal(
-            id=signal_id,
-            received_at=received_at,
-            channel=channel,
-            external_id=external_id,
-            raw_payload=stored_text,
-            content_hash=content_hash,
-            blob_uri=blob_uri,
-            sync_status="unprocessed",
-            processed_at=None,
-            error_detail=None,
-            session_id=session_id,
+        return SignalRecordResult(
+            Signal(
+                id=signal_id,
+                received_at=received_at,
+                channel=channel,
+                external_id=external_id,
+                raw_payload=stored_text,
+                content_hash=content_hash,
+                blob_uri=blob_uri,
+                sync_status="unprocessed",
+                processed_at=None,
+                error_detail=None,
+                session_id=session_id,
+            ),
+            created=True,
         )
 
     async def claim_unprocessed(self, limit: int = 10) -> list[Signal]:

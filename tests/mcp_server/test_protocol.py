@@ -15,10 +15,16 @@ What is pinned here
   :mod:`paa.mcp.protocol`.
 * Notifications answer nothing; the loop keeps serving after malformed
   frames (one bad line must not end the connection — the client adapter's
-  own resilience contract, mirrored).
+  own resilience contract, mirrored), where "malformed" is the full parse
+  family: malformed JSON, an integer over CPython's string-conversion
+  limit (``ValueError``), and nesting past the scanner's recursion guard
+  (``RecursionError``) all reply ``-32700`` (#275).
 * Framing: NDJSON out; NDJSON and ``Content-Length`` both read (per-message
   autodetect, the client adapter's framing inverted); a frame over the
-  reader's 64 KiB line limit is dropped without ending the session.
+  reader's 64 KiB line limit is dropped without ending the session, and its
+  inbound tail — the bytes after the overflow, newline included — is
+  discarded with it, so nothing of an oversized line is ever dispatched
+  (#276).
 """
 
 from __future__ import annotations
@@ -43,6 +49,7 @@ from paa.mcp.protocol import (
     PROTOCOL_VERSION,
     SERVER_NAME,
     encode_frame,
+    read_frame,
     wire_code_for,
 )
 from tests.mcp_server.conftest import error_code, structured
@@ -155,6 +162,24 @@ class TestMalformedInput:
         assert response is not None
         assert error_code(response) == PARSE_ERROR
 
+    async def test_an_oversized_integer_is_a_parse_error(self, mcp) -> None:
+        """A ~5000-digit integer makes ``json.loads`` raise plain ``ValueError``
+        (CPython's int string-conversion limit), not ``JSONDecodeError`` — the
+        parse guard must catch the whole family and answer ``-32700``, never
+        let the exception end the serve loop (#275)."""
+        h = mcp()
+        response = await h.server.handle_payload("1" * 5000)
+        assert response is not None
+        assert error_code(response) == PARSE_ERROR
+
+    async def test_deep_nesting_is_a_parse_error(self, mcp) -> None:
+        """``"[" * 70000`` makes ``json.loads`` raise ``RecursionError`` — the
+        third parse failure, same ``-32700``, same loop survival (#275)."""
+        h = mcp()
+        response = await h.server.handle_payload("[" * 70000)
+        assert response is not None
+        assert error_code(response) == PARSE_ERROR
+
     async def test_non_object_frame_is_invalid_request(self, mcp) -> None:
         h = mcp()
         response = await h.server.handle_message(["not", "an", "object"])
@@ -252,6 +277,20 @@ def _feed(frames: bytes) -> asyncio.StreamReader:
     return reader
 
 
+async def _drip(reader: asyncio.StreamReader, payload: bytes, size: int = 4096) -> None:
+    """Feed ``payload`` one pipe-sized chunk per event-loop tick.
+
+    A real stdin pipe delivers data in bounded reads, so the framing reader
+    sees an oversized line arrive piecewise — the shape in which #276's bug
+    shows: the 64 KiB limit trips while the line's own newline is still
+    chunks away. One ``sleep(0)`` per chunk keeps the reader's scans in step
+    with the feeder, chunk by chunk.
+    """
+    for start in range(0, len(payload), size):
+        reader.feed_data(payload[start : start + size])
+        await asyncio.sleep(0)  # one tick: the reader consumes the chunk
+
+
 class TestFraming:
     async def test_ndjson_round_trip_through_serve(self, mcp) -> None:
         h = mcp()
@@ -311,6 +350,45 @@ class TestFraming:
         assert json.loads(sink.frames[0].decode("utf-8"))["error"]["code"] == PARSE_ERROR
         assert json.loads(sink.frames[1].decode("utf-8"))["id"] == 1
 
+    async def test_an_oversized_integer_line_does_not_end_the_session(
+        self, mcp
+    ) -> None:
+        """A 5000-digit line is well under the 64 KiB line cap, so it reaches
+        the parser — where CPython's int string-conversion limit raises
+        ``ValueError`` past the old ``JSONDecodeError``-only guard and used to
+        end the session. The reply must be ``-32700`` with a null id, and the
+        frame after it must still be served (#275)."""
+        h = mcp()
+        hostile = ("1" * 5000).encode() + b"\n"
+        sink = _Recorder()
+        await h.server.serve(_feed(hostile + encode_frame(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": INITIALIZE}
+        )), sink)
+        replies = [json.loads(f.decode("utf-8")) for f in sink.frames]
+        assert [r.get("id") for r in replies] == [None, 1]
+        assert replies[0]["error"]["code"] == PARSE_ERROR
+        assert replies[1]["result"]["protocolVersion"] == PROTOCOL_VERSION
+
+    async def test_a_deeply_nested_line_under_the_cap_does_not_end_the_session(
+        self, mcp
+    ) -> None:
+        """Nesting deep enough to trip the C scanner's recursion guard, on a
+        line still under the reader's 64 KiB limit: ``RecursionError`` reaches
+        ``handle_payload``, answers ``-32700``, and the loop serves the next
+        frame. (The issue's ``"[" * 70000`` alone is over the line cap and
+        would be dropped by the framing layer before the parser; 60000
+        brackets stay under it while still tripping the guard.)"""
+        h = mcp()
+        hostile = b"[" * 60000 + b"\n"
+        sink = _Recorder()
+        await h.server.serve(_feed(hostile + encode_frame(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": INITIALIZE}
+        )), sink)
+        replies = [json.loads(f.decode("utf-8")) for f in sink.frames]
+        assert [r.get("id") for r in replies] == [None, 1]
+        assert replies[0]["error"]["code"] == PARSE_ERROR
+        assert replies[1]["result"]["protocolVersion"] == PROTOCOL_VERSION
+
     async def test_a_negative_content_length_does_not_end_the_session(
         self, mcp
     ) -> None:
@@ -365,6 +443,97 @@ class TestFraming:
             json.loads(sink.frames[0].decode("utf-8"))["result"]["protocolVersion"]
             == PROTOCOL_VERSION
         )
+
+    async def test_the_tail_of_a_chunked_oversized_line_is_never_a_frame(
+        self,
+    ) -> None:
+        """#276: the overflow's leftover tail must never come back as a frame.
+
+        The reader's 64 KiB line limit trips while the line's own newline is
+        still chunks away, so the overflow drains only a prefix — and the
+        rest of the line (spaces, then a *valid* ping request, then the
+        newline) lands after the overflow. ``readline``'s buffer-clear
+        drains nothing of it, so without the discard state that tail parses
+        as a fresh, dispatchable request. Fed 4 KiB at a time — the size a
+        pipe reads — the reader must discard the line whole: only the
+        well-formed frame after the newline is ever returned.
+        """
+        reader = asyncio.StreamReader()
+        hostile = b" " * 70000 + encode_frame({"jsonrpc": "2.0", "id": 0, "method": "ping"})
+        follow = encode_frame({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        feeding = asyncio.create_task(_drip(reader, hostile + follow))
+        await asyncio.sleep(0)  # the reader is awaiting before the first chunk
+        payload = await asyncio.wait_for(read_frame(reader), timeout=2.0)
+        assert payload is not None
+        # Only the frame after the oversized line's newline surfaced: the
+        # ping hidden in the line's tail never did.
+        assert json.loads(payload)["id"] == 1
+        await feeding
+        reader.feed_eof()
+        assert await read_frame(reader) is None
+
+    async def test_a_chunked_oversized_line_dispatches_nothing_and_keeps_serving(
+        self, mcp
+    ) -> None:
+        """#276's demanded test: nothing is dispatched for an oversized line.
+
+        The serve loop runs while the issue's repro arrives 4 KiB at a time:
+        70,000 spaces, then a valid JSON-RPC ping request, then the newline.
+        The tail of that line must not be dispatched — no reply at all, not
+        even a parse error, and no auth refusal journaled (a pre-handshake
+        ping would be refused ``-32009`` and leave a ``POLICY_BLOCKED``
+        row) — while the reader stays alive for the well-formed frame that
+        follows the newline.
+        """
+        h = mcp()
+        reader = asyncio.StreamReader()
+        sink = _Recorder()
+        serving = asyncio.create_task(h.server.serve(reader, sink))
+        await asyncio.sleep(0)  # the serve loop is awaiting before the first chunk
+        hostile = b" " * 70000 + encode_frame({"jsonrpc": "2.0", "id": 0, "method": "ping"})
+        follow = encode_frame(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": INITIALIZE}
+        )
+        await _drip(reader, hostile + follow)
+        reader.feed_eof()
+        await serving
+        replies = [json.loads(f.decode("utf-8")) for f in sink.frames]
+        # One reply — the well-formed frame after the newline — and only it.
+        assert [r.get("id") for r in replies] == [1]
+        assert replies[0]["result"]["protocolVersion"] == PROTOCOL_VERSION
+        # The ping hidden in the tail never reached the auth gate.
+        assert await h.refusal_lineages() == []
+
+    async def test_an_oversized_line_whose_newline_is_already_buffered_keeps_the_next_frame(
+        self, mcp
+    ) -> None:
+        """The other overrun shape: the discard must end AT the newline.
+
+        When the boundary-crossing chunk carries the oversized line's own
+        newline, the overrun's separator is already buffered and the
+        overflow consumes the line through it — the stream is resynced at
+        the next line boundary right there. The discard state must know the
+        difference (this is the shape a naive drop-the-next-line fix would
+        break): the frame *after* the oversized line is served, not
+        swallowed by an over-eager discard.
+        """
+        h = mcp()
+        reader = asyncio.StreamReader()
+        sink = _Recorder()
+        serving = asyncio.create_task(h.server.serve(reader, sink))
+        await asyncio.sleep(0)
+        # 66,001 bytes: the 17th 4 KiB chunk crosses the 64 KiB limit and
+        # carries the line's newline with it.
+        hostile = b" " * 66000 + b"\n"
+        follow = encode_frame(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": INITIALIZE}
+        )
+        await _drip(reader, hostile + follow)
+        reader.feed_eof()
+        await serving
+        replies = [json.loads(f.decode("utf-8")) for f in sink.frames]
+        assert [r.get("id") for r in replies] == [1]
+        assert replies[0]["result"]["protocolVersion"] == PROTOCOL_VERSION
 
 
 class TestInternalFault:

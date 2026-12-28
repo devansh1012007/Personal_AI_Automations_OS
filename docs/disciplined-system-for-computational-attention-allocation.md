@@ -4,6 +4,8 @@ Personal\_AI\_Automations--PAA 2
 
 ## **A Disciplined System for Computational Attention Allocation**
 
+> **Path note:** this document lived at `docs/A Disciplined System for Computational Attention Allocation.md` until issue #378 dropped the spaces from the two top-level spec filenames; only the name changed, not the content. Do not restore a copy at the old space-containing path.
+
 ---
 
 ## **PART 1: CORE PHILOSOPHY**

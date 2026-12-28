@@ -500,7 +500,6 @@ class MCPServer:
         # (a bundle consult never thinks); the deterministic seam keeps the
         # offline demo offline.
         self._bundle_model: ChatModel = build_chat_model(chat_settings)
-        self._authenticated = False
         self._initialized = False
 
     # -- construction ------------------------------------------------------
@@ -567,7 +566,14 @@ class MCPServer:
         """Parse one raw frame and dispatch it. Parse failures reply ``-32700``."""
         try:
             message: Any = json.loads(payload)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
+            # ``json.loads`` refuses a frame three ways, and every one of them
+            # is a parse failure, never a crash of the serve loop:
+            # ``JSONDecodeError`` for malformed JSON (a ``ValueError`` subclass,
+            # so the tuple needs no third member), plain ``ValueError`` for an
+            # integer over CPython's string-conversion limit, and
+            # ``RecursionError`` for nesting deeper than the scanner's
+            # recursion guard. All three answer ``-32700`` (#275).
             return error_response(None, PARSE_ERROR, "frame is not valid JSON")
         return await self.handle_message(message)
 
@@ -674,7 +680,6 @@ class MCPServer:
             if not isinstance(token, str) or not _token_matches(token, self._expected_token):
                 await self._journal_auth_refusal("initialize", "token missing or invalid")
                 raise McpError(AUTH_REQUIRED, "initialize refused: token missing or invalid")
-        self._authenticated = True
 
         version = params.get("protocolVersion")
         if not isinstance(version, str) or not version:
@@ -983,13 +988,13 @@ class MCPServer:
             ))
             signal_id: str | None = None
         else:
-            signal = await self._signals.record(
+            recorded = await self._signals.record(
                 CHAT_CHANNEL,
                 payload,
                 external_id=f"{session_id}:{call_id}:mcp",
             )
-            signal_id = signal.id
-            result = await self._creator.process_signal(signal.id)
+            signal_id = recorded.signal.id
+            result = await self._creator.process_signal(recorded.signal.id)
         await ChatSessionJournal(self._ledger, session_id).signal_extracted(
             turn_id=call_id,
             signal_id=signal_id or f"ephemeral:{call_id}:mcp",

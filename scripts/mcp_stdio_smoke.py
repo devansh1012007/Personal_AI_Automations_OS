@@ -34,10 +34,12 @@ from typing import Any
 #: The server child command. The console script is used when present (the
 #: documented spawn block says ``"command": "paa"``); the import-and-run
 #: fallback covers environments that installed the package without the
-#: entry point.
+#: entry point — with ``-u`` (issue #370): the server's stdout is the NDJSON
+#: protocol stream this smoke reads frame by frame, so the interpreter must
+#: not block-buffer a reply on it.
 _COMMAND: tuple[tuple[str, ...], ...] = (
     ("paa", "mcp", "serve"),
-    (sys.executable, "-c", "from paa.cli.main import app; app()", "mcp", "serve"),
+    (sys.executable, "-u", "-c", "from paa.cli.main import app; app()", "mcp", "serve"),
 )
 
 #: Per-request wall clock. Generous on purpose: the child boots a full

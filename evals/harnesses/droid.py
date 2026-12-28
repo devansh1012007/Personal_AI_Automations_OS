@@ -30,8 +30,11 @@ Steps, each a named refusal when it cannot (the claude-code precedent):
 2. reads the run markers — ``PAA_RECORD_RUN_DIR``; absent → exit 1;
 3. reads the declared range — ``PAA_EVAL_HARNESS_RANGE``; absent → exit 2
    (never run ungated);
-4. gates the vendor version (``droid --version``), parsed with the SAME
-   grammar the registry validated; unparseable or outside → exit 2;
+4. gates the vendor version (``droid --version``) — the probe's exit
+   status is read BEFORE its banner (issue #264: a nonzero exit → exit 2,
+   quoting the status — the native ACP resolver's own contract), then the
+   version is parsed with the SAME grammar the registry validated;
+   unparseable or outside → exit 2;
 5. runs the vendor child — ``droid exec <prompt>`` with the operator's
    FACTORY_API_KEY passed through (the BYOK door the spike named) —
    forwards SIGTERM/SIGINT, waits a bounded grace, escalates to SIGKILL,
@@ -40,7 +43,8 @@ Steps, each a named refusal when it cannot (the claude-code precedent):
 
 Run under the eval runner, never by hand. Exit codes: 0 clean, 1 the run
 markers are missing, 2 any adapter-contract refusal, the vendor child's own
-exit status otherwise.
+exit status otherwise (a signal-mapped 128+N when this launcher had to kill
+it).
 """
 
 from __future__ import annotations
@@ -75,7 +79,12 @@ _PROMPT_TEXT = (
     "editing and creating files in the current directory only. Do not use "
     "the network. Exit with your own status when done."
 )
-_GRACE_SECONDS = 8.0
+#: The graceful-cancel window after the first forwarded signal, before the
+#: escalation to SIGKILL — the claude-code launcher's design D1-C5 state
+#: machine verbatim (#266), carrying this launcher's own documented grace
+#: (the 8 s it has always claimed). The sandbox's own tree-kill remains the
+#: containment boundary around it.
+CANCEL_GRACE_S = 8.0
 
 
 def _refuse(code: int, message: str) -> "int":
@@ -83,7 +92,14 @@ def _refuse(code: int, message: str) -> "int":
     return code
 
 
-def _probe_version(binary: str) -> str | None:
+def _probe_version(binary: str) -> tuple[str | None, int | None]:
+    """The parsed version and the probe's exit status, or ``(None, None)``.
+
+    The status is the FIRST fact the gate reads (issue #264, the native
+    ACP resolver's own order): a probe that exits nonzero is refused before
+    its banner is believed, and a probe that could not run at all reports
+    no status and no version — the gate's existing unparseable refusal.
+    """
     try:
         proc = subprocess.run(
             [binary, VENDOR_VERSION_FLAG],
@@ -93,9 +109,60 @@ def _probe_version(binary: str) -> str | None:
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return None
+        return None, None
     match = _STUB_VERSION_RE.search(proc.stdout or "")
-    return match.group(0) if match else None
+    return (match.group(0) if match else None), proc.returncode
+
+
+def _run_vendor(argv: list[str], child_env: dict[str, str]) -> int:
+    """Run the vendor child; forward signals; escalate within the grace.
+
+    The claude-code and opencode launchers' own state machine (#266): the
+    handlers are installed before the spawn (a signal arriving in the spawn
+    window is forwarded the moment the child exists), the first forwarded
+    signal starts the grace clock, and a child that ignores it is SIGKILLed
+    at the bound. This launcher exits with the child's status — the
+    sandbox's session leader/tree-kill remains the containment boundary
+    for anything this launcher itself cannot see.
+    """
+    holder: list[subprocess.Popen[bytes]] = []
+    forwarded: list[int] = []
+
+    def _forward(signum: int, frame: object) -> None:
+        forwarded.append(signum)
+        if holder:
+            try:
+                holder[0].send_signal(signum)
+            except ProcessLookupError:
+                pass
+
+    previous_term = signal.signal(signal.SIGTERM, _forward)
+    previous_int = signal.signal(signal.SIGINT, _forward)
+    try:
+        proc = subprocess.Popen(argv, env=child_env)
+        holder.append(proc)
+        grace_deadline: float | None = None
+        while True:
+            try:
+                return proc.wait(timeout=0.2)
+            except subprocess.TimeoutExpired:
+                if forwarded and grace_deadline is None:
+                    grace_deadline = time.monotonic() + CANCEL_GRACE_S
+                if grace_deadline is not None and time.monotonic() >= grace_deadline:
+                    proc.kill()
+                    return proc.wait()
+    finally:
+        signal.signal(signal.SIGTERM, previous_term)
+        signal.signal(signal.SIGINT, previous_int)
+
+
+def _exit_code(returncode: int) -> int:
+    """The launcher's exit status: the child's, signal-mapped when killed."""
+    if returncode < 0:
+        # The child died by signal N (returncode == -N); the conventional
+        # shell mapping keeps the launcher's status honest about that.
+        return 128 - returncode
+    return returncode
 
 
 def main() -> int:
@@ -110,7 +177,14 @@ def main() -> int:
     range_str = os.environ.get("PAA_EVAL_HARNESS_RANGE")
     if not range_str:
         return _refuse(2, "no PAA_EVAL_HARNESS_RANGE — never run ungated")
-    version = _probe_version(binary)
+    version, probe_status = _probe_version(binary)
+    if probe_status:
+        return _refuse(
+            2,
+            f"version probe exited {probe_status} — refusing (the probe must "
+            f"exit 0 before its banner is believed; the declared range is "
+            f"{range_str})",
+        )
     if version is None:
         return _refuse(2, f"unparseable version from {VENDOR_VERSION_FLAG}")
     if not version_in_range(version, range_str):
@@ -126,26 +200,7 @@ def main() -> int:
         or key.startswith("PAA_RECORD_")
         or key in ("PATH", "HOME", "LANG", "TERM")
     }
-    child = subprocess.Popen(argv, env=child_env)
-
-    def _relay(signum: int, frame: object) -> None:
-        try:
-            child.send_signal(signum)
-        except (OSError, ValueError):
-            pass
-
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, _relay)
-    try:
-        return child.wait()
-    except KeyboardInterrupt:  # pragma: no cover - the relay path
-        child.terminate()
-        deadline = time.monotonic() + _GRACE_SECONDS
-        while child.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.1)
-        if child.poll() is None:
-            child.kill()
-        return 128 + signal.SIGTERM
+    return _exit_code(_run_vendor(argv, child_env))
 
 
 if __name__ == "__main__":  # pragma: no cover - the runner spawns this

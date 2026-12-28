@@ -41,11 +41,16 @@ req_id() {
 
 # One granted capability's token, from the out-of-band env var the host
 # set at launch: {"think":"<hex nonce>"} for exactly the granted names.
-# An ungranted capability has no entry, so the call goes out with an
-# empty token and the host refuses it -32006 — the honest outcome.
+# The key match is anchored to a JSON token boundary — the quote that
+# opens the name must sit right after "{" or "," (a space tolerated
+# there and after the ":" for a producer that pretty-prints) — so the
+# name must START a key: a longer key such as "overthink" can never
+# satisfy a "think" lookup. An ungranted capability has no entry, so
+# the call goes out with an empty token and the host refuses it -32006
+# — the honest outcome.
 token_for() {
     printf '%s' "${PAA_PIPELINE_TOKENS-}" \
-        | sed -n 's/.*"'$1'":"\([^"]*\)".*/\1/p'
+        | sed -n 's/.*[{,] *"'"$1"'": *"\([^"]*\)".*/\1/p'
 }
 
 # The recorded clock the host served for ctx.now: "result":"<iso-8601>".

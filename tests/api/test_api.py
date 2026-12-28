@@ -181,8 +181,50 @@ class TestSignalIngestion:
         first = client.post("/signals", json=payload)
         second = client.post("/signals", json=payload)
         assert first.status_code == 201
+        assert first.json()["duplicate"] is False  # the insert winner
         assert second.json()["duplicate"] is True  # idempotent on (channel, external_id)
         assert first.json()["signal_id"] == second.json()["signal_id"]
+
+    async def test_concurrent_deliveries_split_the_duplicate_flag(
+        self, runtime: Any
+    ) -> None:
+        """Two racing requests on one (channel, external_id) — #292.
+
+        The contract under the race: exactly one response says
+        ``duplicate=false`` (the insert winner) and one says ``duplicate=true``
+        (the redelivery that lost), both name the same signal id, and the row
+        count stays one. The flag is built from the atomic insert-vs-incumbent
+        outcome ``record`` reports — a pre-read would let both requests see
+        "no row yet" and both answer false, over-counting accepted signals
+        exactly during retry bursts.
+        """
+        import asyncio
+
+        import httpx
+
+        from paa.api import create_app
+
+        app = create_app(runtime)
+        headers = {"Authorization": f"Bearer {app.state.api_token}"}
+        payload = {"channel": "telegram", "payload": {"m": 1}, "external_id": "race-42"}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+            headers=headers,
+        ) as async_client:
+            first, second = await asyncio.gather(
+                async_client.post("/signals", json=payload),
+                async_client.post("/signals", json=payload),
+            )
+
+        assert first.status_code == second.status_code == 201
+        first_body, second_body = first.json(), second.json()
+        assert sorted((first_body["duplicate"], second_body["duplicate"])) == [False, True]
+        assert first_body["signal_id"] == second_body["signal_id"]
+        # Storage stayed idempotent under the race: one row, not two.
+        assert (
+            await runtime.db.fetch_value("SELECT COUNT(*) FROM cold_lake_signals") == 1
+        )
 
     def test_a_non_json_string_payload_is_a_400_not_a_500(self, client: TestClient) -> None:
         """A client error stays a client error.

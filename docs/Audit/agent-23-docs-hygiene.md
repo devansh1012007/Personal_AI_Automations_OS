@@ -95,13 +95,13 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Confidence: confirmed
 - Category: docs (consistency/links)
 - Component: docs/adr/README.md, AGENTS.md, docs/README.md
-- Location: docs/adr/README.md:22-39 (links to 0001–0007, 0009, 0011–0014, 0016–0018 bodies that do not exist on disk), :83–95 (honest "index-only" disclosure — this line IS current, listing 0036–0047 and 0050–0055), AGENTS.md:323-327 and docs/README.md:144 ("only 0008, 0010, 0015, 0019–0026 and 0028–0035 exist on disk" — stale: docs/adr/ also holds 0036–0047 and 0050–0055, verified by ls)
+- Location: docs/adr/README.md:22-39 (links to 0001–0007, 0009, 0011–0014, 0016–0018 bodies that do not exist on disk), :83–95 (honest "index-only" disclosure — this line IS current, listing 0036–0047 and 0050–0055), AGENTS.md:323-327 and docs/README.md:146 ("only 0008, 0010, 0015, 0019–0026 and 0028–0035 exist on disk" — stale: docs/adr/ also holds 0036–0047 and 0050–0055, verified by ls)
 - Root cause: the "known-stale references" note was written before the 0036+ ADRs landed and was never updated; the note now itself contains stale references.
 - Trigger: another audit agent (W5) reported "ADR-0001/0003 missing" — the report is explained by docs/adr/README.md:83-95 (deliberate index-only rows, decisions recorded in README + source `SPEC DEVIATION` citations; ROADMAP cross-cutting Docs item tracks the debt).
 - Expected: one consistent statement of which ADR bodies exist.
 - Actual: adr/README current; AGENTS.md + docs/README.md stale; 15 broken relative links from the index table; ADR numbers 0048/0049 have no file, no index row, and no reservation note (unlike 0027, reserved at docs/adr/README.md:97-103).
 - Impact: minor navigation breakage; audit noise; the stale lists erode trust in the "known-stale" section's purpose.
-- Recommended fix: update AGENTS.md:323-325 and docs/README.md:144; render index-only rows as plain text (not links) or write the bodies; add a reservation note for 0048/0049 or reuse them.
+- Recommended fix: update AGENTS.md:323-325 and docs/README.md:146; render index-only rows as plain text (not links) or write the bodies; add a reservation note for 0048/0049 or reuse them.
 - Missing test: none needed for the disclosed state (the link checker below covers it); a test asserting the three "existence list" statements agree with `ls docs/adr` would have caught the stale copies.
 
 ### [F-23-05] docs/plans/ vs "docs/plans and audits/": three overlapping pairs with citation drift; the index links the stale copy of MCP_AND_PLUGINS.md
@@ -109,13 +109,13 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Confidence: confirmed
 - Category: docs (duplication/hygiene)
 - Component: docs/plans, docs/plans and audits
-- Location: docs/plans/archive/w3-w5.md == "docs/plans/archive/w3-w5.md" (901 LOC, byte-identical); docs/plans/archive/w6-w7-w9.md vs "plans/archive/w6-w7-w9-legacy-copy.md" (378 LOC, drift hunks at :71/:74/:103-104/:134/:237-238 — e.g. `src/paa/storage/coldlake/cas.py:64` vs `:65`, `api/app.py:42` vs `:44`, `src/paa/agents/orchestrator.py:329` vs `builtin.py:607`+ADR-0034); docs/MCP_AND_PLUGINS.md (root, 1785 LOC, updated post-Wave-5: "Both have since changed (C5.3, Wave 5)") vs "plans and audits/MCP_AND_PLUGINS.md" (1768 LOC, pre-W5 snapshot still claiming `SandboxSession` "implemented on `DockerSandbox` as `docker run --runtime=runsc`", which contradicts modules/sandbox.md and ADR-0006); docs/README.md:146 links `[MCP_AND_PLUGINS.md](<plans and audits/MCP_AND_PLUGINS.md>)`
+- Location: docs/plans/archive/w3-w5.md == "docs/plans/archive/w3-w5.md" (901 LOC, byte-identical); docs/plans/archive/w6-w7-w9.md vs "plans/archive/w6-w7-w9-legacy-copy.md" (378 LOC, drift hunks at :71/:74/:103-104/:134/:237-238 — e.g. `src/paa/storage/coldlake/cas.py:64` vs `:65`, `api/app.py:42` vs `:44`, `src/paa/agents/orchestrator.py:329` vs `builtin.py:607`+ADR-0034); docs/MCP_AND_PLUGINS.md (root, 1785 LOC, updated post-Wave-5: "Both have since changed (C5.3, Wave 5)") vs "plans and audits/MCP_AND_PLUGINS.md" (1768 LOC, pre-W5 snapshot still claiming `SandboxSession` "implemented on `DockerSandbox` as `docker run --runtime=runsc`", which contradicts modules/sandbox.md and ADR-0006); docs/README.md:148 links `[MCP_AND_PLUGINS.md](<plans and audits/MCP_AND_PLUGINS.md>)`
 - Root cause: "plans and audits/" is a frozen pre-execution snapshot folder (w3-w5, w6-w7-w9, MCP_AND_PLUGINS, flexability-audit); docs/plans/ became the living plan dir; the root MCP_AND_PLUGINS.md was refreshed in place but the index still points at the snapshot.
 - Trigger: a reader following the docs index gets the outdated containment claims (gVisor duplex "implemented" — false per ADR-0006/README:209).
 - Expected: the index links the authoritative copy; historical snapshots are clearly dated/labelled.
 - Actual: authoritative root copy is absent from docs/README.md's map (neither §C nor the pre-existing list names docs/MCP_AND_PLUGINS.md); directory name contains spaces (render/citation friction, needs `<>` quoting everywhere).
 - Impact: readers inherit false containment claims from the stale copy; double-maintenance already produced citation drift between copies.
-- Recommended fix: point docs/README.md:146 at the root MCP_AND_PLUGINS.md; add a "frozen snapshot of <date>" banner line to the three files in "plans and audits/"; rename the directory to `plans-and-audits/` (with a commit note, per AGENTS.md's citation discipline) or accept and document the space. Do not delete: it is deliberate history (and in-scope for the path:line lock).
+- Recommended fix: point docs/README.md:148 at the root MCP_AND_PLUGINS.md; add a "frozen snapshot of <date>" banner line to the three files in "plans and audits/"; rename the directory to `plans-and-audits/` (with a commit note, per AGENTS.md's citation discipline) or accept and document the space. Do not delete: it is deliberate history (and in-scope for the path:line lock).
 - Missing test: a duplicate-content detector (same-slug file in two dirs ⇒ require a banner) would have flagged the drift.
 
 ### [F-23-06] docs/architecture/repository-map.md omits every post-Wave-5 subsystem and carries pre-rollback-insertion anchors
@@ -138,12 +138,12 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Category: docs (contradiction)
 - Component: docs/security/security-model-and-trust-boundaries.md
 - Location: :182–184 ("**Observability is untested.** Metrics/tracing code exists but is never validated (`AGENTS.md:97`)") vs README.md:312 ("Observability … Tested — … the wire proof", "190"), docs/operations/deployment-and-runtime.md:147-155 ("wired into … 190 tests in `tests/observability/`"), tests/observability/ (4,444 LOC per inventory)
-- Root cause: the security doc and the reviews audit predate W9B-2 (2026-11-30), which wired observability into Runtime.run and added the 190-test suite plus the OTLP wire proof; docs/README.md:179 now reflects the corrected state.
+- Root cause: the security doc and the reviews audit predate W9B-2 (2026-11-30), which wired observability into Runtime.run and added the 190-test suite plus the OTLP wire proof; docs/README.md:181 now reflects the corrected state.
 - Trigger: a security reviewer reading the trust-boundaries doc will under-credit the system's audited behaviour.
 - Expected: security claims track reality (this doc's whole premise is "confirmed controls (verified in source)").
-- Actual: stale claim; also its `AGENTS.md:97` anchor now lands on the "Storage is a polyglot" header, not any observability statement. The audit's former README pointer was itself stale: docs/README.md:179 now states the corrected observability coverage and telemetry projection.
+- Actual: stale claim; also its `AGENTS.md:97` anchor now lands on the "Storage is a polyglot" header, not any observability statement. The audit's former README pointer was itself stale: docs/README.md:181 now states the corrected observability coverage and telemetry projection.
 - Impact: material mis-statement in the security narrative; cross-doc contradiction on a gate-relevant claim.
-- Recommended fix: replace :182–184 with the wired/190-test statement (keeping the honest note that AST/policy coverage of security-relevant log emission is partial); keep the corrected §E coverage statement at docs/README.md:179; update the security page and this audit record.
+- Recommended fix: replace :182–184 with the wired/190-test statement (keeping the honest note that AST/policy coverage of security-relevant log emission is partial); keep the corrected §E coverage statement at docs/README.md:181; update the security page and this audit record.
 - Missing test: none — this is the "wrong without being broken" class; needs a human truth pass or a claims checklist test for the security doc.
 
 ### [F-23-08] Two operations docs disagree on what the daemon's 6-hour maintenance loop runs
@@ -152,7 +152,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Category: docs (contradiction)
 - Component: docs/runtime/background-jobs-and-events.md
 - Location: docs/runtime/background-jobs-and-events.md:20 (table row: "Maintenance | 6h | `DecaySweeper(db).sweep()` — evicts stale facts per domain decay policy (`daemon.py:193`)") vs docs/operations/deployment-and-runtime.md:58-63, 67–80 ("runs the full curator … first tick is a dry-run preview; the second deletes") vs src/paa/daemon.py:193-212 (`_maintenance_loop` → `_run_curation_tick` under `_curation_lock`), :429 (bare `DecaySweeper.sweep()` is only the documented fallback), :216+ (`_reflection_loop`, weekly, missing from the background doc entirely)
-- Root cause: background-jobs-and-events.md was written before the 20261107-integration-fix/memory-polish runs made the curator the maintenance path; docs/README.md:129 names deployment-and-runtime.md the "authoritative" runbook, but the stale doc was never demoted or updated.
+- Root cause: background-jobs-and-events.md was written before the 20261107-integration-fix/memory-polish runs made the curator the maintenance path; docs/README.md:131 names deployment-and-runtime.md the "authoritative" runbook, but the stale doc was never demoted or updated.
 - Trigger: an operator reading the shorter doc deletes nothing but also never learns the first-tick dry-run/delete safety rule.
 - Expected: one description of a destructive-adjacent loop.
 - Actual: the non-authoritative doc describes the fallback as the behaviour and omits the reflection loop and the curation lock.
@@ -212,7 +212,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Trigger: reader looks up any Wave-6+ term (fence, overlay, facade, capability token, effect registry — the vocabulary three ADRs and two docs speak).
 - Expected: glossary covers "terms used in code" per its own header.
 - Actual: pre-W6 vocabulary only; anchors rotted.
-- Impact: low but it is the designated terminology map; docs/README.md:130 lists it as the glossary.
+- Impact: low but it is the designated terminology map; docs/README.md:132 lists it as the glossary.
 - Recommended fix: add entries (mandate, tier layer, fence, overlay, slot, pipeline facade, capability token, effect registry, SandboxSession/duplex, thread, eval, observe/record/attest bundles) and re-anchor the two drifted citations.
 - Missing test: the docs-reference lock already covers anchors mechanically; term coverage needs a curated checklist.
 
@@ -319,7 +319,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 - Confidence: confirmed
 - Category: docs (broken cross-reference)
 - Component: docs/README.md, docs/agent-ops/
-- Location: docs/agent-ops/archive/20261109-next-spec/ (121 md files — the largest run trail) contains no SUMMARY.md (00-mission.md, 01-work-ledger.md, COMMS.md, briefs, gates, ownership, reports, templates only), while the sibling runs (20261022-w6-w7-w9, 20261024-memory-polish, 20261106-memory-remembering-agent, 20261107-integration-fix) all have one; docs/README.md:152-154 indexes only the 20261106 run's SUMMARY.md, and docs/README.md:180 cites "the run [SUMMARY.md] §5/§14" for that run only
+- Location: docs/agent-ops/archive/20261109-next-spec/ (121 md files — the largest run trail) contains no SUMMARY.md (00-mission.md, 01-work-ledger.md, COMMS.md, briefs, gates, ownership, reports, templates only), while the sibling runs (20261022-w6-w7-w9, 20261024-memory-polish, 20261106-memory-remembering-agent, 20261107-integration-fix) all have one; docs/README.md:154-156 indexes only the 20261106 run's SUMMARY.md, and docs/README.md:182 cites "the run [SUMMARY.md] §5/§14" for that run only
 - Root cause: the largest run closed via the board (AGENTS.md) instead of a run-folder SUMMARY; not a defect of the others.
 - Trigger: an auditor walking all five run trails for closure evidence.
 - Expected: uniform run-trail closure shape (the tree's own template convention).
@@ -332,7 +332,7 @@ Programmatic full-corpus passes over all **559** md files (98,113 LOC): relative
 
 n/a — docs tooling. Inspected instead:
 - `tests/conventions/test_docs_references.py` (the docs path:line lock): scope = all `docs/**` + README + AGENTS.md; exclusions `{"docs/agent-ops", "docs/plans"}` asserted at :187; three assertions (path names exactly one file, line exists, not blank); self-documented blind spot "wrong without being broken". This lock is real, runs in the suite, and explains why none of the anchor-drift findings fail CI.
-- `src/paa/docssite` render gate (`python -m paa.docssite --check`: defects, determinism, 1,669 citation links, no-prose walk; referenced docs/README.md:185-192, AGENTS.md W9B-5 row) — not executed (read-only rule; would modify `site/`), existence and gate doors verified from code/board.
+- `src/paa/docssite` render gate (`python -m paa.docssite --check`: defects, determinism, 1,669 citation links, no-prose walk; referenced docs/README.md:187-194, AGENTS.md W9B-5 row) — not executed (read-only rule; would modify `site/`), existence and gate doors verified from code/board.
 - `scripts/status.py --check` wired into CI (.github/workflows/ci.yml:538) — README's generated block is machine-enforced; nothing else numeric is.
 - Gap (recorded as F-23-17): no markdown-link lock; gap (F-23-11): no settings-field coverage lock.
 
@@ -357,8 +357,8 @@ n/a — docs tooling. Inspected instead:
 | docs/ROADMAP.md | UPDATE | Horizons/items still valid; re-baseline "Where things stand" (F-23-02) or banner as history |
 | docs/EXTENSIBILITY_PIPELINES.md | KEEP | Correctly superseded-bannered (2026-11-21) with pointer to pipeline-platform-spec + ADRs 0050–0052; retained as design history by its own text |
 | docs/MCP_AND_PLUGINS.md (root) | KEEP | The authoritative, post-Wave-5-updated copy; add to docs/README map (F-23-05) |
-| docs/Core Architecture Specification and Production Runtime RFC.md | KEEP (ARCHIVE-labelled) | Aspirational v4.0 RFC; already caveated at docs/README.md:148-150 ("not normative", deviations tracked); never DELETE — it is the deviation baseline every ADR cites |
-| docs/A Disciplined System for Computational Attention Allocation.md | KEEP (ARCHIVE-labelled) | Vision essay; already caveated at docs/README.md:149 (scorer deviates per ADR-0012) |
+| docs/Core Architecture Specification and Production Runtime RFC.md | KEEP (ARCHIVE-labelled) | Aspirational v4.0 RFC; already caveated at docs/README.md:150-152 ("not normative", deviations tracked); never DELETE — it is the deviation baseline every ADR cites |
+| docs/A Disciplined System for Computational Attention Allocation.md | KEEP (ARCHIVE-labelled) | Vision essay; already caveated at docs/README.md:151 (scorer deviates per ADR-0012) |
 | docs/plans/archive/2026-11-09-next-spec.md | KEEP (ARCHIVE-labelled) | Executed SPEC 1; status-dated at :3; its baseline table (:28–40) is explicitly historical |
 | docs/coder-agent.md | KEEP | Current (SPEC 2 C8.3 position, registry pin, W9 era) |
 | docs/glossary.md | UPDATE | F-23-12 (anchors + missing Wave-6–9 vocabulary) |
@@ -402,6 +402,6 @@ n/a — docs tooling. Inspected instead:
 
 1. **Which MCP_AND_PLUGINS.md copy is canonical cannot be proven from git** — the repo's history is a single squashed commit (`5e28be4`, 2026-11-30), so the root-vs-"plans and audits" ordering is inferred from content (post-Wave-5 language in the root copy vs the snapshot's false `DockerSandbox` open() claim). Content evidence is strong; commit-order evidence is absent. Orchestrator may want to confirm with the owner.
 2. **README per-subsystem test counts** were not recounted (out of time budget; AGENTS.md itself says to reconcile neither). Agent-22 (CI/gates) can confirm what `status --check` actually pins.
-3. **docs/plans-and-audits naming/renaming**: a directory rename would break the `<>`-quoted links in docs/README.md:146 and the docs-reference lock's assumptions; flagged, but the owner should decide (reference-line locks are invariants to respect).
+3. **docs/plans-and-audits naming/renaming**: a directory rename would break the `<>`-quoted links in docs/README.md:148 and the docs-reference lock's assumptions; flagged, but the owner should decide (reference-line locks are invariants to respect).
 4. **Cross-module**: the proposed additions to the conventions suite (markdown-link lock, settings-coverage lock, CLI-inventory pin) belong to agent-22's CI scope; the semantic truth passes (README ACP lines, ROADMAP baseline, security doc observability) belong to whatever agent owns docs truth sweeps.
 5. **agent-ops rotted links (35)**: per policy they may rot; whether any are load-bearing for future runs is an owner call that could not be judged from docs alone.

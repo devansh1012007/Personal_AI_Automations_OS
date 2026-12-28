@@ -119,6 +119,36 @@ class TestTheShippedAdapters:
         assert env["PAA_EVAL_TASK_DIR"] == str(task.source_dir)
 
 
+class TestTheHarnessBinSeam:
+    """The bin seam crosses the adapter boundary absolute (#262)."""
+
+    @pytest.mark.parametrize("harness_id", ["claude-code", "droid", "opencode"])
+    def test_a_relative_bin_seam_is_resolved_absolute_before_forwarding(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, harness_id: str
+    ) -> None:
+        # A relative override validates from the parent cwd (where the
+        # command factory checks it) but names a different file inside the
+        # workspace jail (where the launcher re-reads it after the chdir) —
+        # the boundary resolves it absolute BEFORE forwarding, so both
+        # validations see the same file. The stub exists only in the parent
+        # cwd, never in the workspace (#262's exact split).
+        stub = tmp_path / "vendor-bin"
+        stub.write_bytes(b"#!/bin/sh\nexit 0\n")
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("PAA_EVAL_HARNESS_BIN", "vendor-bin")
+        assert not (workspace / "vendor-bin").exists()
+        adapter = get_adapter(harness_id)
+        task = load_tasks(task_set_root())[0]
+        command = adapter.command(task, workspace)  # a file here: no refusal
+        assert command
+        forwarded = dict(adapter.child_env(task, workspace))["PAA_EVAL_HARNESS_BIN"]
+        assert Path(forwarded).is_absolute()
+        assert forwarded == str(stub.resolve())
+        assert Path(forwarded).is_file()
+
+
 class TestTheModuleOverview:
     """The overview is the registry's own contract text — derived, not hand-counted.
 

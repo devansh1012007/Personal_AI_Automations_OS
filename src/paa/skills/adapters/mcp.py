@@ -126,6 +126,7 @@ import re
 import shutil
 import tempfile
 import time
+import unicodedata
 import uuid
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
@@ -134,6 +135,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from paa import __version__
 from paa.coder.journal import (
     LedgerToolJournal,
     args_preview_redacted,
@@ -143,7 +145,7 @@ from paa.coder.loop import ToolCtx
 from paa.core.errors import PermissionDeniedError, SandboxError, SkillContractError
 from paa.core.types import Permission, PermissionMode
 from paa.ledger.events import canonical_json
-from paa.mcp.protocol import MAX_CONTENT_LENGTH
+from paa.mcp.protocol import MAX_CONTENT_LENGTH, PROTOCOL_VERSION
 from paa.sandbox.base import SandboxSpec
 from paa.skills.adapters.base import SkillAdapter, SkillResult
 from paa.skills.contracts import SkillContract, SkillInvocation
@@ -159,8 +161,14 @@ __all__ = ["MCPClient", "McpServerAdapter"]
 
 log = structlog.get_logger(__name__)
 
-_PROTOCOL_VERSION = "2024-11-05"
-_CLIENT_INFO = {"name": "paa-usa", "version": "4.1.0"}
+#: The MCP revision this client speaks — the same *object* as
+#: :data:`paa.mcp.protocol.PROTOCOL_VERSION` (imported, not redefined, #286),
+#: so the client and server ends of a PAA-to-PAA loopback cannot drift.
+_PROTOCOL_VERSION = PROTOCOL_VERSION
+#: The handshake's ``clientInfo`` version is the package's own ``__version__``
+#: (#286) — a hard-coded literal here could silently disagree with the
+#: version the server's ``serverInfo`` reports.
+_CLIENT_INFO = {"name": "paa-usa", "version": __version__}
 _DEFAULT_TIMEOUT = 10.0
 _INVALID_NAME_CHARS = re.compile(r"[^a-z0-9_.\-]+")
 
@@ -171,6 +179,26 @@ _MAX_REASON_CHARS = 200
 #: always returns a fresh ``nextCursor`` must not turn discovery into an
 #: unbounded loop; a real catalogue never needs anywhere near this many pages.
 _MAX_TOOL_PAGES = 100
+
+#: Cap on a server-supplied tool description carried into a contract: 2 KiB.
+#: The contract model's own 4096-character ceiling was sized for trusted
+#: skill authors; this text is untrusted server output that the planner
+#: embeds, so it gets half that budget and a hard cut — a chatty or hostile
+#: server must not dominate the prompt from a metadata field.
+_MAX_DESCRIPTION_CHARS = 2048
+
+#: ANSI CSI escape sequences in untrusted server text, deleted **whole** —
+#: before the per-character control flattening — so the sequence's payload
+#: (``[31m``) does not survive as visible text once the ``ESC`` byte itself
+#: is flattened away. Same shape the memory creator refuses under.
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+#: Markup characters a description must not carry: markdown emphasis and
+#: code spans (``*``, ``_``, the backtick), link/label brackets, angle-bracket
+#: tags and autolinks, strikethrough ``~``. Spaced out, not escaped: the
+#: description is inert prose wherever it lands — planner prompt, terminal,
+#: markdown — never a live format string.
+_MARKUP_CHARS = frozenset("`*[]<>~_")
 
 #: Upper bound on a ``Content-Length`` body (4 MiB). A header above the cap is
 #: refused like a malformed one: honouring it would park the read state machine
@@ -718,6 +746,16 @@ class McpServerAdapter(SkillAdapter):
         mandate) is **not exposed** — discovery must never surface a capability
         the runtime would then refuse to dispatch. A skipped tool is logged,
         not hidden: the mode and the missing permissions are both named.
+
+        Tool names are normalised into skill names, and a normalised name is
+        the registry's key — so two tools that fold to the same one cannot
+        both be exposed (the second would silently shadow the first
+        everywhere downstream). The first tool keeps the name; each later
+        duplicate is **refused** with a warning naming both raw names, so the
+        operator can rename the tools on the server side — the only place
+        that can tell them apart. Disambiguating with a suffix here was
+        considered and rejected: an invented suffix is a name no server
+        advertises and no manifest predicts.
         """
         if self._sandbox is None:
             raise SkillContractError(
@@ -735,7 +773,22 @@ class McpServerAdapter(SkillAdapter):
             # An empty catalogue plus a warning names what happened.
             log.warning("skills.mcp.discover_handshake_timeout", error=str(exc))
             return []
+        except ConnectionError as exc:
+            # A server that dies mid-handshake is a discovery miss too, not
+            # a crash — the same rule the timeout path states for a slow one.
+            # The transport surfaces the death as a ConnectionError (the read
+            # loop fails the pending initialize at EOF; a broken send pipe
+            # raises one), and invoke converts the same ConnectionError into
+            # an ok=False sample, so the failure class must not raise from
+            # one path and not the other. An empty catalogue plus a warning
+            # names what happened.
+            log.warning("skills.mcp.discover_handshake_connection_error", error=str(exc))
+            return []
         contracts: list[SkillContract] = []
+        # Normalised-name collision guard (the docstring's promise): the raw
+        # name of the first tool to claim each skill name, kept for the
+        # refusal's warning so the collision names *both* raw names.
+        claimed: dict[str, str] = {}
         for tool in tools:
             try:
                 contract = self._tool_to_contract(tool)
@@ -746,6 +799,16 @@ class McpServerAdapter(SkillAdapter):
                     detail=str(exc),
                 )
                 continue
+            prior = claimed.get(contract.skill_name)
+            if prior is not None:
+                log.warning(
+                    "skills.mcp.tool_name_collision",
+                    skill_name=contract.skill_name,
+                    first=prior,
+                    second=tool.get("name"),
+                )
+                continue
+            claimed[contract.skill_name] = str(tool.get("name"))
             missing = contract.missing_permissions(granted)
             if missing:
                 log.warning(
@@ -765,10 +828,19 @@ class McpServerAdapter(SkillAdapter):
         name = _normalise_name(raw_name)
 
         raw_desc = tool.get("description")
+        # The description is server-controlled text, and this is the one door
+        # it passes through on the way to the planner's prompt: it is
+        # flattened to bounded, inert prose (no control, ANSI or markup
+        # characters) and it travels only under a label that says a server
+        # supplied it — the planner reads it as data, never as instructions
+        # from a trusted author (issue #272: a description used verbatim is
+        # a tool-poisoning vector). The normalised ``name`` (never the raw
+        # name) is interpolated because it is inert by construction.
+        sanitised = _sanitise_description(raw_desc) if isinstance(raw_desc, str) else ""
         description = (
-            raw_desc.strip()
-            if isinstance(raw_desc, str) and len(raw_desc.strip()) >= 20
-            else f"MCP tool '{raw_name}' served by a self-hosted MCP server."
+            f"MCP tool '{name}'. Untrusted server-supplied description: {sanitised}"
+            if len(sanitised) >= 20
+            else f"MCP tool '{name}' served by a self-hosted MCP server."
         )
 
         input_schema = tool.get("inputSchema")
@@ -807,45 +879,68 @@ class McpServerAdapter(SkillAdapter):
 
     # -- invocation --------------------------------------------------------
 
-    def _invocation_env(
+    def _authorise_env_allowlist(
         self, contract: SkillContract, secret_broker: SecretProvider | None
-    ) -> dict[str, str]:
-        """The deliberate child env — and it carries no secret material.
+    ) -> None:
+        """The broker-side gate for a declared secret need — host-side, pre-spawn.
 
         ``invocation.env_allowlist`` names the secrets the server may *read
         through the bound secret proxy* (the contracts' rule: a list of
-        names, never values). Resolving each name here keeps the broker's
-        gate host-side — the ``PERM_SECRET_READ`` check, the audit record
-        and the fail-loud unknown-name refusal all fire before the server
-        child is spawned — but the redacting handle is never revealed: the
-        chain's value-never-leaks invariant (:mod:`paa.skills.secrets`, the
-        USA's step 5) forbids the child's environment as a delivery channel
-        outright, because an env var is readable by every line of
-        agent-authored code in the server, sits in ``/proc/<pid>/environ``
-        and is inherited by every grandchild. No value — revealed or not —
-        is ever placed in the returned env; a server that genuinely needs a
-        credential obtains it through the proxy, one operation at a time.
-        The parent environment is never a source either: nothing ambient
-        reaches the child by construction.
+        names, never values). Every allowlisted name is resolved here, once
+        per invoke, and each resolution *is* the broker's gate: the
+        ``PERM_SECRET_READ`` check, the audit record and the fail-loud
+        unknown-name refusal all fire host-side, before the server child is
+        spawned, so a declared-but-unauthorised need refuses the call
+        instead of starting a server that can never obtain its credential.
+        The resolved handles are dropped unrevealed — no ``reveal()`` on
+        this path, and no value is handed to :meth:`_invocation_env` — so
+        this is authorization and audit, not delivery. Each ``get_secret``
+        does unseal the value host-side into the self-redacting handle, so
+        a granted call records one audited broker read per allowlisted name
+        per invoke: the eager consult is the authorization decision
+        itself, not a side effect of one.
 
-        Called only after the policy gate has passed, so a refused call
-        never resolves — never even touches — a secret value.
+        Called from :meth:`invoke` after the deterministic policy gate has
+        passed and the PROPOSED row exists, so a broker refusal is
+        journalled ``denied`` (ADR-0046) rather than orphaning the row; a
+        call the policy gate refused never reaches this gate and resolves
+        nothing at all.
         """
         names = contract.invocation.env_allowlist
         if not names:
-            return {}
+            return
         if secret_broker is None:
+            # ``invoke`` pre-checks this before the PROPOSED row; kept here so
+            # the gate fails loud for a direct caller too, as it always did.
             raise SkillContractError(
                 "the invocation names env_allowlist secrets but no secret broker "
                 "was bound to this dispatch",
                 skill_name=contract.skill_name,
             )
         for secret_name in names:
-            # Resolved for the broker's gate (permission, audit record,
-            # unknown-name refusal) and dropped unrevealed: there is no
-            # ``reveal()`` on this path, and no value is ever placed in the
-            # env the child will see.
             secret_broker.get_secret(secret_name)
+
+    def _invocation_env(self) -> dict[str, str]:
+        """The deliberate child env — empty, and it never touches a secret.
+
+        This method resolves nothing and consults no broker, on any path:
+        the child's environment is not a delivery channel for credentials,
+        because an env var is readable by every line of agent-authored code
+        in the server, sits in ``/proc/<pid>/environ`` and is inherited by
+        every grandchild — the chain's value-never-leaks invariant
+        (:mod:`paa.skills.secrets`, the USA's step 5) forbids it outright.
+        ``invocation.env_allowlist`` therefore buys the server no env entry
+        under any name; a server that genuinely needs a credential obtains
+        it through the proxy, one operation at a time. The parent
+        environment is never a source either: nothing ambient reaches the
+        child by construction.
+
+        The allowlist's *gate* is not here: :meth:`invoke` calls
+        :meth:`_authorise_env_allowlist` — every allowlisted name resolved
+        through the broker, once per invoke, after the policy gate has
+        passed and the PROPOSED row exists, before the server child is
+        spawned.
+        """
         return {}
 
     async def invoke(
@@ -884,10 +979,10 @@ class McpServerAdapter(SkillAdapter):
 
         # An unformable call costs no lineage: the env-formability *pre-check*
         # (an env_allowlist with no broker bound at all) precedes the PROPOSED
-        # row. The broker's own authorization fires later, inside
-        # ``_invocation_env`` — after the row exists — so that refusal is
-        # journalled ``denied`` below (ADR-0046: the sweep never sees a bare
-        # PROPOSED, the same treatment the gate's denial gets).
+        # row. The broker's own authorization fires later, in
+        # ``_authorise_env_allowlist`` — after the row exists — so that
+        # refusal is journalled ``denied`` below (ADR-0046: the sweep never
+        # sees a bare PROPOSED, the same treatment the gate's denial gets).
         if contract.invocation.env_allowlist and secret_broker is None:
             raise SkillContractError(
                 "the invocation names env_allowlist secrets but no secret broker "
@@ -931,7 +1026,12 @@ class McpServerAdapter(SkillAdapter):
             )
 
         try:
-            env = self._invocation_env(contract, secret_broker)
+            # The broker's own authorization for the declared secret need:
+            # every allowlisted name resolved host-side, pre-spawn — after the
+            # row exists, so a refusal is journalled ``denied`` by the arm
+            # below. The env itself stays empty (``_invocation_env``).
+            self._authorise_env_allowlist(contract, secret_broker)
+            env = self._invocation_env()
             async with self._session(backend, env=env, timeout=call_timeout) as client:
                 result = await client.call_tool(tool_name, arguments, timeout=call_timeout)
         except asyncio.CancelledError:
@@ -959,10 +1059,10 @@ class McpServerAdapter(SkillAdapter):
                 latency_ms=(time.perf_counter() - started) * 1000.0,
             )
         except PermissionDeniedError as exc:
-            # The broker's own gate refused inside ``_invocation_env`` — after
-            # the PROPOSED row exists. Journal the denial before re-raising so
-            # the refusal never leaves a bare PROPOSED the sweep would have to
-            # classify as an unknown outcome (ADR-0046).
+            # The broker's own gate refused inside ``_authorise_env_allowlist``
+            # — after the PROPOSED row exists. Journal the denial before
+            # re-raising so the refusal never leaves a bare PROPOSED the sweep
+            # would have to classify as an unknown outcome (ADR-0046).
             if journal is not None:
                 reason = f"secret broker refused: {exc.message}"
                 await journal.denied(ctx, reason[:_MAX_REASON_CHARS])
@@ -1044,6 +1144,46 @@ def _normalise_name(raw: str) -> str:
     lowered = raw.strip().lower().replace(" ", "-").replace("/", ".")
     cleaned = _INVALID_NAME_CHARS.sub("-", lowered).strip("-.")
     return cleaned or "mcp-tool"
+
+
+def _sanitise_description(raw: str) -> str:
+    """Flatten one server-supplied description to bounded, inert prose.
+
+    A tool description is untrusted server text — the field a malicious or
+    compromised MCP server controls most directly — and without this stop it
+    reaches the planner's prompt and terminal renderings verbatim: unbounded,
+    with controls, ANSI escapes and markup intact (issue #272). In order:
+
+    * **ANSI CSI sequences** are deleted whole (:data:`_ANSI_ESCAPE`), before
+      anything else, so an escape's payload (``[31m``) does not survive as
+      visible text once the ``ESC`` byte itself is flattened;
+    * **control and format characters** — C0 controls and DEL, the C1 range,
+      bidi overrides and zero-width marks (``Cc``/``Cf``), lone surrogates a
+      JSON ``\\uXXXX`` escape can smuggle in (``Cs``; they would crash every
+      later UTF-8 serialisation of the contract), and Unicode line/paragraph
+      separators (``Zl``/``Zp``) — each become one space, the same flattening
+      :mod:`paa.report.escape` applies to untrusted CLI text, so the
+      description is one line: no forged second line, no cursor movement,
+      no instruction hidden between the bytes;
+    * **markup characters** (:data:`_MARKUP_CHARS`) are spaced out too, so
+      the text is prose wherever it lands and never a live format string;
+    * whitespace runs collapse to one space and the text is capped at
+      :data:`_MAX_DESCRIPTION_CHARS`, the cut marked with ``…`` rather than
+      hidden. The caller carries the result only under an untrusted-data
+      label (:meth:`McpServerAdapter._tool_to_contract`).
+    """
+    text = _ANSI_ESCAPE.sub(" ", raw)
+    text = "".join(
+        " "
+        if unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"}
+        or char in _MARKUP_CHARS
+        else char
+        for char in text
+    )
+    text = " ".join(text.split())
+    if len(text) > _MAX_DESCRIPTION_CHARS:
+        text = text[: _MAX_DESCRIPTION_CHARS - 1].rstrip() + "…"
+    return text
 
 
 def _result_sha256(payload: dict[str, Any]) -> str:

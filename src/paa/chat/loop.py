@@ -856,11 +856,12 @@ class ChatTurnFacade:
                 outcome = result.outcome.value
                 facts_written = result.facts_written
         else:
-            signal = await self._signals.record(
+            recorded = await self._signals.record(
                 CHAT_CHANNEL,
                 payload,
                 external_id=f"{self._session_id}:{self._turn_id}:{role}",
             )
+            signal = recorded.signal
             signal_id = signal.id
             if role == _ROLE_ASSISTANT:
                 # Episodic only. The reply is the model speaking, not the

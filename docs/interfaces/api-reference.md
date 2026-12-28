@@ -119,22 +119,25 @@ its own gate (`src/paa/agents/orchestrator.py:707`).
 explainability endpoint — walk the causal chain backwards via `causation_id`.
 
 ### `POST /signals`
-**Handler:** `api/app.py:421`
+**Handler:** `api/app.py:327`
 **Request:** `SignalRequest` (`api/schemas.py:112`)
 ```json
 { "channel": "string (min 1)", "payload": {...}, "external_id": "string|null" }
 ```
-**Response:** `SignalResponse` (`api/schemas.py:112`)
+**Response:** `SignalResponse` (`api/schemas.py:120`)
 ```json
 { "signal_id": "uuid", "channel": "string", "duplicate": bool }
 ```
 **Behavior:**
 1. `_admit(runtime, essential=False)` → 429 under backpressure.
 2. Builds `SignalRepository` over `runtime.db` + cold-lake CAS
-   (`_signal_repo`, `api/app.py:378`); 503 if cold lake not configured.
-3. If `external_id` set, checks `get_by_external_id` for a pre-existing row
-   (`duplicate` flag).
-4. `repo.record(channel, payload, external_id)` → idempotent insert.
+   (`_signal_repo`, `api/app.py:537`); 503 if cold lake not configured.
+3. `repo.record(channel, payload, external_id)` → idempotent insert that
+   reports insert-winner vs incumbent atomically
+   (`SignalRecordResult.created`).
+4. `duplicate` is `not created` (`api/app.py:358`) — exactly one racing
+   redelivery of one `(channel, external_id)` answers `false`, even with
+   both requests in flight before either writes (#292).
 
 ## Request/response schemas (pydantic)
 

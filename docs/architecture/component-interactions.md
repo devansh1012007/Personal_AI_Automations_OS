@@ -102,7 +102,7 @@ flowchart TD
 | `DeterministicValidationEngine` (`validation/engine.py:192`) | Binary PASS/FAIL: schema → AST → patch → drift → tests | `validate()` (`validation/engine.py:215`) | `AstSecurityScanner`, `SchemaValidator`, `UnifiedDiffValidator`, `WorkspaceSnapshot`, optional `PytestRunner`/`Sandbox` | `CriticValidatorAdapter` (`runtime.py:114`) | Runs tests in sandbox (only check that executes code) |
 | `CoderAgent` (`coder/agent.py:85`) | Tool-using loop over the runtime | `CoderAgent.build()` (`coder/agent.py:120`) | `Runtime`, `AgentLoop`, `RouterToolCallingModel`, `ToolPermissionPolicy`, `HookRegistry`, `Session` | `paa agent` CLI (`cli/coder.py`) | Submits/runs tasks via runtime tools; writes session transcripts |
 | `AgentLoop` (`coder/loop.py:161`) | think → act → observe under permissions & hooks | `AgentLoop.run()` (`coder/loop.py:202`) | `ToolCallingModel`, `ToolPermissionPolicy`, `HookRegistry`, `Session` | `CoderAgent.ask()` | Records turns; calls tools; mutates session transcript |
-| `SignalRepository` (`storage/coldlake/signals.py:103`) | Raw signal intake; idempotent on (channel, external_id); CAS offload | `SignalRepository.record()` (`signals.py:128`) | `Database`, `ContentAddressedStore` | API (`/signals`), daemon ingestion | Writes `cold_lake_signals`; offloads blobs to CAS |
+| `SignalRepository` (`storage/coldlake/signals.py:144`) | Raw signal intake; idempotent on (channel, external_id); CAS offload | `SignalRepository.record()` (`signals.py:173`) | `Database`, `ContentAddressedStore` | API (`/signals`), daemon ingestion | Writes `cold_lake_signals`; offloads blobs to CAS |
 | `ContentAddressedStore` (`storage/coldlake/cas.py:147`) | Content-addressed, zstd-compressed blob store | `put()` / `get()` | `zstandard`, filesystem | `SignalRepository`, `copy_file_into` | Writes blobs under `cold_lake/blobs/<sha2>/<sha>.zst` |
 
 ## 3. Verified call chains
@@ -148,7 +148,7 @@ Agent.handle (reasoning.py)
 
 ```
 API POST /signals (api/app.py:166)
-  → SignalRepository.record() (signals.py:124)
+  → SignalRepository.record() (signals.py:173)
     → cold_lake_signals row (+ CAS blob if oversized)
 Daemon ingestion loop (daemon.py:239)
   → MemoryCreator.run_batch() (memory/creator.py)

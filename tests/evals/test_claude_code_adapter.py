@@ -430,6 +430,20 @@ class TestTheLauncher:
         assert "could not parse an X.Y.Z version" in completed.stderr
         assert "banana" in completed.stderr
 
+    def test_the_launcher_refuses_a_version_probe_that_exits_nonzero(self, tmp_path) -> None:
+        # Issue #264: the probe's exit status is a gate fact, not just its
+        # banner — a stub that prints the in-range version and then exits 3
+        # is refused by name quoting the status, and the vendor command is
+        # never launched (no argv report, byte-identical workspace).
+        stub = write_claude_stub(tmp_path, version="1.2.3", mode="version-fail")
+        completed, _ws, before, after = _spawn_launcher(tmp_path, stub)
+        assert completed.returncode == 2
+        assert "claude-code adapter" in completed.stderr
+        assert "the version probe exited 3" in completed.stderr
+        assert "refusing" in completed.stderr
+        assert "argv" not in completed.stdout
+        assert before == after
+
     @pytest.mark.slow
     def test_the_launcher_bounds_the_version_probe(self, tmp_path) -> None:
         # A hanging version banner is refused at the probe's own bound — the
@@ -456,9 +470,11 @@ class TestTheLauncher:
         assert set(config["mcpServers"]) == {"paa-record"}
         server = config["mcpServers"]["paa-record"]
         # The recorded_fake precedent verbatim: the run's own policy proxy,
-        # spawned through this checkout's CLI (design D1-C4).
+        # spawned through this checkout's CLI (design D1-C4), unbuffered
+        # (#370) — the proxy's stdout is the NDJSON protocol stream.
         assert server["command"] == sys.executable
         assert server["args"] == [
+            "-u",
             "-c",
             "from paa.cli.main import app; app()",
             "record",
@@ -474,6 +490,39 @@ class TestTheLauncher:
         completed, _ws, before, after = _spawn_launcher(tmp_path, stub)
         assert completed.returncode == 0
         assert before == after
+
+    def test_the_boundary_resolves_a_relative_bin_seam_absolute(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        # #262: the launcher re-reads PAA_EVAL_HARNESS_BIN from the
+        # workspace jail — a different cwd than the one the adapter
+        # validated it from — so the adapter's child env carries the seam
+        # resolved absolute. The stub exists only in the parent cwd; before
+        # the fix this run died on the launcher's "not an existing file"
+        # refusal even though the factory had accepted the override.
+        stub = write_claude_stub(tmp_path, version="1.2.3", mode="cooperate")
+        workspace = tmp_path / "ws"
+        workspace.mkdir(exist_ok=True)
+        run_dir = tmp_path / "run"
+        run_dir.mkdir(exist_ok=True)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("PAA_EVAL_HARNESS_BIN", stub.name)
+        assert not (workspace / stub.name).exists()
+        env = dict(get_adapter("claude-code").child_env(_task(), workspace))
+        env["PAA_RECORD_RUN_DIR"] = str(run_dir)
+        env["PYTHONPATH"] = src_on_path()["PYTHONPATH"]
+        assert Path(env["PAA_EVAL_HARNESS_BIN"]).is_absolute()
+        completed = subprocess.run(
+            [sys.executable, "-u", str(task_set_root() / "harnesses" / LAUNCHER_NAME)],
+            cwd=workspace,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30.0,
+        )
+        assert completed.returncode == 0, completed.stderr
+        assert "not an existing file" not in completed.stderr
+        assert "no harness binary" not in completed.stderr
 
     async def test_a_failing_stub_yields_an_honest_failed_row(
         self, home, tmp_path, monkeypatch

@@ -84,7 +84,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: correctness / reliability
 - Component: cli/acp.py + acp/client.py
-- Location: src/paa/cli/acp.py:198-219 (`acp.close()` only on the success path, outside any try/finally); src/paa/acp/client.py:354-360 (`call()` raises `TimeoutError`, nothing torn down); src/paa/sandbox/subprocess_backend.py:871,1065 (`start_new_session=True` — the child is a detached session leader, so parent exit kills nothing).
+- Location: src/paa/cli/acp.py:198-219 (`acp.close()` only on the success path, outside any try/finally); src/paa/acp/client.py:355-361 (`call()` raises `TimeoutError`, nothing torn down); src/paa/sandbox/subprocess_backend.py:871,1065 (`start_new_session=True` — the child is a detached session leader, so parent exit kills nothing).
 - Root cause: the CLI's `_run()` has `finally: await runtime.close()` but the `AcpClient` (owning the SandboxSession) is not closed in that finally; `close()` is reached only when `initialize`/`new_session`/`prompt` all return.
 - Trigger: `paa acp client -- <agent> --prompt "…" --timeout 5` against any agent that takes longer than the budget (or whose pipe breaks mid-handshake).
 - Expected: the CLI tears the session down (whole-tree kill, the C5.2 contract ADR-0053 §5 relies on) before exiting nonzero.
@@ -232,7 +232,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: likely
 - Category: correctness / reliability
 - Component: acp/server.py
-- Location: src/paa/acp/server.py:357-394 (`on_delta` runs inside the turn's try; a `BrokenPipeError` from `_send` is caught by `except Exception` at :383, whose handler calls `_answer`→`_send` again — re-raising out of the task); :431–455 (`quiesce()` awaits tasks unguarded; `_shutdown` runs `quiesce` before the `end_session` loop, so a raising task aborts teardown mid-way and the remaining sessions never get `CHAT_SESSION_ENDED acp-eof` rows).
+- Location: src/paa/acp/server.py:374-411 (`on_delta` runs inside the turn's try; a `BrokenPipeError` from `_send` is caught by `except Exception` at :400, whose handler calls `_answer`→`_send` again — re-raising out of the task); :448–472 (`quiesce()` awaits tasks unguarded; `_shutdown` runs `quiesce` before the `end_session` loop, so a raising task aborts teardown mid-way and the remaining sessions never get `CHAT_SESSION_ENDED acp-eof` rows).
 - Trigger: the editor closes the pipe while a turn is streaming (the skill's "client vanishes mid-task").
 - Expected: best-effort, total teardown — cancel turns, end every session, then die quietly.
 - Actual: cleanup is best-effort *up to the first write failure*; subsequent sessions' end rows are skipped and the CLI exits with a traceback (runtime.close() still runs via cli/acp.py:112-113).

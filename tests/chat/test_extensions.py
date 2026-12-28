@@ -543,7 +543,8 @@ class TestMcpToolsAsChatCapabilities:
         catalogue = await surface.capability_catalogue()
         assert [c.skill_name for c in catalogue] == ["echo"]
         assert render_capability_lines(catalogue) == [
-            "echo v0.1.0 — Echo the given message straight back to the caller."
+            "echo v0.1.0 — MCP tool 'echo'. Untrusted server-supplied "
+            "description: Echo the given message straight back to the caller."
         ]
 
         # -- a chat turn uses it: the directive dispatches through the USA

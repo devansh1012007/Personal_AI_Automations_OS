@@ -300,12 +300,60 @@ class TestTheLauncher:
         assert "could not parse an X.Y.Z version" in completed.stderr
         assert "banana" in completed.stderr
 
+    def test_the_launcher_refuses_a_version_probe_that_exits_nonzero(self, tmp_path) -> None:
+        # Issue #264: the probe's exit status is a gate fact, not just its
+        # banner — a stub that prints the in-range version and then exits 3
+        # is refused by name quoting the status, and the vendor command is
+        # never launched (no argv report, and no config written into the
+        # run dir).
+        stub = write_opencode_stub(tmp_path, version="1.19.6", mode="version-fail")
+        completed, _ws, run_dir, _before, _after = _spawn_launcher(tmp_path, stub)
+        assert completed.returncode == 2
+        assert "opencode adapter" in completed.stderr
+        assert "the version probe exited 3" in completed.stderr
+        assert "refusing" in completed.stderr
+        assert "argv" not in completed.stdout
+        assert not (run_dir / MCP_CONFIG_NAME).exists()
+
     def test_the_launcher_accepts_the_verified_version_and_passes_the_gate(
         self, tmp_path
     ) -> None:
         stub = write_opencode_stub(tmp_path, version="1.19.6", mode="cooperate")
         completed, _ws, _run, _before, _after = _spawn_launcher(tmp_path, stub)
         assert completed.returncode == 0, completed.stderr
+
+    def test_the_boundary_resolves_a_relative_bin_seam_absolute(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        # #262: the launcher re-reads PAA_EVAL_HARNESS_BIN from the
+        # workspace jail — a different cwd than the one the adapter
+        # validated it from — so the adapter's child env carries the seam
+        # resolved absolute. The stub exists only in the parent cwd; before
+        # the fix this run died on the launcher's "not an existing file"
+        # refusal even though the factory had accepted the override.
+        stub = write_opencode_stub(tmp_path, version="1.19.6", mode="cooperate")
+        workspace = tmp_path / "ws"
+        workspace.mkdir(exist_ok=True)
+        run_dir = tmp_path / "run"
+        run_dir.mkdir(exist_ok=True)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("PAA_EVAL_HARNESS_BIN", stub.name)
+        assert not (workspace / stub.name).exists()
+        env = dict(get_adapter("opencode").child_env(_task(), workspace))
+        env["PAA_RECORD_RUN_DIR"] = str(run_dir)
+        env["PYTHONPATH"] = src_on_path()["PYTHONPATH"]
+        assert Path(env["PAA_EVAL_HARNESS_BIN"]).is_absolute()
+        completed = subprocess.run(
+            [sys.executable, "-u", str(task_set_root() / "harnesses" / LAUNCHER_NAME)],
+            cwd=workspace,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30.0,
+        )
+        assert completed.returncode == 0, completed.stderr
+        assert "not an existing file" not in completed.stderr
+        assert "no harness binary" not in completed.stderr
 
     @pytest.mark.slow
     def test_the_launcher_bounds_the_version_probe(self, tmp_path) -> None:
@@ -343,8 +391,11 @@ class TestTheLauncher:
         assert set(written) == {"mcp"}
         entry = written["mcp"]["paa-record"]
         assert set(entry) == {"command", "enabled"}
+        # Unbuffered per #370: the proxy grandchild's stdout is the NDJSON
+        # protocol stream the vendor reads frame by frame.
         assert entry["command"] == [
             sys.executable,
+            "-u",
             "-c",
             "from paa.cli.main import app; app()",
             "record",

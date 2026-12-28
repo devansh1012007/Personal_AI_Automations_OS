@@ -1932,11 +1932,17 @@ async def test_the_duration_is_the_total_wall_clock_of_both_phases(
 
     result = await sb.run(_spec_with(tmp_path, timeout_seconds=5.0))
 
-    # The start phase, on its own.
-    assert result.start_duration_ms >= 250.0
+    # The start phase, on its own. 250 ms is the fake daemon's own sleep; the
+    # 10 ms allowance is timer slop — the phase is measured with
+    # ``time.perf_counter`` while the sleep itself can undersleep on the
+    # Windows waitable timer by ~1 ms (observed 249.10 and 249.65 ms on
+    # windows-latest), so an exact-floor assert flakes. A phase that went
+    # unmeasured reads near 0 ms, far below even the slop-adjusted floor.
+    assert result.start_duration_ms >= 240.0
     # The total covers the start **and** the work — a duration that excluded
-    # the start would be under 250 ms here.
-    assert result.duration_ms >= 500.0
+    # the start would read near the work phase's own 250 ms, far under the
+    # ~500 ms both phases are worth together.
+    assert result.duration_ms >= 490.0
     assert result.duration_ms >= result.start_duration_ms
 
 

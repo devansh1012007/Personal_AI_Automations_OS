@@ -47,7 +47,7 @@ with open("unmediated.txt", "w") as fh:
     fh.write("the harness did this alone")
 
 proxy = subprocess.Popen(
-    [sys.executable, "-c",
+    [sys.executable, "-u", "-c",
      "from paa.cli.main import app; app()",
      "record", "proxy", "--run-dir", run_dir],
     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -96,7 +96,7 @@ import json, os, signal, subprocess, sys
 
 run_dir = os.environ["PAA_RECORD_RUN_DIR"]
 proxy = subprocess.Popen(
-    [sys.executable, "-c",
+    [sys.executable, "-u", "-c",
      "from paa.cli.main import app; app()",
      "record", "proxy", "--run-dir", run_dir],
     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)

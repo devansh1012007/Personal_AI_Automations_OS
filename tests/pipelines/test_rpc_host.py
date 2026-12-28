@@ -43,7 +43,9 @@ import asyncio
 import io
 import json
 import os
+import re
 import shutil
+import subprocess
 import sys
 import threading
 import uuid
@@ -844,6 +846,86 @@ class TestShellLanguageProof:
         assert records[1].fingerprint == fingerprint(
             "think", {"prompt": "what shall we do?", "role": "worker"}
         )
+
+
+class TestShellTokenForAnchorsTheKey:
+    """#371: the proof's ``token_for()`` — the name must START a key.
+
+    The script's own header honestly declares it handles fixed shapes,
+    not general JSON; #371's complaint was that the sed behind
+    ``token_for()`` left that boundary looser than declared — the key
+    name was matched anywhere in the tokens object, so a longer key
+    (an ``overthink`` offered where ``think`` was asked for) could
+    satisfy the lookup by position instead of by boundary. The fix
+    anchors the match: the quote that opens the name must follow ``{``
+    or ``,`` (spaces tolerated for a producer that pretty-prints).
+
+    What is pinned here is the wire-visible half: the script itself,
+    driven unattended with the whole conversation pre-scripted on stdin
+    (the frozen order the proof reads it in), must put the exact
+    granted key's nonce — and nothing a longer key could offer — into
+    the ``ctx.think`` request's token param. The host-delivered compact
+    shape is already pinned above by ``TestShellLanguageProof`` over a
+    real host; these cases cover the anchoring the host itself can
+    never emit, because its grants are the frozen capability names and
+    its serializer is pinned compact.
+    """
+
+    @pytest.mark.skipif(shutil.which("bash") is None, reason="no bash to drive")
+    @pytest.mark.parametrize(
+        ("tokens", "expected"),
+        [
+            # The frozen wire shape: compact, exactly as the host writes it.
+            ('{"think":"deadbeef"}', "deadbeef"),
+            # A producer that pretty-prints (spaces after ":") is still read.
+            ('{"think": "deadbeef"}', "deadbeef"),
+            # Spaces after "{" too — the anchor tolerates them, not requires them.
+            ('{ "think": "deadbeef"}', "deadbeef"),
+            # #371's named case: a longer key never satisfies the lookup.
+            ('{"overthink":"zzz"}', ""),
+            # A flat multi-key object yields the exact entry, whichever side.
+            ('{"now":"clock","think":"deadbeef"}', "deadbeef"),
+            # Nothing granted: nothing sent — the honest -32006 outcome upstream.
+            ("", ""),
+        ],
+    )
+    def test_the_think_request_carries_the_exact_keys_nonce(
+        self, tokens: str, expected: str
+    ) -> None:
+        """One tokens env, one conversation, one ``ctx.think`` frame to inspect."""
+        bash = shutil.which("bash")
+        assert bash is not None  # the skipif guard owns the None case
+        # The frozen conversation order the proof reads stdin in:
+        # initialize, run, the ctx.now reply, the ctx.think reply,
+        # shutdown — every line pre-scripted so the child runs to its
+        # final result with no live host answering it.
+        conversation = "\n".join(
+            (
+                '{"jsonrpc":"2.0","id":1,"method":"pipeline.initialize",'
+                '"params":{"protocol":"paa-pipeline/1"}}',
+                '{"jsonrpc":"2.0","id":2,"method":"pipeline.run","params":{}}',
+                '{"jsonrpc":"2.0","id":0,"result":"2026-01-01T12:00:00"}',
+                '{"jsonrpc":"2.0","id":1,"result":{"answer":"consider"}}',
+                '{"jsonrpc":"2.0","id":3,"method":"pipeline.shutdown"}',
+            )
+        ) + "\n"
+        outcome = subprocess.run(
+            [bash, str(_SHELL_PROOF)],
+            input=conversation,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={**os.environ, TOKENS_ENV: tokens},
+        )
+        assert outcome.returncode == 0, outcome.stderr
+        think = [
+            line for line in outcome.stdout.splitlines() if '"method":"ctx.think"' in line
+        ]
+        # Exactly one think request, carrying exactly the queried key's entry.
+        assert len(think) == 1
+        token = re.search(r'"token":"([^"]*)"', think[0])
+        assert token is not None
+        assert token.group(1) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -1690,3 +1772,28 @@ class TestBearerDelivery:
         result = await host.run("say hello")
         assert result.status is PipelineStatus.COMPLETED
         assert host.child_name == _CHILD_NAME
+
+
+def test_dispatch_is_total_over_hostile_frames() -> None:
+    """A malformed frame from a child must not end the read loop (issue #296).
+
+    An unhashable reply id used to raise TypeError at the pending-table pop,
+    and oversized integers / deep nesting raised ValueError / RecursionError
+    out of json.loads. Each escaped _read_loop and failed every run.
+    """
+    import asyncio
+
+    host = object.__new__(RpcPipelineHost)
+    loop = asyncio.new_event_loop()
+    try:
+        pending = loop.create_future()
+        host._pending = {7: pending}
+        host._dispatch('{"id": [1], "result": {}}')
+        host._dispatch('{"id": {"nested": true}, "result": {}}')
+        host._dispatch("[" * 70_000)
+        host._dispatch("1" * 5_000)
+        assert not pending.done()
+        host._dispatch('{"id": 7, "result": {"ok": true}}')
+        assert pending.result()["result"] == {"ok": True}
+    finally:
+        loop.close()

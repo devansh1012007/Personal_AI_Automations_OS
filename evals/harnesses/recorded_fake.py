@@ -101,9 +101,15 @@ async def _run() -> int:
 
     # The proxy is spawned exactly the way the recorder's stanza spells
     # it: a child of the harness, speaking MCP over stdio. A real
-    # harness's MCP config would name the same command.
+    # harness's MCP config would name the same command. ``-u`` keeps the
+    # proxy grandchild's stdout unbuffered (issue #370): that stdout IS
+    # the NDJSON protocol stream this harness reads frame by frame, and a
+    # reply left sitting in the interpreter's block buffer would stall the
+    # next readline — frame delivery must not depend on the CLI flushing
+    # per frame on its own.
     proxy = await asyncio.create_subprocess_exec(
         sys.executable,
+        "-u",
         "-c",
         "from paa.cli.main import app; app()",
         "record",

@@ -51,6 +51,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Final
+from urllib.parse import quote
 
 import structlog
 
@@ -110,6 +111,14 @@ _DEFAULT_TIMEOUT: Final = 10.0
 
 #: Ledger refusal reasons are bounded, exactly as the MCP server bounds its own.
 _MAX_REASON_CHARS: Final = 200
+
+#: The permission-option kinds that carry an approval, and the reject kinds
+#: an allow verdict fails closed onto when the agent offered no allow door.
+#: The journal keys off the *selected* kind — a fail-closed selection is a
+#: refusal on the wire whatever the verdict said — so the selector and the
+#: journal branch must read one shared table, never two that can drift.
+_ALLOW_OPTION_KINDS: Final = ("allow_once", "allow_always")
+_REJECT_OPTION_KINDS: Final = ("reject_once", "reject_always")
 
 #: The verdict for a tool call that carried no name: deny, with the reason
 #: stated once. A call the policy cannot classify is refused rather than
@@ -530,9 +539,13 @@ class AcpClient:
 
         The journal rows land on a per-call lineage (the MCP server's audit
         shape): ``TOOL_CALL_PROPOSED`` before the decision is acted on, then
-        ``DENIED`` (with the ``denied_unattended`` resolution in the reason
-        for an ask) or ``COMPLETED`` attesting the outcome that was actually
-        sent. What the agent does *after* the decision is its own execution
+        ``DENIED`` or ``COMPLETED`` keyed on the option actually selected,
+        never on the verdict alone — an allow-kind selection is attested
+        ``COMPLETED`` hashing the outcome that was actually sent, while a
+        fail-closed reject selection or the ``cancelled`` outcome (an
+        unattended ask resolves as ``denied_unattended`` there) journals
+        ``DENIED`` with the outcome the agent received named in the reason.
+        What the agent does *after* the decision is its own execution
         — this journal attests the boundary, not the agent's internals.
         """
         tool_call = params.get("toolCall")
@@ -577,14 +590,13 @@ class AcpClient:
         if journal is not None:
             await journal.before(ctx)  # the attempt is a fact before it is a decision
 
-        outcome, option = _select_permission_option(
+        outcome, option, kind = _select_permission_option(
             options, allow=decision.outcome is PermissionOutcome.ALLOW
         )
         # ONE payload, built once: what is journalled is exactly what is sent
-        # on the wire. The cancelled-allow case carries no ``optionId`` here —
-        # the same shape ``result_response`` carries — so the COMPLETED row's
-        # hash attests bytes the agent could actually have received, never a
-        # payload that exists only in the journal.
+        # on the wire — a COMPLETED row's hash attests bytes the agent could
+        # actually have received, never a payload that exists only in the
+        # journal.
         if outcome == "cancelled":
             # No option of the needed kind existed (and for an allow verdict,
             # not even a reject one to fail closed with): the only
@@ -592,11 +604,21 @@ class AcpClient:
             payload: dict[str, Any] = {"outcome": {"outcome": "cancelled"}}
         else:
             payload = {"outcome": {"outcome": "selected", "optionId": option}}
-        if decision.outcome is PermissionOutcome.ALLOW:
-            if journal is not None:
+        # The ledger outcome follows the option actually selected, never the
+        # verdict alone (#274): an allow verdict that failed closed onto a
+        # reject option — or resolved to ``cancelled`` — told the agent no,
+        # and the DENIED row says so in the outcome's own words instead of
+        # attesting a completion that never crossed the wire.
+        if journal is not None:
+            if kind in _ALLOW_OPTION_KINDS:
                 await journal.after(ctx, ok=True, result_sha=_outcome_sha256(payload))
-        elif journal is not None:
-            await journal.denied(ctx, _denial_reason(decision)[:_MAX_REASON_CHARS])
+            else:
+                reason = (
+                    _fail_closed_reason(kind, option)
+                    if decision.outcome is PermissionOutcome.ALLOW
+                    else _denial_reason(decision)
+                )
+                await journal.denied(ctx, reason[:_MAX_REASON_CHARS])
         return result_response(request_id, payload)
 
     async def _serve_fs_read(
@@ -607,7 +629,9 @@ class AcpClient:
         if self._workspace is None:  # pragma: no cover - start() gates every path here
             raise AcpError(INTERNAL_ERROR, "the client has no workspace to read from")
         arguments = {
-            key: params[key] for key in ("path", "line", "limit") if params.get(key) is not None
+            key: params[key]
+            for key in ("path", "line", "limit", "offset")
+            if params.get(key) is not None
         }
         ctx = ToolCtx(
             session_id=_journal_session_id(params),
@@ -626,6 +650,7 @@ class AcpClient:
                 params.get("path"),
                 line=params.get("line"),
                 limit=params.get("limit"),
+                offset=params.get("offset"),
             )
         except AcpError as exc:
             if journal is not None:
@@ -642,9 +667,15 @@ class AcpClient:
             # The mirror of the server front's own marker (``_handle_fs_read``):
             # ACP's result carries only ``content``, so a capped read is marked
             # on ``_meta`` — the protocol's extensibility slot — never silent.
-            # An agent that believes a 64 KB prefix is the whole file is the
-            # exact cross-front drift fs.py's docstring warns about.
-            result["_meta"] = {"truncated": True}
+            # The ``nextOffset`` cursor beside it is the paging half of the
+            # same marker (issue #285): the offset the agent passes back as
+            # ``offset`` to read past the 64 KB cap. An agent that believes a
+            # 64 KB prefix is the whole file is the exact cross-front drift
+            # fs.py's docstring warns about.
+            meta: dict[str, Any] = {"truncated": True}
+            if served.next_offset is not None:
+                meta["nextOffset"] = served.next_offset
+            result["_meta"] = meta
         return result_response(request_id, result)
 
     def _journal_for(self, ctx: ToolCtx) -> LedgerToolJournal | None:
@@ -667,14 +698,20 @@ def _journal_session_id(params: dict[str, Any]) -> str:
     there makes the split ambiguous (the journal refuses it outright, and
     the ask would die as an internal error instead of being mediated), and
     two agents reusing one id would collapse their rows together. The id is
-    neutralised here so an agent string can never break or share the audit
-    namespace; the agent's own value stays visible on the wire, not in the
-    journal's key space.
+    percent-encoded — reversibly, with nothing left safe — so an agent
+    string can neither break nor share the audit namespace: the encoding
+    is injective (``a:b`` and ``a_b`` stay distinct keys, where a blind
+    ``_`` substitution folded them together) and no ``:`` survives it into
+    the discriminator. The agent's own value stays visible on the wire, not
+    in the journal's key space.
     """
-    return str(params.get("sessionId") or "acp").replace(":", "_")
+    raw = params.get("sessionId")
+    return quote(str(raw) if raw else "acp", safe="")
 
 
-def _select_permission_option(options: list[Any], *, allow: bool) -> tuple[str, str | None]:
+def _select_permission_option(
+    options: list[Any], *, allow: bool
+) -> tuple[str, str | None, str | None]:
     """Pick the option the verdict needs, failing closed.
 
     An ``allow`` verdict wants an allow-kind option; a deny wants a reject
@@ -683,16 +720,21 @@ def _select_permission_option(options: list[Any], *, allow: bool) -> tuple[str, 
     did not open — and a verdict with no usable option at all resolves to
     the ``cancelled`` outcome, the only non-approval answer ACP's permission
     vocabulary has.
+
+    The kind of the option actually selected is returned with it, because
+    that — not the verdict — is what the journal must attest: the kind
+    cannot be reconstructed from the optionId without re-running this
+    selection (an agent may offer one id under two kinds).
     """
-    wanted = ("allow_once", "allow_always") if allow else ("reject_once", "reject_always")
-    fallback = ("reject_once", "reject_always") if allow else ()
+    wanted = _ALLOW_OPTION_KINDS if allow else _REJECT_OPTION_KINDS
+    fallback = _REJECT_OPTION_KINDS if allow else ()
     for kinds in (wanted, fallback):
         for option in options:
             if isinstance(option, dict) and option.get("kind") in kinds:
                 option_id = option.get("optionId")
                 if isinstance(option_id, str) and option_id:
-                    return "selected", option_id
-    return "cancelled", None
+                    return "selected", option_id, option.get("kind")
+    return "cancelled", None, None
 
 
 def _denial_reason(decision: PermissionDecision) -> str:
@@ -707,20 +749,69 @@ def _denial_reason(decision: PermissionDecision) -> str:
     return f"denied by policy: {decision.reason}"
 
 
+def _fail_closed_reason(kind: str | None, option: str | None) -> str:
+    """The journalled reason when an allow verdict could not be delivered.
+
+    The policy said yes; the agent's own option list said no. The DENIED row
+    must name the outcome that actually crossed the wire — the reject option
+    the mediator failed closed onto, or the ``cancelled`` outcome when not
+    even a reject door existed — so a reader reconciling the ledger against
+    the agent's report of the ask sees the same refusal on both sides.
+    """
+    if option is not None:  # a reject-kind option was selected (kind with it)
+        return (
+            f"policy allowed the call but the agent offered no allow option: "
+            f"failed closed onto the {kind} option {option!r} — the agent was told no"
+        )
+    return (
+        "policy allowed the call but the agent offered no usable option: "
+        "answered with the cancelled outcome"
+    )
+
+
 def _outcome_sha256(payload: dict[str, Any]) -> str:
     """The result hash a COMPLETED row attests (canonical JSON)."""
     return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
 
 
 def _result_of(reply: dict[str, Any], method: str) -> dict[str, Any]:
-    """The result object of a reply, raising the reply's error if any."""
+    """The result object of a reply, raising the reply's error if any.
+
+    The reply is an agent's field, read blind: its ``error`` may arrive as
+    any shape JSON allows — a bare string, a dict whose ``code`` is not a
+    number — and every malformed one still raises the typed
+    :class:`AcpError` this module's callers already catch, never the
+    ``AttributeError``/``ValueError`` of parsing it (see :func:`_error_of`).
+    """
     if "error" in reply:
-        error = reply["error"]
-        raise AcpError(
-            int(error.get("code", INTERNAL_ERROR)),
-            str(error.get("message", "agent error")),
-        )
+        raise _error_of(reply["error"])
     result = reply.get("result")
     if not isinstance(result, dict):
         raise AcpError(INTERNAL_ERROR, f"{method} returned no result object")
     return result
+
+
+def _error_of(error: Any) -> AcpError:
+    """One reply ``error`` member as an :class:`AcpError`, defensively.
+
+    A non-object error carries no members to read: it resolves to
+    ``INTERNAL_ERROR`` with the object's own text as the message — a bare
+    string is a whole failure statement a sloppy agent sent — or a
+    statement of the shape when it has no text. An object's ``code``
+    survives while it is an integer or int-like (a numeric string, a
+    float) and resolves to ``INTERNAL_ERROR`` otherwise, never the cast's
+    own exception; the message is the object's text when it carried one,
+    and a statement of the object when it did not.
+    """
+    if not isinstance(error, dict):
+        message = error if isinstance(error, str) and error else f"agent error: {error!r}"
+        return AcpError(INTERNAL_ERROR, message)
+    code = error.get("code", INTERNAL_ERROR)
+    if isinstance(code, bool) or not isinstance(code, int):
+        try:
+            code = int(code)
+        except (TypeError, ValueError, OverflowError):
+            code = INTERNAL_ERROR
+    raw = error.get("message")
+    message = raw if isinstance(raw, str) and raw else f"agent error: {error!r}"
+    return AcpError(code, message)

@@ -123,10 +123,10 @@ trip and still rejects everything downstream. Effort: 0.5 day.
 
 | Location | Defect | Status |
 |---|---|---|
-| `src/paa/skills/adapters/mcp.py:758` | `_invocation_env` writes revealed secret values into the sandbox child's environment, contradicting the chain's own value-never-leaks inv... | - |
+| `src/paa/skills/adapters/mcp.py:765` | `_invocation_env` writes revealed secret values into the sandbox child's environment, contradicting the chain's own value-never-leaks inv... | - |
 | `src/paa/skills/usa.py:239` | Unified Skill Adapter bypasses the schema gate's unsupported-keyword refusal; `validate_tool_output`/`validate` are dead code | - |
 
-1. `src/paa/skills/adapters/mcp.py:758` - `_invocation_env` must never place revealed secret values into the child
+1. `src/paa/skills/adapters/mcp.py:765` - `_invocation_env` must never place revealed secret values into the child
    environment; enforce the never-leaks invariant with an env-scan test.
 2. `src/paa/skills/usa.py:239` - route `validate_tool_output` through the same unsupported-keyword refusal
    as the schema gate. Test: unsupported keyword through the adapter.
@@ -181,7 +181,7 @@ Effort: 1 day.
 | Location | Defect | Status |
 |---|---|---|
 | `scripts/test-env.sh:32` | redislite server is shut down when the heredoc python exits; "redis: up" is false | - |
-| `src/paa/acp/server.py:258` | session/cancel racing the prompt task's first step leaves the session/prompt request unanswered forever | - |
+| `src/paa/acp/server.py:275` | session/cancel racing the prompt task's first step leaves the session/prompt request unanswered forever | - |
 | `src/paa/docssite/links.py:601` | markdown link to an absolute or root-escaping destination crashes the render with unhandled ValueError (and diverges from the markdown-li... | - |
 | `src/paa/improvement/meta.py:66` | incremental prototype update is not a running mean; diverges from `fit()` on identical data | - |
 | `src/paa/pipelines/registry.py:497` | `_scan_installed` silently collapses multiple installed versions; lexicographic sort can register the OLDER one | - |
@@ -189,7 +189,7 @@ Effort: 1 day.
 
 1. `src/paa/pipelines/registry.py:497` - register all installed versions or select by explicit rule
    (highest semver). Test: two installed versions.
-2. `acp/server.py:258` - answer the session/prompt request when cancel races the first
+2. `acp/server.py:275` - answer the session/prompt request when cancel races the first
    step. Test: cancel before first step.
 3. `docssite/links.py:601` - absolute/root-escaping destinations become broken-link
    warnings, not unhandled ValueError. Test: root-escaping destination.

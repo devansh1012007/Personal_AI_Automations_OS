@@ -32,6 +32,7 @@ from paa.storage.coldlake.cas import (
 from paa.storage.coldlake.signals import (
     DEFAULT_INLINE_THRESHOLD_BYTES,
     Signal,
+    SignalRecordResult,
     SignalRepository,
 )
 
@@ -48,6 +49,7 @@ __all__ = [
     "BlobStore",
     "ContentAddressedStore",
     "Signal",
+    "SignalRecordResult",
     "SignalRepository",
     "copy_file_into",
     "export_to_file",

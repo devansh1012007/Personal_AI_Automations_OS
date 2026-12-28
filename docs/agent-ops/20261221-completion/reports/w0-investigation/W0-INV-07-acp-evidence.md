@@ -29,7 +29,7 @@ ORCH-DIGEST:END
 
 ### 1. ACP transcript digest
 
-What the bounded preview holds today: `_text_collector`'s sink keeps only string `update.content.text` chunks, capped at 4000 chars, malformed updates skipped [VERIFIED src/paa/agents/acp_adapter.py:497-520]; the ACP client deliberately does NOT journal the streamed transcript — "observing a harness's full flight is the recorder's job (C7.3); this adapter journals the *boundary*" [VERIFIED src/paa/acp/client.py:29-37; docs/adr/0053-acp-v1-minimal.md:110-112]. The client journals the mediation boundary as `TOOL_CALL_PROPOSED → DENIED/COMPLETED` rows via `LedgerToolJournal.before/after/denied` (ADR-0046 family) [VERIFIED src/paa/acp/client.py:576-599, 620-632; tests/acp/test_client_mediation.py:190-260].
+What the bounded preview holds today: `_text_collector`'s sink keeps only string `update.content.text` chunks, capped at 4000 chars, malformed updates skipped [VERIFIED src/paa/agents/acp_adapter.py:497-520]; the ACP client deliberately does NOT journal the streamed transcript — "observing a harness's full flight is the recorder's job (C7.3); this adapter journals the *boundary*" [VERIFIED src/paa/acp/client.py:29-37; docs/adr/0053-acp-v1-minimal.md:110-112]. The client journals the mediation boundary as `TOOL_CALL_PROPOSED → DENIED/COMPLETED` rows via `LedgerToolJournal.before/after/denied` (ADR-0046 family) [VERIFIED src/paa/acp/client.py:588-620, 641-660; tests/acp/test_client_mediation.py:190-259].
 
 Design options for a full transcript digest:
 

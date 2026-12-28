@@ -1,5 +1,7 @@
 ## **Core Architecture Specification and Production Runtime RFC**
 
+> **Path note:** this document lived at `docs/Core Architecture Specification and Production Runtime RFC.md` until issue #378 dropped the spaces from the two top-level spec filenames; only the name changed, not the content. Do not restore a copy at the old space-containing path.
+
 This document specifies the end-to-end technical architecture, cryptographic event-ledgers, polyglot storage layer topologies, containment sandboxes, and behavioral self-improvement loops for the Personal Autonomous Cognitive Operating System Runtime (v4.0).
 
 ## **1\. Architectural Topology & Polyglot Storage Core**

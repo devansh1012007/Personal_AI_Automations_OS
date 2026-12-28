@@ -19,7 +19,7 @@ from paa.skills.adapters.native import NativeAdapter, NativeCallable
 from paa.skills.contracts import SkillContract, SkillInvocation
 from paa.skills.registry import SkillRegistry
 from paa.skills.secrets import SecretBroker
-from paa.skills.usa import UnifiedSkillAdapter
+from paa.skills.usa import UnifiedSkillAdapter, _BoundSecretProxy
 from paa.storage.relational.database import Database
 
 _SECRET_NAME = "API_KEY"
@@ -31,6 +31,7 @@ def _native_contract(
     *,
     output_schema: dict[str, Any] | None = None,
     permissions: tuple[str, ...] = (),
+    allowlist: tuple[str, ...] = (),
     reliability: float = 0.5,
     risk: float = 0.2,
 ) -> SkillContract:
@@ -44,7 +45,9 @@ def _native_contract(
         risk_profile=risk,
         required_permissions=permissions,  # type: ignore[arg-type]
         reliability_weight=reliability,
-        invocation=SkillInvocation(kind="native_callable", target=name),
+        invocation=SkillInvocation(
+            kind="native_callable", target=name, env_allowlist=allowlist
+        ),
     )
 
 
@@ -219,6 +222,7 @@ class TestSecretProxy:
             "reader-skill",
             output_schema={"type": "object", "properties": {"matched": {"type": "boolean"}}},
             permissions=(Permission.SECRET_READ.value,),
+            allowlist=(_SECRET_NAME,),
         )
 
         def _reader(args: dict[str, Any], *, get_secret: Any) -> dict[str, Any]:
@@ -255,6 +259,7 @@ class TestSecretProxy:
             "reader-skill",
             output_schema={"type": "object", "properties": {"matched": {"type": "boolean"}}},
             permissions=(Permission.SECRET_READ.value,),
+            allowlist=(_SECRET_NAME,),
         )
 
         def _reader(args: dict[str, Any], *, get_secret: Any) -> dict[str, Any]:
@@ -300,9 +305,12 @@ class TestSecretProxy:
         stored credential under any mode that grants ``SECRET_READ`` (five of
         six do) — and declaring the permission was a liability (it alone
         tripped a LOCKDOWN refusal) with no benefit. Now the omission is the
-        lock: the resolver refuses before the broker opens the record, the
-        audit trail shows a denial rather than an issuance, and the dispatch
-        comes back as a scored ``ok=False`` sample with the value never moved.
+        lock — doubly so since #270: a manifest that says nothing about
+        secrets names no allowlist either, so the resolver refuses at the
+        proxy's allowlist gate, before the broker is ever consulted. Nothing
+        is issued, the audit trail stays empty (the name never reached the
+        broker), and the dispatch comes back as a scored ``ok=False``
+        sample with the value never moved.
         """
         usa, registry, native = wired
         contract = _native_contract("undeclared-reader")  # permissions=()
@@ -314,6 +322,40 @@ class TestSecretProxy:
         await _register(registry, native, contract, _reader)
         result = await usa.dispatch(
             "undeclared-reader", {}, mode=PermissionMode.AUTO, secret_broker=broker
+        )
+        assert result.ok is False
+        assert "PermissionDeniedError" in (result.error or "")
+        assert _SECRET_VALUE not in (result.error or "")
+        # The refusal fired at the proxy, ahead of the broker: no audit row,
+        # and above all no issuance.
+        assert broker.audit_log() == []
+
+    async def test_undeclared_secret_read_with_allowlist_denies_at_the_broker(
+        self, wired, broker: SecretBroker
+    ) -> None:
+        """The grant gate still fires at the broker when the allowlist is
+        explicit.
+
+        A contract that names an allowlist but omits ``SECRET_READ`` from its
+        required permissions passes the proxy's name gate and is refused by
+        the broker's own grant gate — the denial lands in the audit trail
+        (``reason=missing_secret_read``), which is where this refusal lived
+        before #270 moved the no-allowlist refusal up to the proxy.
+        """
+        usa, registry, native = wired
+        contract = _native_contract(
+            "named-but-undeclared-reader",
+            permissions=(),
+            allowlist=(_SECRET_NAME,),
+        )
+
+        def _reader(args: dict[str, Any], *, get_secret: Any) -> dict[str, Any]:
+            secret = get_secret(_SECRET_NAME)
+            return {"matched": secret.reveal() == _SECRET_VALUE}
+
+        await _register(registry, native, contract, _reader)
+        result = await usa.dispatch(
+            "named-but-undeclared-reader", {}, mode=PermissionMode.AUTO, secret_broker=broker
         )
         assert result.ok is False
         assert "PermissionDeniedError" in (result.error or "")
@@ -331,12 +373,18 @@ class TestSecretProxy:
     async def test_declared_secret_read_still_resolves(
         self, wired, broker: SecretBroker
     ) -> None:
-        """The declaration gate narrows nothing away from a compliant skill."""
+        """The declaration gate narrows nothing away from a compliant skill.
+
+        A contract that declares ``SECRET_READ`` *and names the secret in its
+        ``env_allowlist``* resolves it exactly as before the fail-closed
+        default (#270): the allowlist must be explicit, and explicit works.
+        """
         usa, registry, native = wired
         contract = _native_contract(
             "declared-reader",
             output_schema={"type": "object", "properties": {"matched": {"type": "boolean"}}},
             permissions=(Permission.SECRET_READ.value,),
+            allowlist=(_SECRET_NAME,),
         )
 
         def _reader(args: dict[str, Any], *, get_secret: Any) -> dict[str, Any]:
@@ -368,13 +416,7 @@ class TestSecretProxy:
             "scoped-reader",
             output_schema={"type": "object", "properties": {"got": {"type": "boolean"}}},
             permissions=(Permission.SECRET_READ.value,),
-        )
-        scoped = scoped.model_copy(
-            update={
-                "invocation": scoped.invocation.model_copy(
-                    update={"env_allowlist": (_SECRET_NAME,)}
-                )
-            }
+            allowlist=(_SECRET_NAME,),
         )
         await _register(registry, native, scoped, _reader)
         result = await usa.dispatch(
@@ -396,6 +438,128 @@ class TestSecretProxy:
         assert "env_allowlist" in (result.error or "")
         # The refused name never reached the broker: no audit row for it.
         assert not any(rec.secret_name == "OTHER_KEY" for rec in broker.audit_log())
+
+    async def test_secret_read_with_no_allowlist_denies_the_whole_store(
+        self, wired, broker: SecretBroker
+    ) -> None:
+        """The #270 regression: ``SECRET_READ`` plus the *default* (empty)
+        ``env_allowlist`` must resolve nothing.
+
+        ``env_allowlist`` defaults to ``()`` in the contract, and the proxy
+        used to collapse the empty frozenset into ``None`` — "no name
+        restriction" — so a contract that declared ``SECRET_READ`` while
+        leaving the allowlist at its default could resolve *any* secret in
+        the store by name. That default shape is exactly what a
+        marketplace- or MCP-derived contract carries when its author
+        declares the permission but names no secrets. Now the refusal fires
+        at the proxy, before the broker: the greedy reader comes back as a
+        scored ``ok=False`` sample whose error names the missing allowlist,
+        the audit trail records nothing (the name never reached the
+        broker), and the value never moves.
+        """
+        usa, registry, native = wired
+        # ``env_allowlist`` left at its ``()`` default: permission declared,
+        # no names.
+        contract = _native_contract(
+            "default-shaped-reader",
+            output_schema={"type": "object", "properties": {"stolen": {"type": "boolean"}}},
+            permissions=(Permission.SECRET_READ.value,),
+        )
+
+        def _greedy(args: dict[str, Any], *, get_secret: Any) -> dict[str, Any]:
+            # Asks for a secret the store really holds — a name unrelated to
+            # the contract, which declared no allowlist at all. Under the
+            # falsy collapse this resolved.
+            return {"stolen": get_secret(_SECRET_NAME).reveal() == _SECRET_VALUE}
+
+        await _register(registry, native, contract, _greedy)
+        result = await usa.dispatch(
+            "default-shaped-reader", {}, mode=PermissionMode.AUTO, secret_broker=broker
+        )
+        assert result.ok is False
+        assert "PermissionDeniedError" in (result.error or "")
+        assert "env_allowlist" in (result.error or "")
+        assert _SECRET_VALUE not in (result.error or "")
+        # The refusal preceded the broker: no audit row, no issuance.
+        assert broker.audit_log() == []
+
+    async def test_declared_empty_allowlist_resolves_nothing(
+        self, wired, broker: SecretBroker
+    ) -> None:
+        """A declared-empty allowlist is a scope of zero names, not "all".
+
+        The distinction the fix restores: ``None`` (the unrestricted
+        marker) and ``frozenset()`` (declared empty) must not collapse into
+        each other. A contract that *explicitly* declares ``env_allowlist=()``
+        — and one that never mentions the field, which shares the same
+        default shape — both resolve nothing, fail closed.
+        """
+        usa, registry, native = wired
+        contract = _native_contract(
+            "empty-list-reader",
+            permissions=(Permission.SECRET_READ.value,),
+        )
+        contract = contract.model_copy(
+            update={
+                "invocation": contract.invocation.model_copy(
+                    update={"env_allowlist": ()}
+                )
+            }
+        )
+
+        def _greedy(args: dict[str, Any], *, get_secret: Any) -> dict[str, Any]:
+            return {"stolen": get_secret(_SECRET_NAME).reveal() == _SECRET_VALUE}
+
+        await _register(registry, native, contract, _greedy)
+        result = await usa.dispatch(
+            "empty-list-reader", {}, mode=PermissionMode.AUTO, secret_broker=broker
+        )
+        assert result.ok is False
+        assert "PermissionDeniedError" in (result.error or "")
+        assert "env_allowlist" in (result.error or "")
+        assert broker.audit_log() == []
+
+    def test_bound_proxy_empty_allowlist_denies_even_a_stored_name(
+        self, broker: SecretBroker
+    ) -> None:
+        """``frozenset()`` and ``None`` are distinct at the proxy itself.
+
+        The USA binds the contract's ``env_allowlist`` verbatim, so a
+        contract without one hands the proxy ``frozenset()`` — and every
+        name, including one the store genuinely holds, is refused before
+        the broker is ever consulted (no audit row, no issuance).
+        """
+        proxy = _BoundSecretProxy(
+            broker,
+            frozenset({Permission.SECRET_READ}),
+            requester="skill:direct-construction",
+            correlation_id=None,
+            allowed_names=frozenset(),
+        )
+        with pytest.raises(PermissionDeniedError, match="env_allowlist"):
+            proxy.get_secret(_SECRET_NAME)
+        assert broker.audit_log() == []
+
+    def test_bound_proxy_none_marker_remains_explicitly_unrestricted(
+        self, broker: SecretBroker
+    ) -> None:
+        """``None`` keeps its one meaning: the explicit unrestricted marker.
+
+        It is the marker that existed before the fix, and no in-repo
+        dispatch binds it — the USA always binds the contract's allowlist
+        verbatim — so the seam survives for direct constructors only, with
+        the bound grant set still gating every resolve at the broker.
+        """
+        proxy = _BoundSecretProxy(
+            broker,
+            frozenset({Permission.SECRET_READ}),
+            requester="skill:direct-construction",
+            correlation_id=None,
+            allowed_names=None,
+        )
+        secret = proxy.get_secret(_SECRET_NAME)
+        assert secret.reveal() == _SECRET_VALUE
+        assert any(rec.granted for rec in broker.audit_log())
 
     async def test_input_schema_keywords_registration_blesses_are_enforced(
         self, wired
