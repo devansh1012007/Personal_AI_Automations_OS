@@ -153,8 +153,9 @@ class ACPServer:
     shutdown path's synchronization point).
     """
 
-    def __init__(self, *, chat: ChatService) -> None:
+    def __init__(self, *, chat: ChatService, max_sessions: int = 64) -> None:
         self._chat = chat
+        self._max_sessions = max(1, max_sessions)
         self._sessions: dict[str, _AcpSession] = {}
         self._initialized = False
         self._sink: FrameSink | None = None
@@ -349,6 +350,7 @@ class ACPServer:
                 INVALID_PARAMS, f"session/new cwd is not a usable directory: {exc}"
             ) from exc
         _validate_mcp_servers(params.get("mcpServers"))
+        self._evict_or_refuse_sessions()
         chat_id = await self._chat.create_session(scope=_ACP_SCOPE)
         session_id = str(chat_id)  # the ACP session id IS the chat session id
         self._sessions[session_id] = _AcpSession(
@@ -549,6 +551,25 @@ class ACPServer:
                     error=redact(str(exc)),
                 )
         self._sessions.clear()
+
+    def _evict_or_refuse_sessions(self) -> None:
+        """Bound in-memory sessions (#347): evict oldest idle or refuse when full."""
+        while len(self._sessions) >= self._max_sessions:
+            idle_id = next(
+                (
+                    sid
+                    for sid, sess in self._sessions.items()
+                    if sess.prompt_task is None or sess.prompt_task.done()
+                ),
+                None,
+            )
+            if idle_id is None:
+                raise AcpError(
+                    RESOURCE_NOT_FOUND,
+                    f"session limit reached ({self._max_sessions} active sessions); "
+                    "wait for an in-flight prompt to finish",
+                )
+            self._sessions.pop(idle_id, None)
 
 
 def _session_key(params: dict[str, Any]) -> str:
