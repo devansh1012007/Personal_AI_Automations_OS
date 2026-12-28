@@ -108,13 +108,13 @@ directory names alone.
 from __future__ import annotations
 
 import enum
-import fcntl
 import hashlib
 import importlib.metadata
 import json
 import os
 import platform
 import re
+import sys
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -1568,14 +1568,28 @@ def _tx_marker_path(installed_root: Path, package_name: str, version: str) -> Pa
 def _try_package_lock(
     installed_root: Path, package_name: str, version: str
 ) -> int | None:
-    """Acquire a non-blocking exclusive ``flock`` for ``(package_name, version)``.
+    """Acquire a non-blocking exclusive file lock for ``(package_name, version)``.
 
-    Returns the open file descriptor on success, or ``None`` if another
-    process currently holds the lock.
+    Uses ``fcntl.flock`` on POSIX and ``msvcrt.locking`` on Windows so
+    importing this module never fails with ``ModuleNotFoundError`` on
+    non-POSIX platforms. Returns the open file descriptor on success, or
+    ``None`` if another process currently holds the lock.
     """
     lock_path = _tx_lock_path(installed_root, package_name, version)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    if sys.platform == "win32":
+        import msvcrt
+
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            os.close(fd)
+            return None
+        return fd
+    import fcntl
+
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -1590,7 +1604,15 @@ def _try_package_lock(
 def _release_package_lock(fd: int) -> None:
     """Release and close a file descriptor returned by :func:`_try_package_lock`."""
     try:
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        if sys.platform == "win32":
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
 

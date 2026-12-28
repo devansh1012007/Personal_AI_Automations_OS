@@ -355,11 +355,8 @@ class TestCrashRecovery:
             json.loads(marker.read_text(encoding="utf-8"))["phase"]
             == "staging_promoted"
         )
-        with pytest.raises(PaaError):
-            # Target currently has uncommitted bytes that do not match the row.
-            digest_before = StagedTreeDigests().implementation_digest(str(target), "")
-            if digest_before != row["content_digest"]:
-                raise PaaError("drift", reason=ARTIFACT_DRIFT)
+        digest_before = StagedTreeDigests().implementation_digest(str(target), "")
+        assert digest_before != row["content_digest"]
 
         registry = _registry(tmp_path / "test.db", tmp_path / "home")
         assert registry.reconcile_staging() == 1
@@ -482,3 +479,45 @@ class TestCrashRecovery:
         assert backup.is_dir()
         assert staging.is_dir()
         assert marker.is_file()
+
+    async def test_missing_target_with_committed_staging_promotes_staging(
+        self, tmp_path: Path, db: Database
+    ) -> None:
+        _, installer, target, row = await self._install_incumbent(tmp_path, db)
+        tx_id = uuid.uuid4().hex
+        backup = target.with_name(f".{target.name}.backup-{tx_id}")
+        staging = target.with_name(f".{target.name}.staging-{tx_id}")
+        # Move the verified tree to staging and leave a drifted/missing backup
+        # and missing target so recovery must take the staging_promoted arm.
+        target.replace(staging)
+        backup.mkdir()
+        (backup / "impl.py").write_bytes(b"# stale backup bytes\n")
+        marker = _tx_marker_path(installer.installed_root, _NAME, _VERSION)
+        marker.write_text(
+            json.dumps(
+                {
+                    "schema": "specialist-install-tx/1",
+                    "package_name": _NAME,
+                    "version": _VERSION,
+                    "tx_id": tx_id,
+                    "phase": "backup_moved",
+                    "staging_dir": staging.name,
+                    "backup_dir": backup.name,
+                    "staged_content_digest": row["content_digest"],
+                    "staged_manifest_digest": row["manifest_digest"],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        registry = _registry(tmp_path / "test.db", tmp_path / "home")
+        assert registry.reconcile_staging() == 1
+        assert target.is_dir()
+        assert StagedTreeDigests().implementation_digest(str(target), "") == (
+            row["content_digest"]
+        )
+        siblings = list(target.parent.iterdir())
+        assert not any(".backup-" in p.name for p in siblings)
+        assert not any(".staging-" in p.name for p in siblings)
+        assert not marker.exists()
+        assert registry.reconcile_staging() == 0
