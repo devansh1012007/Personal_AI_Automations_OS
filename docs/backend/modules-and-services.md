@@ -169,8 +169,9 @@ don't cause false cycles (`delegation.py:123`).
 and `WorkerContextBuilder` (execution context, narrative domains blocked,
 no-holes hydration). The built-in pipeline dispatches `WorkerContextBuilder`
 before each execution step and attaches the compiled `context_packet` to
-`EXECUTION_REQUEST` (`WorkerCell.handle` currently consumes `step`/`index`
-unless updated). Both use `BoundedContextGatherer` + `QueryExpander`.
+`EXECUTION_REQUEST`; `WorkerCell.handle` consumes it and carries it into the
+sandbox step as the `PAA_WORKER_CONTEXT` env var (JSON). Both use
+`BoundedContextGatherer` + `QueryExpander`.
 
 **Public interface:** `PlannerContextBuilder`, `WorkerContextBuilder`,
 `QueryExpander`.
