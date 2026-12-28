@@ -79,10 +79,11 @@ from paa.context.gatherer import BoundedContextGatherer, ContextElement
 from paa.core.types import EventType
 from paa.ledger.events import LedgerEvent
 from paa.ledger.store import LedgerStore
-from paa.sandbox.base import Sandbox, SandboxSpec
+from paa.sandbox.base import Sandbox
 from paa.thread.errors import ThreadError
 from paa.thread.handoff import HandoffPacket, assemble_handoff, collect_git_summary, save_packet
-from paa.thread.harness import BindingContext, get_binding, known_harnesses
+from paa.thread.harness import get_binding, known_harnesses
+from paa.thread.harness_runner import HarnessLaunchRequest, HarnessRunner
 from paa.thread.journal import ThreadJournal
 from paa.thread.record import (
     Segment,
@@ -576,6 +577,7 @@ class ThreadEngine:
         self._ledger = ledger
         self._home = Path(home)
         self._sandbox = sandbox
+        self._runner = HarnessRunner(sandbox=sandbox, home=self._home)
         self._gatherer = gatherer if gatherer is not None else BoundedContextGatherer()
         self._memory_source = memory_source
 
@@ -885,17 +887,19 @@ class ThreadEngine:
 
         segment_id = uuid.uuid4().hex
         workspace = Path(thread.workspace)
-        context = BindingContext(
+        launch_request = HarnessLaunchRequest(
+            harness_name=harness_name,
             workspace=workspace,
             thread_id=thread.id,
             segment_id=segment_id,
+            timeout_s=timeout_s,
+            memory_mb=memory_mb,
             approve_for_me=approve_for_me,
+            record=record,
+            goal=thread.title,
+            quiet=quiet,
         )
-        argv = binding.command_for(context)
-        env = binding.env_for(context)
-        await binding.verify_installed_version(
-            self._sandbox, binary=argv[0], env=env
-        )
+        prepared = await self._runner.prepare(launch_request)
 
         # Crash truth, start half: the workspace manifest the stint begins
         # from, captured before the spawn and persisted as an artifact the
@@ -961,40 +965,9 @@ class ThreadEngine:
 
         _INFLIGHT_SEGMENTS.add(segment_id)
         try:
-            if record:
-                # The mediated story: the recorder's whole evidence boundary —
-                # a live SandboxSession, the flight record, the observe bundle,
-                # the proxy door for tool calls — with the run directory as
-                # the segment's evidence pointer.
-                from paa.recorder.core import RecorderCore
-
-                core = RecorderCore(self._sandbox, home=self._home)
-                outcome = await core.record(
-                    argv,
-                    workspace=workspace,
-                    timeout_s=timeout_s,
-                    memory_mb=memory_mb,
-                    child_env=env,
-                    goal=thread.title,
-                    attest=False,
-                    quiet=quiet,
-                )
-                result = outcome.result
-                run_dir: Path | None = outcome.run_dir
-            else:
-                # The plainly contained story: jailed cwd, allowlisted env,
-                # wall clock, memory ceiling — and no evidence beyond the
-                # packet, the ledger and the stdout relayed after the fact.
-                result = await self._sandbox.run(
-                    SandboxSpec(
-                        command=argv,
-                        workspace_path=workspace,
-                        env=env,
-                        timeout_seconds=timeout_s,
-                        memory_mb=memory_mb,
-                    )
-                )
-                run_dir = None
+            run_outcome = await self._runner.execute(prepared, launch_request)
+            result = run_outcome.result
+            run_dir: Path | None = run_outcome.record_run_dir
         finally:
             _INFLIGHT_SEGMENTS.discard(segment_id)
 
