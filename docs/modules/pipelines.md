@@ -74,12 +74,18 @@ gates for the in-process builtins; `BuiltinPlanExecuteCritique` (`:570`) is
 the reference pipeline the RFC's core loop runs.
 
 ### `pipelines/compose.py` — sub-runs and the manager (C8.2)
-`SubRunComposer` (`pipelines/compose.py:342`) drives child runs with halved
-budgets (`halve_budget`, `:253`) under a composition host whose grants never
-exceed the parent's; `ManagerPipeline` (`:624`) is the delegating built-in
+`SubRunComposer` (`pipelines/compose.py:363`) drives child runs with halved
+budgets (`halve_budget`, `:274`) under a composition host whose grants never
+exceed the parent's; `ManagerPipeline` (`:645`) is the delegating built-in
 whose aggregate counts the four child statuses — a composition bearing a
 recorded-not-executed child (`not_implemented`) is never `completed`
-(#106).
+(#106). The manager's delegations run concurrently (#405): one task per
+delegation, launched in the operator's order under
+`MAX_DELEGATION_CONCURRENCY` in-flight slots, with `run_child` untouched —
+its guards, wallet halving and seq assignment are synchronous up to the first
+`await`, so each child's grant is the grant the sequential loop computed; a
+refused delegation drains its in-flight siblings to their journalled
+outcomes and then propagates its control error to the root.
 
 ### `pipelines/journal.py` — the call journal
 `CallJournal` (`pipelines/journal.py:201`) writes the `PIPELINE_RUN_*` /

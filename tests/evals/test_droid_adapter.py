@@ -78,13 +78,13 @@ def _write_droid_stub(tmp_path: Path, *, mode: str = "cooperate") -> Path:
         "    print('1.36.0')\n"
         "    sys.exit(0)\n"
         "if mode == 'ignore-signals':\n"
-        "    run_dir = os.environ.get('PAA_RECORD_RUN_DIR', '')\n"
-        "    if run_dir:\n"
-        "        try:\n"
-        "            with open(os.path.join(run_dir, 'stub-ready.json'), 'w') as handle:\n"
-        "                handle.write(json.dumps({'pid': os.getpid()}))\n"
-        "        except OSError:\n"
-        "            pass\n"
+        f"    ready = {str(tmp_path / 'run' / 'stub-ready.json')!r}\n"
+        "    try:\n"
+        "        os.makedirs(os.path.dirname(ready), exist_ok=True)\n"
+        "        with open(ready, 'w') as handle:\n"
+        "            handle.write(json.dumps({'pid': os.getpid()}))\n"
+        "    except OSError:\n"
+        "        pass\n"
         "    signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
         "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
         "    deadline = time.monotonic() + 60\n"
@@ -94,7 +94,9 @@ def _write_droid_stub(tmp_path: Path, *, mode: str = "cooperate") -> Path:
         f"witness = {str(witness)!r}\n"
         "with open(witness, 'w') as handle:\n"
         "    handle.write(json.dumps({'argv': sys.argv[1:], "
-        "'api_key': os.environ.get('FACTORY_API_KEY', '')}))\n"
+        "'api_key': os.environ.get('FACTORY_API_KEY', ''), "
+        "'record_run_dir': os.environ.get('PAA_RECORD_RUN_DIR', ''), "
+        "'record_vars': {k: v for k, v in os.environ.items() if k.startswith('PAA_RECORD_')}}))\n"
         "sys.exit(0)\n",
         encoding="utf-8",
     )
@@ -146,7 +148,6 @@ def _spawn_bound_launcher(
     run_dir.mkdir(exist_ok=True)
     env = dict(os.environ)
     env["PAA_EVAL_HARNESS_BIN"] = str(stub)
-    env["PAA_RECORD_RUN_DIR"] = str(run_dir)
     env["PAA_EVAL_HARNESS_RANGE"] = DROID.version_range
     env["PYTHONPATH"] = src_on_path()["PYTHONPATH"]
     proc = subprocess.Popen(
@@ -203,12 +204,27 @@ class TestTheLauncherContract:
         assert proc.returncode == 2
         assert "no droid binary" in proc.stderr
 
-    def test_no_run_dir_refuses_with_the_run_markers_word(
+    def test_observed_run_succeeds_without_record_run_dir_and_drops_spoofed_marker(
         self, droid_stub: Path, tmp_path: Path
     ) -> None:
+        """Issue #267: droid runs observed/T1 without PAA_RECORD_RUN_DIR,
+        and must not forward any spoofed recorder marker to the child."""
+        witness = tmp_path / "stub-argv.txt"
         proc = _launch(droid_stub, tmp_path, run_dir=None, rng=">=1.36.0,<2.0.0")
-        assert proc.returncode == 1
-        assert "PAA_RECORD_RUN_DIR" in proc.stderr
+        assert proc.returncode == 0, proc.stderr
+        seen = json.loads(witness.read_text(encoding="utf-8"))
+        assert seen["argv"][0] == "exec"
+        assert seen["record_run_dir"] == ""
+        assert seen["record_vars"] == {}
+
+        witness.unlink()
+        spoofed = _launch(
+            droid_stub, tmp_path, run_dir=tmp_path / "spoofed", rng=">=1.36.0,<2.0.0"
+        )
+        assert spoofed.returncode == 0, spoofed.stderr
+        seen_spoofed = json.loads(witness.read_text(encoding="utf-8"))
+        assert seen_spoofed["record_run_dir"] == ""
+        assert seen_spoofed["record_vars"] == {}
 
     def test_no_range_refuses_never_ungated(
         self, droid_stub: Path, tmp_path: Path

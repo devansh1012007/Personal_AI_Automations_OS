@@ -60,7 +60,7 @@ No tracked files were modified during this audit.
 | Capability | Status | Evidence and conclusion |
 |---|---|---|
 | Built-in task lifecycle | **Working** | `src/paa/agents/orchestrator.py:582` hosts the run; since P1.2 the strategy is `BuiltinPlanExecuteCritique` (`src/paa/pipelines/builtin.py:802-1154`) over the frozen facade — hydrate → plan → policy → execute/critique/retry → commit. |
-| Runtime composition | **Working** | `src/paa/runtime.py:524-2070` wires the built-in runtime; since the 2026-11-28 round, the core runtime selects pipelines itself (`Runtime.submit(pipeline=...)`, `src/paa/runtime.py:703`) and `builtin.manager` composes registered workers through the shared host-runner table (`src/paa/pipelines/compose.py:832`). |
+| Runtime composition | **Working** | `src/paa/runtime.py:524-2070` wires the built-in runtime; since the 2026-11-28 round, the core runtime selects pipelines itself (`Runtime.submit(pipeline=...)`, `src/paa/runtime.py:703`) and `builtin.manager` composes registered workers through the shared host-runner table (`src/paa/pipelines/compose.py:924`). |
 | Planner/worker/policy/critic chain | **Working** | `src/paa/pipelines/builtin.py:802-1154`; tests in `tests/agents/test_orchestrator.py:105-1372` cover ordering, policy blocking, retry, gates, and resumed steps. |
 | Deterministic permissions and risk checks | **Working** | `src/paa/agents/policy.py:123-184`; policy is model-independent and covers permissions, lockdown/network, irreversible operations, protected paths, operator rules, and anti-goals. |
 | Worker sandbox and validation | **Working on the built-in path** | `src/paa/runtime.py:2007-2019` composes `CriticValidatorAdapter`, `DeterministicValidationEngine`, sandbox, and `WorkerCell`. |

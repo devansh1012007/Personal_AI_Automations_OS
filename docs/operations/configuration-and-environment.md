@@ -51,7 +51,7 @@ scaffold door, `paa pipeline new` — offered, never run. Exit codes:
 | `api_host` | `127.0.0.1` | Loopback enforced unless `PAA_ALLOW_NON_LOOPBACK=1` |
 | `api_port` | `8787` | |
 | `allow_process_sandbox` | `False` | Unattended doors refuse the advisory-containment degrade unless `PAA_ALLOW_PROCESS_SANDBOX=1` |
-| `api_token` | `None` | The mutating endpoints' bearer token; resolved from `PAA_HOME/api-token` (0600) when unset (P2-5) |
+| `api_token` | `None` | Bearer token required on all API endpoints except `/health`; resolved from `PAA_HOME/api-token` (0600) when unset (P2-5) |
 | `storage` | `StorageSettings()` | |
 | `context` | `ContextSettings()` | |
 | `memory` | `MemorySettings()` | |
