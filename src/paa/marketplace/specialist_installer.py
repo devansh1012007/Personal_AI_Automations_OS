@@ -96,20 +96,23 @@ v1 deferrals (each named where it bites): no ledger event vocabulary for
 specialist installs (the evidence rides the registry row); harness
 bindings for the external kinds are resolved at dispatch, not at install;
 the smoke gate proves resolution-and-exit-0, not behavioural conformance;
-and the crash window is named — registration writes the staged bytes to
-disk BEFORE the evidence row is inserted, and the zero-trace cleanup
-covers raised exceptions only, so a process dying between the staged
-write and the commit leaves an orphaned staging directory (harmless: no
-row, so nothing resolves to it, but it occupies disk) — reconciliation of
-such orphans is a named future item, not silently assumed away.
+and the replacement transaction is crash-recoverable — registration holds a
+per-package ``flock`` lock and writes an atomic transaction marker
+(``.<version>.tx.json``) across ``prepared -> backup_moved ->
+staging_promoted -> db_committed``, so boot reconciliation distinguishes
+live installs from crashed ones and restores or finalizes using digest
+verification against the registry row rather than trusting hidden
+directory names alone.
 """
 
 from __future__ import annotations
 
 import enum
+import fcntl
 import hashlib
 import importlib.metadata
 import json
+import os
 import platform
 import re
 import uuid
@@ -224,6 +227,19 @@ _SMOKE_TIMEOUT_SECONDS = 20.0
 #: <name>/<version>/`` — the content-addressed layout the pipeline flow
 #: established, scanned shape for the runtime loader (§7.4, wave 7).
 _INSTALLED_SUBPATH = ("specialists", "installed")
+
+#: Schema identifier for the per-package replacement transaction marker
+#: written by :meth:`SpecialistInstaller._register` and consumed by
+#: :meth:`~paa.marketplace.specialist_registry.SpecialistInstallRegistry.reconcile_staging`.
+TX_MARKER_SCHEMA: Final = "specialist-install-tx/1"
+
+#: Persistent lock directory under ``installed_root`` holding per-package
+#: ``flock`` files. Kept outside ``installed/<name>/`` so failed first
+#: installs leave the package directory completely empty.
+_LOCK_DIR_NAME: Final = ".locks"
+
+#: Filename suffix for the per-version transaction marker sibling.
+_TX_MARKER_SUFFIX: Final = ".tx.json"
 
 #: A dependency pin this installer can verify in-process: an exact
 #: ``==`` pin on a dotted-numeric version. Anything else (ranges, extras,
@@ -1344,19 +1360,45 @@ class SpecialistInstaller:
     ) -> tuple[Path | None, str]:
         """Stage the gated bytes, atomically swap them in, then write the evidence row.
 
-        The live directory is never used as a build directory. A unique
-        sibling staging tree is completed first; an incumbent is renamed
-        to a backup before the staged tree is moved into place. If the
-        registry write fails, the new tree is removed and the incumbent
-        backup is restored. This keeps the filesystem and registry aligned
-        for ordinary exceptions (a process crash between the swap and DB
-        commit remains the documented v1 crash-window deferral).
+        The live directory is never used as a build directory. A per-package
+        non-blocking ``flock`` lock guards the replacement so boot recovery
+        can distinguish a live installer from a crashed one. A unique sibling
+        staging tree is completed first; an atomic transaction marker
+        (``.<version>.tx.json``) records each transition (``prepared`` ->
+        ``backup_moved`` -> ``staging_promoted`` -> ``db_committed``) before
+        cleanup. If the registry write fails with an ordinary exception, the
+        new tree is removed and the incumbent backup is restored; if the
+        process crashes at any boundary, boot reconciliation uses the lock
+        and digest checks against the registry row to restore or finalize.
         """
         target = self.staged_dir(declaration.package_name, declaration.package_version)
-        staging = target.with_name(f".{target.name}.staging-{uuid.uuid4().hex}")
-        backup = target.with_name(f".{target.name}.backup-{uuid.uuid4().hex}")
+        tx_id = uuid.uuid4().hex
+        staging = target.with_name(f".{target.name}.staging-{tx_id}")
+        backup = target.with_name(f".{target.name}.backup-{tx_id}")
+        marker = _tx_marker_path(
+            self.installed_root, declaration.package_name, declaration.package_version
+        )
+        lock_fd = _try_package_lock(
+            self.installed_root, declaration.package_name, declaration.package_version
+        )
+        if lock_fd is None:
+            return (
+                None,
+                "another install for this package version is already in progress",
+            )
         backup_moved = False
         staging_installed = False
+        tx_payload: dict[str, Any] = {
+            "schema": TX_MARKER_SCHEMA,
+            "package_name": declaration.package_name,
+            "version": declaration.package_version,
+            "tx_id": tx_id,
+            "phase": "prepared",
+            "staging_dir": staging.name,
+            "backup_dir": None,
+            "staged_content_digest": declaration.content_digest,
+            "staged_manifest_digest": report.manifest_digest,
+        }
         # The row's evidence list includes the registration record itself,
         # so the persisted artifact is the complete flow, not a prefix of it.
         register_evidence = InstallGateEvidence(
@@ -1379,116 +1421,206 @@ class SpecialistInstaller:
         import shutil
 
         try:
-            from paa.storage.relational.database import to_iso, utc_now
+            try:
+                from paa.storage.relational.database import to_iso, utc_now
 
-            target.parent.mkdir(parents=True, exist_ok=True)
-            staging.mkdir()
-            for name, data in package.files.items():
-                member = staging / name
-                member.parent.mkdir(parents=True, exist_ok=True)
-                member.write_bytes(data)
-            (staging / REVIEW_ARTIFACT_NAME).write_text(
-                json.dumps(install_evidence, indent=2, sort_keys=True),
-                encoding="utf-8",
-            )
-            await self._ensure_registry_table()
-            if target.exists():
-                target.replace(backup)
-                backup_moved = True
-            staging.replace(target)
-            staging_installed = True
-            affected_rows = await self._db.execute(
-                # The table name is this module's own constant, spelled out
-                # in the SQL literal: the statement has no interpolated parts.
-                #
-                # The conflict arm never mutates a differing row: the update
-                # runs only when the incumbent's content digest, declaration
-                # digest AND publisher key id all match this offer's (the
-                # belt behind the declaration gate's digest-conflict refusal
-                # — defense in depth, so no code path, not even one that
-                # skips the gate, can re-attest a stable identity in place).
-                # On any mismatch the row is left exactly as it was.
-                "INSERT INTO marketplace_specialist_packages "
-                "(id, package_name, version, package_digest, content_digest, "
-                " manifest_digest, publisher_key_id, publisher_key, signature, "
-                " signature_state, routing_status, declaration, gate_evidence, "
-                " install_evidence, installed_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
-                "ON CONFLICT(package_name, version) DO UPDATE SET "
-                "  package_digest = excluded.package_digest, "
-                "  content_digest = excluded.content_digest, "
-                "  manifest_digest = excluded.manifest_digest, "
-                "  publisher_key_id = excluded.publisher_key_id, "
-                "  publisher_key = excluded.publisher_key, "
-                "  signature = excluded.signature, "
-                "  signature_state = excluded.signature_state, "
-                "  routing_status = excluded.routing_status, "
-                "  declaration = excluded.declaration, "
-                "  gate_evidence = excluded.gate_evidence, "
-                "  install_evidence = excluded.install_evidence, "
-                "  installed_at = excluded.installed_at "
-                "WHERE marketplace_specialist_packages.content_digest = "
-                " excluded.content_digest "
-                "AND marketplace_specialist_packages.manifest_digest = "
-                " excluded.manifest_digest "
-                "AND marketplace_specialist_packages.publisher_key_id = "
-                " excluded.publisher_key_id",
-                (
-                    str(uuid.uuid4()),
-                    declaration.package_name,
-                    declaration.package_version,
-                    _bare_digest(report.package_digest),
-                    declaration.content_digest,
-                    report.manifest_digest,
-                    declaration.publisher_key_id,
-                    package.manifest.publisher_key,
-                    package.manifest.signature,
-                    report.signature_state.value,
-                    report.routing_status,
-                    declaration.canonical().decode("utf-8"),
-                    json.dumps(persisted_evidence, sort_keys=True),
-                    json.dumps(install_evidence, sort_keys=True),
-                    to_iso(utc_now()),
-                ),
-            )
-            if affected_rows != 1:
-                # SQLite's conditional ON CONFLICT update reports zero rows
-                # when another writer has claimed this stable package
-                # identity with different bytes or publisher metadata. It
-                # does not raise, so treat it as a failed registration and
-                # let the filesystem rollback restore the incumbent.
-                raise RuntimeError(
-                    "the registry row changed during registration; "
-                    "the existing package identity was not updated"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                staging.mkdir()
+                for name, data in package.files.items():
+                    member = staging / name
+                    member.parent.mkdir(parents=True, exist_ok=True)
+                    member.write_bytes(data)
+                (staging / REVIEW_ARTIFACT_NAME).write_text(
+                    json.dumps(install_evidence, indent=2, sort_keys=True),
+                    encoding="utf-8",
                 )
-        except Exception as exc:
-            shutil.rmtree(staging, ignore_errors=True)
-            if staging_installed:
-                shutil.rmtree(target, ignore_errors=True)
-            if backup_moved and backup.exists():
-                try:
-                    backup.replace(target)
-                except OSError as rollback_exc:
-                    return (
-                        None,
-                        f"registration failed ({type(exc).__name__}); the previous "
-                        f"install is preserved at {backup.name}, but automatic "
-                        f"restore failed ({type(rollback_exc).__name__})",
+                await self._ensure_registry_table()
+                replacing = target.exists()
+                if replacing:
+                    tx_payload["backup_dir"] = backup.name
+                _write_tx_marker(marker, tx_payload)
+                if replacing:
+                    target.replace(backup)
+                    backup_moved = True
+                    tx_payload["phase"] = "backup_moved"
+                    _write_tx_marker(marker, tx_payload)
+                staging.replace(target)
+                staging_installed = True
+                tx_payload["phase"] = "staging_promoted"
+                _write_tx_marker(marker, tx_payload)
+                affected_rows = await self._db.execute(
+                    # The table name is this module's own constant, spelled out
+                    # in the SQL literal: the statement has no interpolated parts.
+                    #
+                    # The conflict arm never mutates a differing row: the update
+                    # runs only when the incumbent's content digest, declaration
+                    # digest AND publisher key id all match this offer's (the
+                    # belt behind the declaration gate's digest-conflict refusal
+                    # — defense in depth, so no code path, not even one that
+                    # skips the gate, can re-attest a stable identity in place).
+                    # On any mismatch the row is left exactly as it was.
+                    "INSERT INTO marketplace_specialist_packages "
+                    "(id, package_name, version, package_digest, content_digest, "
+                    " manifest_digest, publisher_key_id, publisher_key, signature, "
+                    " signature_state, routing_status, declaration, gate_evidence, "
+                    " install_evidence, installed_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                    "ON CONFLICT(package_name, version) DO UPDATE SET "
+                    "  package_digest = excluded.package_digest, "
+                    "  content_digest = excluded.content_digest, "
+                    "  manifest_digest = excluded.manifest_digest, "
+                    "  publisher_key_id = excluded.publisher_key_id, "
+                    "  publisher_key = excluded.publisher_key, "
+                    "  signature = excluded.signature, "
+                    "  signature_state = excluded.signature_state, "
+                    "  routing_status = excluded.routing_status, "
+                    "  declaration = excluded.declaration, "
+                    "  gate_evidence = excluded.gate_evidence, "
+                    "  install_evidence = excluded.install_evidence, "
+                    "  installed_at = excluded.installed_at "
+                    "WHERE marketplace_specialist_packages.content_digest = "
+                    " excluded.content_digest "
+                    "AND marketplace_specialist_packages.manifest_digest = "
+                    " excluded.manifest_digest "
+                    "AND marketplace_specialist_packages.publisher_key_id = "
+                    " excluded.publisher_key_id",
+                    (
+                        str(uuid.uuid4()),
+                        declaration.package_name,
+                        declaration.package_version,
+                        _bare_digest(report.package_digest),
+                        declaration.content_digest,
+                        report.manifest_digest,
+                        declaration.publisher_key_id,
+                        package.manifest.publisher_key,
+                        package.manifest.signature,
+                        report.signature_state.value,
+                        report.routing_status,
+                        declaration.canonical().decode("utf-8"),
+                        json.dumps(persisted_evidence, sort_keys=True),
+                        json.dumps(install_evidence, sort_keys=True),
+                        to_iso(utc_now()),
+                    ),
+                )
+                if affected_rows != 1:
+                    # SQLite's conditional ON CONFLICT update reports zero rows
+                    # when another writer has claimed this stable package
+                    # identity with different bytes or publisher metadata. It
+                    # does not raise, so treat it as a failed registration and
+                    # let the filesystem rollback restore the incumbent.
+                    raise RuntimeError(
+                        "the registry row changed during registration; "
+                        "the existing package identity was not updated"
                     )
-            return (
-                None,
-                f"registration failed ({type(exc).__name__}); the attempt left "
-                "no staged executable and any incumbent was restored",
-            )
-        if backup_moved:
-            shutil.rmtree(backup, ignore_errors=True)
-        report.gate_evidence.append(register_evidence)
-        return target, ""
+                tx_payload["phase"] = "db_committed"
+                _write_tx_marker(marker, tx_payload)
+            except Exception as exc:
+                shutil.rmtree(staging, ignore_errors=True)
+                if staging_installed:
+                    shutil.rmtree(target, ignore_errors=True)
+                if backup_moved and backup.exists():
+                    try:
+                        backup.replace(target)
+                    except OSError as rollback_exc:
+                        return (
+                            None,
+                            f"registration failed ({type(exc).__name__}); the previous "
+                            f"install is preserved at {backup.name}, but automatic "
+                            f"restore failed ({type(rollback_exc).__name__})",
+                        )
+                _remove_tx_marker(marker)
+                return (
+                    None,
+                    f"registration failed ({type(exc).__name__}); the attempt left "
+                    "no staged executable and any incumbent was restored",
+                )
+            if backup_moved:
+                shutil.rmtree(backup, ignore_errors=True)
+            _remove_tx_marker(marker)
+            report.gate_evidence.append(register_evidence)
+            return target, ""
+        finally:
+            _release_package_lock(lock_fd)
 
 
 # ---------------------------------------------------------------------------
 # Module-level helpers
 # ---------------------------------------------------------------------------
+
+
+def _tx_lock_path(installed_root: Path, package_name: str, version: str) -> Path:
+    """Persistent lock file path for one ``(package_name, version)``.
+
+    Stored under ``installed_root/.locks/`` with a hashed filename so
+    ``installed/<name>/`` stays clean and package names cannot introduce
+    path traversal. Never unlinked so ``flock`` semantics stay bound to a
+    stable inode.
+    """
+    key = hashlib.sha256(f"{package_name}\0{version}".encode()).hexdigest()
+    return installed_root / _LOCK_DIR_NAME / f"{key}.lock"
+
+
+def _tx_marker_path(installed_root: Path, package_name: str, version: str) -> Path:
+    """Sibling transaction marker path for one ``(package_name, version)``."""
+    return installed_root / package_name / f".{version}{_TX_MARKER_SUFFIX}"
+
+
+def _try_package_lock(
+    installed_root: Path, package_name: str, version: str
+) -> int | None:
+    """Acquire a non-blocking exclusive ``flock`` for ``(package_name, version)``.
+
+    Returns the open file descriptor on success, or ``None`` if another
+    process currently holds the lock.
+    """
+    lock_path = _tx_lock_path(installed_root, package_name, version)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _release_package_lock(fd: int) -> None:
+    """Release and close a file descriptor returned by :func:`_try_package_lock`."""
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _write_tx_marker(path: Path, payload: Mapping[str, Any]) -> None:
+    """Atomically write the replacement transaction marker via temp + replace."""
+    tmp = path.with_name(f".{path.name}.tmp-{uuid.uuid4().hex}")
+    data = json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _remove_tx_marker(path: Path) -> None:
+    """Remove a transaction marker if present."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        log.warning(
+            "specialist_installer.tx_marker_remove_failed",
+            path=str(path),
+            error=str(exc),
+        )
 
 
 def _payload_digest(files: dict[str, bytes]) -> str:

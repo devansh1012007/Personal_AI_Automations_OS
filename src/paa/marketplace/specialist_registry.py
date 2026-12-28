@@ -20,9 +20,10 @@ said the boot path owes it:
   row per package digest, additive and idempotent, because a revocation is
   evidence and evidence is never rewritten;
 * **the reconcile sweep (:func:`SpecialistInstallRegistry.reconcile_staging`)**
-  — the crash window between "staged bytes on disk" and "evidence row
-  committed" leaves a directory nothing resolves to; the sweep deletes
-  exactly those, at boot, and nothing else.
+  — at boot, recovers abandoned replacement transactions (guarded by the
+  per-package ``flock`` lock and ``.<version>.tx.json`` marker, verified
+  by digest against the registry row before restoring a backup or finalizing
+  a swap) and deletes orphaned plain ``<version>`` directories with no row.
 
 Engine scope, stated honestly: this registry serves the embedded SQLite
 backend — the evidence lives in a local file the standard library can read
@@ -60,10 +61,16 @@ from paa.core.errors import PaaError
 from paa.marketplace.specialist_installer import (
     _DECLARATION_MEMBER,
     _INSTALLED_SUBPATH,
+    _LOCK_DIR_NAME,
     _SPECIALIST_REGISTRY_DDL,
+    _TX_MARKER_SUFFIX,
     REVIEW_ARTIFACT_NAME,
     SPECIALIST_REGISTRY_TABLE,
+    TX_MARKER_SCHEMA,
     _payload_digest,
+    _release_package_lock,
+    _remove_tx_marker,
+    _try_package_lock,
 )
 from paa.marketplace.specialist_package import InstallGateEvidence, SpecialistDeclaration
 from paa.marketplace.specialist_runtime import (
@@ -421,57 +428,58 @@ class SpecialistInstallRegistry:
             )
             return []
 
-    # -- the C6 sweep ----------------------------------------------------------
+    # -- the C6 sweep & replacement crash recovery ----------------------------
 
     def reconcile_staging(self) -> int:
-        """Delete orphaned staging directories; return how many went.
+        """Recover abandoned replacement transactions and delete orphaned staging dirs.
 
-        The crash window (§7.3's named deferral): registration writes the
-        staged bytes *before* the evidence row is inserted, and the
-        zero-trace cleanup covers raised exceptions only — so a process
-        dying between the two leaves a directory with no row. Such a
-        directory is inert (nothing resolves to it; gate 10 answers
-        ``known=False`` for it), and this sweep reclaims it:
+        Two boot-time passes run under ``installed_root``:
 
-        * only directories at the layout's own two components
-          (``installed/<name>/<version>/``) are examined;
-        * a directory whose ``(name, version)`` has a backing row is never
-          touched — a row-backed tree whose bytes drifted is
-          ``ARTIFACT_DRIFT``'s business at verify time, not the sweep's;
-        * the installer's own hidden-named working trees
-          (``.<version>.staging-<hex>`` / ``.<version>.backup-<hex>``) are
-          never touched — they belong to a live install, or to a freshly
-          crashed one whose rollback the registration path owns; the
-          sweep's business is the layout's plain ``<version>`` shape;
-        * a directory with no row is removed, and the removal is logged
-          (disk-occupancy events are observable);
-        * a read that cannot be answered is not a deletion: the directory
-          survives until a sweep can positively say no row backs it;
-        * symlinks are never followed and never removed through — the
-          sweep's reach ends at the installed root, the same containment
-          every other filesystem walk in this tree enforces.
+        1. **Transaction recovery** (``.<version>.tx.json`` markers): acquires
+           the per-package non-blocking ``flock`` lock first so a live
+           installer is never touched. For an abandoned transaction, reads the
+           DB row digests and verifies the actual tree digests before acting:
+           if ``target`` already matches the row, stale staging/backup dirs and
+           the marker are removed; if ``backup`` matches the row, it is
+           atomically restored to ``target``; if ``staging`` matches both the
+           row and the marker's recorded staged digests, it is promoted; if no
+           tree matches (or the DB is unreadable), nothing is deleted or
+           promoted and a warning is logged.
+        2. **Orphan sweep** (plain ``<version>`` dirs): deletes any plain
+           directory at ``installed/<name>/<version>/`` with no backing row.
+           Dot-prefixed siblings without a transaction marker (``.staging-*``,
+           ``.backup-*``) are never blindly promoted or deleted by name alone.
 
-        Idempotent: the second sweep finds nothing. Never raises on
-        hostile directory names — the paths come from listing the root, not
-        from any string a package supplied.
+        Symlinks are never followed and never removed through. Idempotent: a
+        second sweep finds nothing. Never raises out of boot.
         """
         root = self.installed_root
         if not root.is_dir():
             return 0
-        removed = 0
+        reconciled = 0
         for name_dir in sorted(root.iterdir()):
-            if name_dir.is_symlink() or not name_dir.is_dir():
+            if (
+                name_dir.is_symlink()
+                or not name_dir.is_dir()
+                or name_dir.name == _LOCK_DIR_NAME
+            ):
                 continue
+            for entry in sorted(name_dir.iterdir()):
+                if (
+                    entry.is_symlink()
+                    or not entry.is_file()
+                    or not entry.name.startswith(".")
+                    or not entry.name.endswith(_TX_MARKER_SUFFIX)
+                ):
+                    continue
+                if self._recover_transaction(name_dir, entry):
+                    reconciled += 1
             for version_dir in sorted(name_dir.iterdir()):
                 if version_dir.is_symlink() or not version_dir.is_dir():
                     continue
                 if version_dir.name.startswith("."):
-                    # The installer's in-flight trees (``.<version>.
-                    # staging-<hex>``, ``.<version>.backup-<hex>``) are
-                    # deliberately hidden-named siblings of the plain
-                    # ``<version>`` directory — deleting one would kill a
-                    # concurrent install or destroy the incumbent backup
-                    # mid-rollback. Dot-prefixed is not the layout's shape.
+                    # Bare hidden working trees without a transaction marker
+                    # are never promoted or deleted by name alone.
                     continue
                 backed = self._row_exists(
                     str(name_dir.name), str(version_dir.name)
@@ -491,27 +499,212 @@ class SpecialistInstallRegistry:
                         error=str(exc),
                     )
                     continue
-                removed += 1
+                reconciled += 1
                 log.info(
                     "specialist_registry.orphan_removed",
                     package=name_dir.name,
                     version=version_dir.name,
                 )
-        return removed
+        return reconciled
 
-    def _row_exists(self, package_name: str, version: str) -> bool | None:
-        """Whether a row backs ``(package_name, version)``; ``None`` if unreadable.
+    def _recover_transaction(self, name_dir: Path, marker: Path) -> bool:
+        """Recover one abandoned replacement transaction described by ``marker``.
 
-        The layout's own keys parameterise the lookup — the names came from
-        listing the root, never from a package, and the statement has no
-        interpolated parts.
+        Returns ``True`` when the transaction was resolved and its marker was
+        removed, or ``False`` when it was live, invalid, unreadable, or
+        ambiguous (leaving all files untouched for fail-closed handling).
         """
+        try:
+            payload = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            log.warning(
+                "specialist_registry.tx_marker_unreadable",
+                path=str(marker),
+                error=str(exc),
+            )
+            return False
+        if not isinstance(payload, dict) or payload.get("schema") != TX_MARKER_SCHEMA:
+            log.warning(
+                "specialist_registry.tx_marker_invalid",
+                path=str(marker),
+            )
+            return False
+        package_name = payload.get("package_name")
+        version = payload.get("version")
+        staging_name = payload.get("staging_dir")
+        backup_name = payload.get("backup_dir")
+        staged_content = payload.get("staged_content_digest")
+        staged_manifest = payload.get("staged_manifest_digest")
+        if (
+            not isinstance(package_name, str)
+            or package_name != name_dir.name
+            or not isinstance(version, str)
+            or not version
+            or version.startswith(".")
+            or "/" in version
+            or "\\" in version
+            or ".." in version
+            or marker.name != f".{version}{_TX_MARKER_SUFFIX}"
+            or not isinstance(staged_content, str)
+            or not isinstance(staged_manifest, str)
+        ):
+            log.warning(
+                "specialist_registry.tx_marker_invalid",
+                path=str(marker),
+            )
+            return False
+        staging = (
+            _safe_sibling(name_dir, staging_name, f".{version}.staging-")
+            if isinstance(staging_name, str)
+            else None
+        )
+        if staging_name is not None and staging is None:
+            log.warning(
+                "specialist_registry.tx_marker_invalid",
+                path=str(marker),
+                field="staging_dir",
+            )
+            return False
+        backup = (
+            _safe_sibling(name_dir, backup_name, f".{version}.backup-")
+            if isinstance(backup_name, str)
+            else None
+        )
+        if backup_name is not None and backup is None:
+            log.warning(
+                "specialist_registry.tx_marker_invalid",
+                path=str(marker),
+                field="backup_dir",
+            )
+            return False
+        target = name_dir / version
+        if target.is_symlink():
+            log.warning(
+                "specialist_registry.tx_target_symlink",
+                path=str(target),
+            )
+            return False
+
+        try:
+            lock_fd = _try_package_lock(self.installed_root, package_name, version)
+        except OSError as exc:
+            log.warning(
+                "specialist_registry.tx_lock_failed",
+                package=package_name,
+                version=version,
+                error=str(exc),
+            )
+            return False
+        if lock_fd is None:
+            # A live installer holds the lock; leave this transaction alone.
+            log.debug(
+                "specialist_registry.tx_live_skipped",
+                package=package_name,
+                version=version,
+            )
+            return False
+        try:
+            row_digests = self._row_digests(package_name, version)
+            if row_digests is _DB_UNREADABLE:
+                return False
+            target_digest = _tree_digest(target)
+            backup_digest = _tree_digest(backup) if backup is not None else None
+            staging_digest = _tree_digest(staging) if staging is not None else None
+
+            if isinstance(row_digests, tuple):
+                row_content, row_manifest = row_digests
+                if target_digest == row_content:
+                    _remove_tree(staging)
+                    _remove_tree(backup)
+                    _remove_tx_marker(marker)
+                    log.info(
+                        "specialist_registry.tx_finalized",
+                        package=package_name,
+                        version=version,
+                    )
+                    return True
+                if backup is not None and backup_digest == row_content:
+                    try:
+                        if target.exists():
+                            shutil.rmtree(target)
+                        backup.replace(target)
+                    except OSError as exc:
+                        log.warning(
+                            "specialist_registry.tx_restore_failed",
+                            package=package_name,
+                            version=version,
+                            error=str(exc),
+                        )
+                        return False
+                    _remove_tree(staging)
+                    _remove_tx_marker(marker)
+                    log.info(
+                        "specialist_registry.tx_backup_restored",
+                        package=package_name,
+                        version=version,
+                    )
+                    return True
+                if (
+                    staging is not None
+                    and staging_digest == row_content
+                    and staged_content == row_content
+                    and staged_manifest == row_manifest
+                ):
+                    try:
+                        if target.exists():
+                            shutil.rmtree(target)
+                        staging.replace(target)
+                    except OSError as exc:
+                        log.warning(
+                            "specialist_registry.tx_promote_failed",
+                            package=package_name,
+                            version=version,
+                            error=str(exc),
+                        )
+                        return False
+                    _remove_tree(backup)
+                    _remove_tx_marker(marker)
+                    log.info(
+                        "specialist_registry.tx_staging_promoted",
+                        package=package_name,
+                        version=version,
+                    )
+                    return True
+                log.warning(
+                    "specialist_registry.tx_recovery_ambiguous",
+                    package=package_name,
+                    version=version,
+                )
+                return False
+
+            # No DB row exists: the replacement never committed. Clean up the
+            # uncommitted artifacts (and target only if it holds the staged
+            # uncommitted payload).
+            _remove_tree(staging)
+            _remove_tree(backup)
+            if target_digest == staged_content:
+                _remove_tree(target)
+            _remove_tx_marker(marker)
+            log.info(
+                "specialist_registry.tx_uncommitted_cleaned",
+                package=package_name,
+                version=version,
+            )
+            return True
+        finally:
+            _release_package_lock(lock_fd)
+
+    def _row_digests(
+        self, package_name: str, version: str
+    ) -> tuple[str, str] | object | None:
+        """Return ``(content_digest, manifest_digest)``, ``None``, or ``_DB_UNREADABLE``."""
         try:
             row = self._conn.execute(
                 # The table name is this module family's own constant's table,
                 # spelled out in the SQL literal: the statement has no
                 # interpolated parts.
-                "SELECT 1 FROM marketplace_specialist_packages "
+                "SELECT content_digest, manifest_digest "
+                "FROM marketplace_specialist_packages "
                 "WHERE package_name = ? AND version = ?",
                 (package_name, version),
             ).fetchone()
@@ -521,8 +714,65 @@ class SpecialistInstallRegistry:
                 error=str(exc),
                 package=package_name,
             )
+            return _DB_UNREADABLE
+        if row is None:
             return None
-        return row is not None
+        return str(row["content_digest"]), str(row["manifest_digest"])
+
+    def _row_exists(self, package_name: str, version: str) -> bool | None:
+        """Whether a row backs ``(package_name, version)``; ``None`` if unreadable.
+
+        The layout's own keys parameterise the lookup — the names came from
+        listing the root, never from a package, and the statement has no
+        interpolated parts.
+        """
+        result = self._row_digests(package_name, version)
+        if result is _DB_UNREADABLE:
+            return None
+        return result is not None
+
+
+_DB_UNREADABLE: Final = object()
+
+
+def _safe_sibling(name_dir: Path, name: str, expected_prefix: str) -> Path | None:
+    """Validate that ``name`` is a direct, non-symlink dot-sibling under ``name_dir``."""
+    if (
+        not name
+        or not name.startswith(expected_prefix)
+        or "/" in name
+        or "\\" in name
+        or ".." in name
+    ):
+        return None
+    candidate = name_dir / name
+    if candidate.parent != name_dir or candidate.is_symlink():
+        return None
+    return candidate
+
+
+def _tree_digest(path: Path) -> str | None:
+    """Compute the payload digest of a staged/backup/target tree, or ``None``."""
+    if path.is_symlink() or not path.is_dir():
+        return None
+    try:
+        return StagedTreeDigests().implementation_digest(str(path), "")
+    except PaaError:
+        return None
+
+
+def _remove_tree(path: Path | None) -> None:
+    """Remove a non-symlink directory tree if it exists, logging OSError."""
+    if path is None or path.is_symlink() or not path.is_dir():
+        return
+    try:
+        shutil.rmtree(path)
+    except OSError as exc:
+        log.warning(
+            "specialist_registry.tx_cleanup_failed",
+            path=str(path),
+            error=str(exc),
+        )
 
 
 class StagedTreeDigests:

@@ -1767,11 +1767,11 @@ def _wire_specialists(db: RelationalBackend, settings: Settings) -> tuple[Any, A
     PostgreSQL backend gets the warning and the fail-closed default — a
     named follow-up, not a silent ignore.
 
-    Last, the C6 crash-window sweep (§7.3's named deferral: staged bytes
-    land before the evidence row, and the zero-trace cleanup covers raised
-    exceptions only) runs here, after the DB is connected, in its own
-    degrade-never-raise guard so a sweep failure can never cost the wiring
-    — it reclaims disk only.
+    Last, the C6 boot reconcile sweep (recovers abandoned replacement
+    transactions via the per-package ``flock`` lock, tx marker, and row
+    digest verification, then reclaims orphaned ``<version>`` dirs) runs
+    here, after the DB is connected, in its own degrade-never-raise guard
+    so a sweep failure can never cost the wiring.
     """
     registry: Any = None
     try:
