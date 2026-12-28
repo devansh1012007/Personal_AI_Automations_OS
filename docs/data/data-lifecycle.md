@@ -169,17 +169,19 @@ task on `AWAITING_HUMAN_ATTESTATION` (`src/paa/agents/orchestrator.py:633`).
 `WorkerContextBuilder.handle()` (`context_agents.py:529`) drops all narrative
 domains (`narrative_domains()` = `{narrative, reflection, strategic, identity}`)
 and fails with `hydration_required` if any required slot is vacant
-(`context_agents.py:551`) — when the builder runs. It is available but unwired:
-the runtime constructs and registers the builder (`context_builder_worker`),
-but the built-in pipeline's execute stage never requests a worker packet, so
-a worker receives only its step — no retrieved context, strategy/identity or
-otherwise, is delivered to a sandbox at all.
+(`context_agents.py:551`). The runtime registers the builder
+(`context_builder_worker`) and passes it into `StageAgents.worker_context_builder`;
+the built-in pipeline's execute stage dispatches it before each step and
+attaches the compiled packet to the worker's `EXECUTION_REQUEST` payload,
+which `WorkerCell.handle` carries into the sandbox step as the
+`PAA_WORKER_CONTEXT` env var (or refuses the step cleanly on
+`hydration_required` or a narrative-leak error).
 
 ## 4. Workspace / patch lifecycle
 
 ### Creation
 `WorkerCell.handle()` runs a sandboxed command; `SandboxResult.stdout` becomes
-the `patch` in the step output (`reasoning.py:469`).
+the `patch` in the step output (`reasoning.py:610`).
 
 ### Validation
 `CriticValidatorAdapter` (`runtime.py:114`) adapts `DeterministicValidationEngine`

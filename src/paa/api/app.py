@@ -469,7 +469,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         if not is_task_lineage(cid, kinds):
             raise HTTPException(status_code=404, detail="no such task")
 
-    return app
+    return _register_inbox_routes(_register_hierarchy_routes(app, runtime, _auth), runtime, _auth)
 
 
 # ---------------------------------------------------------------------------
@@ -566,3 +566,125 @@ def _parse_uuid(value: str) -> uuid.UUID:
         return uuid.UUID(value)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="invalid correlation id") from exc
+
+
+def _register_hierarchy_routes(app: FastAPI, runtime: Runtime, auth: list[Any]) -> FastAPI:
+    """Register GET /tasks/{correlation_id}/hierarchy (#383) on ``app``."""
+    from fastapi import HTTPException
+
+    from paa.api.schemas import TaskHierarchyResponse
+    from paa.ledger.hierarchy import project_task_hierarchy_from_ledger
+
+    @app.get(
+        "/tasks/{correlation_id}/hierarchy",
+        response_model=TaskHierarchyResponse,
+        dependencies=auth,
+    )
+    async def task_hierarchy(
+        correlation_id: str,
+        role: str | None = None,
+    ) -> TaskHierarchyResponse:
+        cid = _parse_uuid(correlation_id)
+        proj = await project_task_hierarchy_from_ledger(runtime.ledger, cid)
+        if proj is None:
+            raise HTTPException(status_code=404, detail="no such task")
+        payload = proj.to_dict()
+        role_filter = role.strip() if role and role.strip() else None
+        if role_filter is not None:
+            payload["role_filter"] = role_filter
+            payload["matched_node_ids"] = [n.node_id for n in proj.nodes_by_role(role_filter)]
+        return TaskHierarchyResponse.model_validate(payload)
+
+    return app
+
+
+def _register_inbox_routes(app: FastAPI, runtime: Runtime, auth: list[Any]) -> FastAPI:
+    """Register centralized task inbox & agent router endpoints (#382)."""
+    from fastapi import HTTPException
+
+    from paa.api.schemas import (
+        InboxItemView,
+        InboxListResponse,
+        InboxRouteRequest,
+        InboxRouteResponse,
+        InboxSwitchRequest,
+        RouteDecisionView,
+    )
+    from paa.ledger.inbox import (
+        list_inbox_items,
+        project_inbox_item,
+        record_agent_switch,
+        route_operator_message,
+    )
+
+    @app.get("/inbox", response_model=InboxListResponse, dependencies=auth)
+    async def get_inbox(
+        include_terminal: bool = False,
+        limit: int = 50,
+    ) -> InboxListResponse:
+        clamped = max(1, min(limit, 200))
+        items = await list_inbox_items(
+            runtime.ledger, include_terminal=include_terminal, limit=clamped
+        )
+        views = [InboxItemView(**it.to_dict()) for it in items]
+        return InboxListResponse(items=views, total=len(views))
+
+    @app.post(
+        "/inbox/{correlation_id}/route",
+        response_model=InboxRouteResponse,
+        dependencies=auth,
+    )
+    async def route_inbox_message(
+        correlation_id: str,
+        body: dict[str, Any],
+    ) -> InboxRouteResponse:
+        cid = _parse_uuid(correlation_id)
+        try:
+            req = InboxRouteRequest.model_validate(body)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        events = await runtime.ledger.read_correlation(cid)
+        if not events:
+            raise HTTPException(status_code=404, detail="no such task")
+        item = project_inbox_item(events, correlation_id=cid)
+        try:
+            decision = route_operator_message(item, req.message, requested_role=req.role)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return InboxRouteResponse(
+            item=InboxItemView(**item.to_dict()),
+            decision=RouteDecisionView(**decision.to_dict()),
+        )
+
+    @app.post(
+        "/inbox/{correlation_id}/switch",
+        response_model=InboxItemView,
+        dependencies=auth,
+    )
+    async def switch_inbox_agent(
+        correlation_id: str,
+        body: dict[str, Any],
+    ) -> InboxItemView:
+        cid = _parse_uuid(correlation_id)
+        try:
+            req = InboxSwitchRequest.model_validate(body)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        events = await runtime.ledger.read_correlation(cid)
+        if not events:
+            raise HTTPException(status_code=404, detail="no such task")
+        before = project_inbox_item(events, correlation_id=cid)
+        try:
+            await record_agent_switch(
+                runtime.ledger,
+                cid,
+                from_role=before.active_role,
+                to_role=req.to_role,
+                reason=req.reason,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        updated = project_inbox_item(await runtime.ledger.read_correlation(cid), correlation_id=cid)
+        return InboxItemView(**updated.to_dict())
+
+    return app

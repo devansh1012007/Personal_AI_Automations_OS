@@ -89,6 +89,7 @@ if TYPE_CHECKING:  # pragma: no cover - import for type checking only
     from paa.recorder.core import RecorderCore
     from paa.sandbox.base import Sandbox, SandboxResult
     from paa.thread.harness import HarnessBinding
+    from paa.thread.harness_runner import HarnessRunner
 
 __all__ = [
     "ADAPTER_BINDING_REFUSED",
@@ -148,6 +149,14 @@ class CommandSubagentAdapter:
     sandbox: Sandbox
     clock: Callable[[], float] = _default_clock
     recorder: RecorderCore | None = None
+    runner: HarnessRunner | None = None
+
+    def _harness_runner(self) -> HarnessRunner:
+        if self.runner is not None:
+            return self.runner
+        from paa.thread.harness_runner import HarnessRunner
+
+        return HarnessRunner(sandbox=self.sandbox, recorder=self.recorder)
 
     async def invoke(self, ctx: InvocationContext) -> InvocationResult:
         """Run the verified binding the host-minted context describes.
@@ -157,11 +166,30 @@ class CommandSubagentAdapter:
         raises before anything spawns, and the caller's finally-block
         releases the reservation the admitted dispatch took.
         """
+        runner = self._harness_runner()
         binding = self._verified_binding(ctx)
-        binding.ensure_backend_can_run(self.sandbox)
+        binding.ensure_backend_can_run(runner.sandbox)
         task_prompt = self._task_of(ctx)
         workspace = self._workspace_of(ctx)
         timeout_s = self._wall_clock_of(ctx)
+        from paa.thread.harness_runner import HarnessLaunchRequest
+
+        launch_request = HarnessLaunchRequest(
+            harness_name=binding.name,
+            workspace=workspace,
+            thread_id=ctx.correlation_id,
+            segment_id=ctx.invocation_id,
+            timeout_s=timeout_s,
+            memory_mb=_MEMORY_MB,
+            cpu_cores=_CPU_CORES,
+            allow_network=False,
+            task_prompt=task_prompt,
+            env_override=dict(ctx.env_release),
+            parent_task_id=ctx.parent_task_id,
+            record=runner.recorder is not None,
+            quiet=True,
+        )
+        prepared = await runner.prepare(launch_request)
         started_at = self.clock()
         before_digest = await self._workspace_digest(workspace)
         outcome = InvocationOutcome.OUTCOME_UNKNOWN
@@ -172,65 +200,10 @@ class CommandSubagentAdapter:
         record_run_dir: Path | None = None
         observe_path: Path | None = None
         try:
-            from paa.sandbox.base import SandboxSpec
-            from paa.thread.harness import BindingContext
-
-            argv = binding.command_for(
-                BindingContext(
-                    workspace=workspace,
-                    # The binding context rides the invocation's own
-                    # identities: the correlation in the thread slot, the
-                    # invocation id in the segment slot — attribution
-                    # markers, never a minted thread record. The delegated
-                    # task rides the binding's declared argv mechanism: the
-                    # binding decides where its brief goes (the vendor
-                    # rows' trailing prompt slot); the adapter only
-                    # refuses to spawn a contentless child.
-                    thread_id=ctx.correlation_id,
-                    segment_id=ctx.invocation_id,
-                    task_prompt=task_prompt,
-                )
-            )
-            if self.recorder is not None:
-                # The contained story (T3): mirror the thread engine's
-                # record=True branch — the run goes through the recorder's
-                # whole evidence boundary (live SandboxSession, hash-chained
-                # flight record, manifest/git snapshots, observe bundle, the
-                # PAA_RECORD_* door a cooperating harness reaches the proxy
-                # through), with the run directory as the evidence pointer.
-                # attest=False for the same reason run_segment passes it: the
-                # signed reviewer bundle is the operator front door's
-                # artifact, not a subagent run's; quiet=True because a
-                # delegated child's stdout is evidence the result carries,
-                # not an interactive window the operator fronts.
-                recorded = await self.recorder.record(
-                    argv,
-                    workspace=workspace,
-                    timeout_s=timeout_s,
-                    memory_mb=_MEMORY_MB,
-                    child_env=dict(ctx.env_release),
-                    attest=False,
-                    quiet=True,
-                )
-                result = recorded.result
-                record_run_dir = recorded.run_dir
-                observe_path = recorded.observe_bundle_path
-            else:
-                # The plainly contained story: jailed cwd, allowlisted env,
-                # wall clock, memory ceiling — and no evidence beyond the
-                # packet, the ledger and the stdout relayed after the fact.
-                result = await self.sandbox.run(
-                    SandboxSpec(
-                        command=argv,
-                        workspace_path=workspace,
-                        env=dict(ctx.env_release),
-                        timeout_seconds=timeout_s,
-                        memory_mb=_MEMORY_MB,
-                        cpu_cores=_CPU_CORES,
-                        allow_network=False,
-                        parent_task_id=ctx.parent_task_id,
-                    )
-                )
+            run_outcome = await runner.execute(prepared, launch_request)
+            result = run_outcome.result
+            record_run_dir = run_outcome.record_run_dir
+            observe_path = run_outcome.observe_bundle_path
             spawn_reached = True
             stdout = result.stdout
             outcome, exit_state, detail = _outcome_of_result(result)

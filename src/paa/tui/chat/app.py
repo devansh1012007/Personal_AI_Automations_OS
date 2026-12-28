@@ -584,6 +584,7 @@ class ChatApp(App[None]):
         self._stream_flushed: int = 0
         self._draft_timer: Timer | None = None
         self._pending_draft: str = ""
+        self._pending_confirm_futures: set[asyncio.Future[bool]] = set()
 
     # -- wiring views ---------------------------------------------------------
 
@@ -725,23 +726,36 @@ class ChatApp(App[None]):
 
         loop = asyncio.get_running_loop()
         answer: asyncio.Future[bool] = loop.create_future()
+        self._pending_confirm_futures.add(answer)
 
         def _answer(value: bool | None) -> None:
             if not answer.done():
                 answer.set_result(bool(value))
 
-        self.push_screen(
-            ToolConfirmModal(
-                tool=tool,
-                reason=reason,
-                args_preview=args_preview_redacted(tool, args),
-            ),
-            callback=_answer,
-        )
-        return await answer
+        try:
+            self.push_screen(
+                ToolConfirmModal(
+                    tool=tool,
+                    reason=reason,
+                    args_preview=args_preview_redacted(tool, args),
+                    on_unmount=lambda: _answer(False),
+                ),
+                callback=_answer,
+            )
+            return await answer
+        finally:
+            self._pending_confirm_futures.discard(answer)
+
+    def _resolve_pending_confirms(self) -> None:
+        """Deny any tool-confirm futures still awaiting a dead screen (#429)."""
+        while self._pending_confirm_futures:
+            future = self._pending_confirm_futures.pop()
+            if not future.done():
+                future.set_result(False)
 
     async def on_unmount(self) -> None:
-        """Drain the detached turn before the app and its runtime are torn down."""
+        """Drain pending confirms and the detached turn before teardown."""
+        self._resolve_pending_confirms()
         await self._stop_turn()
         self._save_draft_now()
 

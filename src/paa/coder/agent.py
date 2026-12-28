@@ -85,12 +85,12 @@ MUTATING_RUNTIME_TOOLS: tuple[str, ...] = ("submit_task", "run_task", "remember_
 @dataclass
 class CoderAgent:
     """A runtime plus the tools to drive it plus a loop that calls them."""
-
     runtime: Runtime
     model: RouterToolCallingModel
     loop: AgentLoop
     session: Session
     tools: dict[str, Any] = field(default_factory=dict)
+    binding: Any = None
 
     async def ask(self, prompt: str) -> LoopResult:
         """Run one user turn through the tool-use loop."""
@@ -106,7 +106,7 @@ class CoderAgent:
         return result
 
     async def close(self) -> None:
-        await self.runtime.close()
+        await _close_agent(self)
 
     async def __aenter__(self) -> CoderAgent:
         return self
@@ -139,7 +139,7 @@ class CoderAgent:
         run_recovery: bool = False,
         model_max_tokens: int = 2048,
         workspace: Workspace | None = None,
-        journal: ToolJournal | None = None,
+        journal: ToolJournal | None = None, binding: Any = None,
     ) -> CoderAgent:
         """Build an agent over a fresh runtime.
 
@@ -211,7 +211,7 @@ class CoderAgent:
                 instructions=instructions,
                 modality=modality,
                 permission_mode=runtime.settings.policy.mode,
-                correlation_id=correlation_id,
+                correlation_id=_resolve_lineage_id(correlation_id, binding, mint=False),
                 force_escalate=force_escalate,
                 max_tokens=model_max_tokens,
             )
@@ -233,7 +233,7 @@ class CoderAgent:
 
                 active_journal = LedgerToolJournal(
                     runtime.ledger,
-                    correlation_id if correlation_id is not None else new_correlation_id(),
+                    _resolve_lineage_id(correlation_id, binding, mint=True),
                     blob_store=get_blob_store(runtime.settings.storage),
                 )
             loop = AgentLoop(
@@ -272,7 +272,7 @@ class CoderAgent:
                 model=model,
                 loop=loop,
                 session=session,
-                tools=tools,
+                tools=tools, binding=await _attach_binding(runtime, binding),
             )
         except BaseException:
             # Every composition failure after ``Runtime.build`` — the
@@ -448,3 +448,43 @@ def build_work_tools(runtime: Runtime, workspace: Workspace | None = None) -> di
             )
         tools.update(part)
     return tools
+
+_CLOSED_BINDINGS: set[str] = set()
+
+
+def _resolve_lineage_id(
+    correlation_id: CorrelationId | None,
+    binding: Any,
+    *,
+    mint: bool,
+) -> Any:
+    """Prefer explicit ``correlation_id``, else ``binding.correlation_id``, else mint."""
+    if correlation_id is not None:
+        return correlation_id
+    if binding is not None:
+        return binding.correlation_id
+    return new_correlation_id() if mint else None
+
+
+async def _attach_binding(runtime: Runtime, binding: Any) -> Any:
+    """Emit participant attachment events on ``runtime.ledger`` when ``binding`` is set."""
+    if binding is None:
+        return None
+    from paa.coder.binding import emit_binding_attached
+
+    await emit_binding_attached(runtime.ledger, binding)
+    return binding
+
+
+async def _close_agent(agent: CoderAgent) -> None:
+    """Emit terminal binding event (once) before closing ``agent.runtime``."""
+    binding = agent.binding
+    if binding is not None and binding.invocation_id not in _CLOSED_BINDINGS:
+        _CLOSED_BINDINGS.add(binding.invocation_id)
+        from paa.coder.binding import emit_binding_finished
+
+        try:
+            await emit_binding_finished(agent.runtime.ledger, binding, success=True)
+        except Exception:
+            log.warning("coder_agent.binding_close_failed", exc_info=True)
+    await agent.runtime.close()

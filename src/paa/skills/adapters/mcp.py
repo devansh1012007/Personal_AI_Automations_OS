@@ -279,9 +279,9 @@ class MCPClient:
         ``env`` is the **explicit allowlist** merged over the backend's
         bootstrap set by :func:`~paa.sandbox.base.build_child_env`, never a
         copy of ``os.environ``. It is not a secret channel: the
-        value-never-leaks invariant (:mod:`paa.skills.secrets`) forbids the
-        child's environment as a delivery channel for credentials, and the
-        adapter places no secret material in ``env`` at all — see
+        value-never-leaks invariant (:mod:`paa.skills.secrets`) forbids an
+        MCP server's env as a credential channel (agent CLIs differ; see the
+        security model), and the adapter puts no secret in ``env`` — see
         :meth:`McpServerAdapter._invocation_env`.
 
         ``timeout_seconds`` is the session's **lifetime** wall clock and
@@ -931,7 +931,7 @@ class McpServerAdapter(SkillAdapter):
         """The deliberate child env — empty, and it never touches a secret.
 
         This method resolves nothing and consults no broker, on any path:
-        the child's environment is not a delivery channel for credentials,
+        an MCP server's environment is not a channel for credentials,
         because an env var is readable by every line of agent-authored code
         in the server, sits in ``/proc/<pid>/environ`` and is inherited by
         every grandchild — the chain's value-never-leaks invariant
