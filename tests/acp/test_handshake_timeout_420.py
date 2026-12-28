@@ -62,13 +62,17 @@ async def test_pipelines_acp_client_passes_derived_handshake_timeout(
         workspace=tmp_path,
         ledger=None,
     )
-    await facade._drive(["fake-agent"], prompt="hello", on_update=None, timeout_s=120.0, memory_mb=256)
+    await facade._drive(
+        ["fake-agent"], prompt="hello", on_update=None, timeout_s=120, memory_mb=256
+    )
     assert seen["initialize"] == 30.0
     assert seen["new_session"] == 30.0
     assert seen["prompt"] == 120.0
 
     seen.clear()
-    await facade._drive(["fake-agent"], prompt="hello", on_update=None, timeout_s=15.0, memory_mb=256)
+    await facade._drive(
+        ["fake-agent"], prompt="hello", on_update=None, timeout_s=15, memory_mb=256
+    )
     assert seen["initialize"] == 15.0
     assert seen["new_session"] == 15.0
     assert seen["prompt"] == 15.0
