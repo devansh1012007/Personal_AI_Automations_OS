@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 import uuid
 from dataclasses import dataclass
 
@@ -27,7 +28,7 @@ from paa.models.router import ComplexityModality, EscalatingModelRouter
 LOCAL = "echo-local"
 FRONTIER = "echo-frontier"
 REPORT_MD = (
-    "/home/z/my-project/Personal_AI_Automations_OS/"
+    str(Path(__file__).resolve().parents[1]) + "/"
     "docs/agent-ops/reports/routing-eval-20261221.md"
 )
 REPORT_JSON = REPORT_MD.replace(".md", ".json")

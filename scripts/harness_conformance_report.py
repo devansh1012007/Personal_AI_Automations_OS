@@ -25,10 +25,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, "/home/z/my-project/Personal_AI_Automations_OS/src")
-sys.path.insert(0, "/home/z/my-project/Personal_AI_Automations_OS")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-REPO = Path("/home/z/my-project/Personal_AI_Automations_OS")
+REPO = Path(__file__).resolve().parents[1]
 REPORT_JSON = REPO / "docs/agent-ops/reports/harness-conformance-20261221.json"
 REPORT_MD = REPORT_JSON.with_suffix(".md")
 

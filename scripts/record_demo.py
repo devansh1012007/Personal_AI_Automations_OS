@@ -18,9 +18,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-DOWNLOAD = Path("/home/z/my-project/download")
+REPO = Path(__file__).resolve().parents[1]
+DOWNLOAD = Path(os.environ.get("PAA_DEMO_OUT", str(REPO / "build")))
 DEMO = DOWNLOAD / "paa-record-demo"
-REPO = Path("/home/z/my-project/paa")
 
 HARNESS = r'''
 import json, os, subprocess, sys

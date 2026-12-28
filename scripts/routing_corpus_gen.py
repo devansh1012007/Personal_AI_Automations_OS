@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-REPO = Path("/home/z/my-project/Personal_AI_Automations_OS")
+REPO = Path(__file__).resolve().parents[1]
 OUT = REPO / "evals/routing/routing_corpus.json"
 
 ALL_ROWS = [
