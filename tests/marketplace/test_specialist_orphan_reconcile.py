@@ -38,6 +38,7 @@ from paa.marketplace.signing import generate_keypair
 from paa.marketplace.specialist_installer import (
     REVIEW_ARTIFACT_NAME,
     SpecialistInstaller,
+    SpecialistRefusal,
     _release_package_lock,
     _try_package_lock,
     _tx_marker_path,
@@ -56,6 +57,7 @@ from tests.marketplace.test_specialist_installer import (
     _human_approver,
     _package,
     _row,
+    _row_count,
     _trust_key,
 )
 
@@ -521,3 +523,143 @@ class TestCrashRecovery:
         assert not any(".staging-" in p.name for p in siblings)
         assert not marker.exists()
         assert registry.reconcile_staging() == 0
+
+
+class TestPostCommitFailures:
+    """An ordinary exception after the registry row committed is not a rollback.
+
+    The rollback handler exists to keep the row and the tree aligned; once
+    ``Database.execute`` has committed the row, the promoted target is the
+    tree the row attests, so a failed post-commit marker write must leave it
+    in place (and must never delete the marker boot recovery would read).
+    """
+
+    @staticmethod
+    def _installer(tmp_path: Path, db: Database) -> SpecialistInstaller:
+        return SpecialistInstaller(
+            db,
+            scanner=AstSecurityScanner(),
+            sandbox=SubprocessSandbox(),
+            home=tmp_path / "home",
+            approver=_human_approver(),
+        )
+
+    async def test_marker_failure_after_commit_keeps_the_committed_tree(
+        self, tmp_path: Path, db: Database, monkeypatch: Any
+    ) -> None:
+        import errno
+
+        import paa.marketplace.specialist_installer as installer_module
+
+        original_write = installer_module._write_tx_marker
+
+        def fail_on_db_committed(path: Path, payload: Any) -> None:
+            if payload.get("phase") == "db_committed":
+                raise OSError(errno.ENOSPC, "No space left on device")
+            original_write(path, payload)
+
+        monkeypatch.setattr(installer_module, "_write_tx_marker", fail_on_db_committed)
+        kp = generate_keypair()
+        await _trust_key(db, kp.public_b64)
+        installer = self._installer(tmp_path, db)
+        marker = _tx_marker_path(installer.installed_root, _NAME, _VERSION)
+
+        # First install: no incumbent to restore, so a rollback here would
+        # strand a committed row over a deleted tree with no marker left.
+        first = await installer.install(_package(kp.private_b64, kp.public_b64))
+        assert first.installed, first.reason
+        assert first.refusal_code is None
+        target = Path(first.staged)
+        row = await _row(db)
+        assert row is not None
+        assert (
+            StagedTreeDigests().implementation_digest(str(target), "")
+            == row["content_digest"]
+        )
+        assert not marker.exists()
+        assert not any(p.name.startswith(f".{_VERSION}.") for p in target.parent.iterdir())
+
+        # Replacement: the new tree stays and the incumbent backup goes.
+        second = await installer.install(_package(kp.private_b64, kp.public_b64))
+        assert second.installed, second.reason
+        assert Path(second.staged) == target
+        assert (
+            StagedTreeDigests().implementation_digest(str(target), "")
+            == row["content_digest"]
+        )
+        assert not marker.exists()
+        assert not any(p.name.startswith(f".{_VERSION}.") for p in target.parent.iterdir())
+        # Nothing is left for the boot sweep to repair.
+        assert _registry(tmp_path / "test.db", tmp_path / "home").reconcile_staging() == 0
+
+    async def test_a_failed_marker_removal_leaves_the_marker_for_the_boot_sweep(
+        self, tmp_path: Path, db: Database, monkeypatch: Any
+    ) -> None:
+        import errno
+
+        import paa.marketplace.specialist_installer as installer_module
+
+        original_write = installer_module._write_tx_marker
+
+        def fail_on_db_committed(path: Path, payload: Any) -> None:
+            if payload.get("phase") == "db_committed":
+                raise OSError(errno.ENOSPC, "No space left on device")
+            original_write(path, payload)
+
+        original_remove = installer_module._remove_tx_marker
+        removals: list[str] = []
+
+        def refuse_first_removal(path: Path) -> None:
+            # The real helper logs an OSError and returns; model the first
+            # attempt failing that way and every later one succeeding.
+            removals.append(path.name)
+            if len(removals) == 1:
+                return
+            original_remove(path)
+
+        monkeypatch.setattr(installer_module, "_write_tx_marker", fail_on_db_committed)
+        monkeypatch.setattr(installer_module, "_remove_tx_marker", refuse_first_removal)
+        kp = generate_keypair()
+        await _trust_key(db, kp.public_b64)
+        installer = self._installer(tmp_path, db)
+        report = await installer.install(_package(kp.private_b64, kp.public_b64))
+        assert report.installed, report.reason
+        target = Path(report.staged)
+        marker = _tx_marker_path(installer.installed_root, _NAME, _VERSION)
+        assert marker.is_file()
+        assert json.loads(marker.read_text(encoding="utf-8"))["phase"] == "staging_promoted"
+
+        # The sweep finalizes against the row's digest: the committed tree
+        # stays, the stale marker goes, nothing is restored over it.
+        registry = _registry(tmp_path / "test.db", tmp_path / "home")
+        assert registry.reconcile_staging() == 1
+        assert target.is_dir()
+        row = await _row(db)
+        assert (
+            StagedTreeDigests().implementation_digest(str(target), "")
+            == row["content_digest"]
+        )
+        assert not marker.exists()
+        assert registry.reconcile_staging() == 0
+
+    async def test_a_lock_acquisition_failure_is_a_refusal_not_a_raise(
+        self, tmp_path: Path, db: Database, monkeypatch: Any
+    ) -> None:
+        import errno
+
+        import paa.marketplace.specialist_installer as installer_module
+
+        def unwritable_root(*args: Any, **kwargs: Any) -> int | None:
+            raise PermissionError(errno.EACCES, "Permission denied")
+
+        monkeypatch.setattr(installer_module, "_try_package_lock", unwritable_root)
+        kp = generate_keypair()
+        await _trust_key(db, kp.public_b64)
+        installer = self._installer(tmp_path, db)
+        report = await installer.install(_package(kp.private_b64, kp.public_b64))
+        assert not report.installed
+        assert report.refusal_code is SpecialistRefusal.STAGE_FAILED
+        assert report.reason.startswith("registration failed (PermissionError)")
+        assert "could not be acquired" in report.reason
+        assert await _row_count(db) == 0
+        assert not installer.staged_dir(_NAME, _VERSION).exists()

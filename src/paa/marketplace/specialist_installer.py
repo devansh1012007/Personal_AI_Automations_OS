@@ -1367,9 +1367,14 @@ class SpecialistInstaller:
         (``.<version>.tx.json``) records each transition (``prepared`` ->
         ``backup_moved`` -> ``staging_promoted`` -> ``db_committed``) before
         cleanup. If the registry write fails with an ordinary exception, the
-        new tree is removed and the incumbent backup is restored; if the
-        process crashes at any boundary, boot reconciliation uses the lock
-        and digest checks against the registry row to restore or finalize.
+        new tree is removed and the incumbent backup is restored. Once the
+        registry row has committed, the filesystem is never rolled back: the
+        promoted tree is the one the row attests, so a failure to record the
+        commit in the marker is logged and the committed target is returned
+        (a marker that cannot be removed stays behind for boot reconciliation
+        to finalize against the row's digest). If the process crashes at any
+        boundary, boot reconciliation uses the lock and digest checks against
+        the registry row to restore or finalize.
         """
         target = self.staged_dir(declaration.package_name, declaration.package_version)
         tx_id = uuid.uuid4().hex
@@ -1378,9 +1383,21 @@ class SpecialistInstaller:
         marker = _tx_marker_path(
             self.installed_root, declaration.package_name, declaration.package_version
         )
-        lock_fd = _try_package_lock(
-            self.installed_root, declaration.package_name, declaration.package_version
-        )
+        try:
+            lock_fd = _try_package_lock(
+                self.installed_root, declaration.package_name, declaration.package_version
+            )
+        except OSError as exc:
+            # The lock file lives under the installed root, so an unwritable
+            # or full root (or a filesystem without flock) surfaces here,
+            # before any byte is staged. Keep that inside this method's
+            # refusal contract: the caller handles a ``(None, reason)``
+            # answer, it does not catch a raw ``OSError``.
+            return (
+                None,
+                f"registration failed ({type(exc).__name__}); the package lock "
+                f"could not be acquired: {exc}",
+            )
         if lock_fd is None:
             return (
                 None,
@@ -1512,8 +1529,6 @@ class SpecialistInstaller:
                         "the registry row changed during registration; "
                         "the existing package identity was not updated"
                     )
-                tx_payload["phase"] = "db_committed"
-                _write_tx_marker(marker, tx_payload)
             except Exception as exc:
                 shutil.rmtree(staging, ignore_errors=True)
                 if staging_installed:
@@ -1533,6 +1548,24 @@ class SpecialistInstaller:
                     None,
                     f"registration failed ({type(exc).__name__}); the attempt left "
                     "no staged executable and any incumbent was restored",
+                )
+            # The registry row is committed: the rollback above is behind us
+            # and the promoted target is the tree the row attests. A failure
+            # to record the commit in the marker (ENOSPC on fsync, a
+            # permission change, EIO) must not undo a committed install, so
+            # it is logged and the committed target is returned. If the
+            # marker cannot be removed below either, it stays at
+            # ``staging_promoted`` for ``reconcile_staging`` to finalize
+            # against the row's digest.
+            tx_payload["phase"] = "db_committed"
+            try:
+                _write_tx_marker(marker, tx_payload)
+            except Exception as exc:
+                log.warning(
+                    "specialist_installer.tx_commit_marker_failed",
+                    package=declaration.package_name,
+                    version=declaration.package_version,
+                    error=f"{type(exc).__name__}: {exc}",
                 )
             if backup_moved:
                 shutil.rmtree(backup, ignore_errors=True)
