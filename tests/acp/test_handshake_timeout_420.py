@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -54,7 +55,7 @@ async def test_pipelines_acp_client_passes_derived_handshake_timeout(
 
     monkeypatch.setattr(acp_client_mod, "AcpClient", _StubClient)
     stub_sandbox: Any = SimpleNamespace()
-    stub_journal: Any = SimpleNamespace(run_id="run-420")
+    stub_journal: Any = SimpleNamespace(run_id=uuid.uuid4())
     facade = AcpExchangeFacade(
         sandbox=stub_sandbox,
         journal=stub_journal,
