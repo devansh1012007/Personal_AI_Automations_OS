@@ -733,3 +733,86 @@ class TestTheTrustedWorkflowRunGate:
         assert secrets == ["ATTEST_SIGNER_PUBLIC_KEY_B64"], (
             f"the trusted gate carries only the trust material, got {secrets}"
         )
+
+
+def _extract_probe_script(workflow_text: str) -> str:
+    """Extract and dedent the ``run: |`` shell body for the ``probe`` step."""
+    match = re.search(
+        r"        id: probe\n.*?        run: \|\n(.*?)(?=\n\n      - name:|\Z)",
+        workflow_text,
+        re.S,
+    )
+    assert match is not None, "could not find the probe step's `run: |` block"
+    raw_lines = match.group(1).splitlines()
+    return "\n".join(line[10:] if line.startswith("          ") else line for line in raw_lines)
+
+
+class TestProbeStepFailClosed:
+    """Issue #356: artifact-index probe must fail closed on curl or schema errors."""
+
+    def test_probe_step_verdicts_with_stub_curl(self, tmp_path: Path) -> None:
+        import shutil
+        import stat
+
+        bash = shutil.which("bash")
+        if bash is None:
+            return
+        script = _extract_probe_script(_trusted_wf_text())
+        cases = (
+            ("curl_failure", "success", 22, "", "verdict=absent-broken", "lookup failed"),
+            ("missing_key", "success", 0, "{}", "verdict=absent-broken", "could not be parsed"),
+            (
+                "non_dict_entry",
+                "success",
+                0,
+                '{"artifacts": ["bad"]}',
+                "verdict=absent-broken",
+                "could not be parsed",
+            ),
+            (
+                "empty_list",
+                "success",
+                0,
+                '{"artifacts": []}',
+                "verdict=absent-honest",
+                "named skip",
+            ),
+            (
+                "present_artifact",
+                "success",
+                0,
+                '{"artifacts": [{"name": "attested-bundle", "expired": false}]}',
+                "verdict=artifact",
+                "",
+            ),
+        )
+        for name, conclusion, exit_code, body, expected_out, expected_summary in cases:
+            case_dir = tmp_path / name
+            bin_dir = case_dir / "bin"
+            bin_dir.mkdir(parents=True)
+            body_file = case_dir / "body.json"
+            body_file.write_text(body, encoding="utf-8")
+            curl_stub = bin_dir / "curl"
+            curl_stub.write_text(
+                f'#!/usr/bin/env bash\ncat "{body_file}"\nexit {exit_code}\n',
+                encoding="utf-8",
+            )
+            curl_stub.chmod(curl_stub.stat().st_mode | stat.S_IXUSR)
+            out_file = case_dir / "output"
+            summary_file = case_dir / "summary"
+            env = {
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "GITHUB_TOKEN": "tok",
+                "GITHUB_REPOSITORY": "owner/repo",
+                "RUN_ID": "123",
+                "RUN_CONCLUSION": conclusion,
+                "GITHUB_OUTPUT": str(out_file),
+                "GITHUB_STEP_SUMMARY": str(summary_file),
+            }
+            res = subprocess.run([bash, "-c", script], env=env, text=True, capture_output=True)
+            assert res.returncode == 0, f"{name}: stderr={res.stderr} stdout={res.stdout}"
+            assert out_file.read_text(encoding="utf-8").strip() == expected_out, name
+            if expected_summary:
+                summary = summary_file.read_text(encoding="utf-8")
+                assert expected_summary in summary, f"{name}: {summary!r}"

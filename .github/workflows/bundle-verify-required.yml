@@ -137,15 +137,13 @@ jobs:
           if not isinstance(data, dict):
               print("error")
               raise SystemExit(0)
-          raw_arts = data.get("artifacts", [])
-          if not isinstance(raw_arts, list):
+          raw_arts = data.get("artifacts")
+          if not isinstance(raw_arts, list) or not all(isinstance(a, dict) for a in raw_arts):
               print("error")
               raise SystemExit(0)
           arts = [
               a for a in raw_arts
-              if isinstance(a, dict)
-              and a.get("name") == "attested-bundle"
-              and not a.get("expired")
+              if a.get("name") == "attested-bundle" and not a.get("expired")
           ]
           print("true" if arts else "false")
           PY
