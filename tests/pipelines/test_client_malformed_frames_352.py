@@ -21,7 +21,7 @@ async def test_serve_skips_oversized_int_literal_value_error_frame() -> None:
     async def _run(ctx: PipelineCtx) -> dict[str, str]:
         return {"ok": "yes"}
 
-    await serve(_run, stdin=stdin, stdout=stdout)
+    await serve(_run, name="test-pipe", version="1.0.0", stdin=stdin, stdout=stdout)
 
     lines = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
     assert len(lines) == 1
