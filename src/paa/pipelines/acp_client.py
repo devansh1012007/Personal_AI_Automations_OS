@@ -313,8 +313,9 @@ class AcpExchangeFacade:
             memory_mb=memory_mb,
         )
         try:
-            await client.initialize()
-            session_id = await client.new_session()
+            hs_timeout = min(30.0, float(timeout_s))
+            await client.initialize(timeout_seconds=hs_timeout)
+            session_id = await client.new_session(timeout_seconds=hs_timeout)
             stop = await client.prompt(
                 session_id,
                 prompt,

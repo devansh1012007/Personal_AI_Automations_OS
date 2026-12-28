@@ -227,6 +227,12 @@ def client(
     timeout_s: float = typer.Option(
         120.0, "--timeout", help="Budget on the prompt turn, seconds."
     ),
+    handshake_timeout_s: float | None = typer.Option(
+        None,
+        "--handshake-timeout",
+        help="Budget on initialize and session/new handshakes, seconds "
+        "(defaults to min(30, --timeout)).",
+    ),
     mode: str = typer.Option(
         "ask",
         "--mode",
@@ -302,8 +308,13 @@ def client(
                 async def render(update: dict[str, Any]) -> None:
                     _render_update(console, update)
 
-                await acp.initialize()
-                session_id = await acp.new_session()
+                hs_timeout = (
+                    float(handshake_timeout_s)
+                    if handshake_timeout_s is not None
+                    else min(30.0, float(timeout_s))
+                )
+                await acp.initialize(timeout_seconds=hs_timeout)
+                session_id = await acp.new_session(timeout_seconds=hs_timeout)
                 stop = await acp.prompt(
                     session_id, prompt, on_update=render, timeout_seconds=timeout_s
                 )
