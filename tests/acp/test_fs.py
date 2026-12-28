@@ -10,6 +10,7 @@ because two implementations of a security answer drift.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -391,3 +392,46 @@ class TestSwapAfterTheCheck:
         with pytest.raises(AcpError) as refused:
             read_scoped_text_file(workspace, str(target))
         assert "HOST SECRET" not in str(refused.value)
+
+    async def test_a_directory_swapped_in_after_the_check_is_refused_without_leaking_the_descriptor(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The same interleaving with a directory swapped in, not a symlink.
+
+        A directory opens fine (``O_RDONLY`` on one succeeds), so the refusal
+        must come from the regular-file confirmation — the intended "not a
+        regular file" message, not ``os.fdopen``'s EISDIR — and it must not
+        leak the opened descriptor: ``os.fdopen`` raises on a directory fd
+        before a with-statement can own (and close) it, so an untrusted agent
+        winning this race once per call would exhaust the long-lived server's
+        descriptors one refusal at a time. The fd count is /proc/self/fd's
+        length, transient listing fd included on both sides of the comparison.
+        """
+        from paa.acp.fs import read_scoped_text_file
+        from paa.acp.protocol import AcpError
+
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        target = workspace / "notes.txt"
+        target.write_text("in scope", encoding="utf-8")
+        checked = target.resolve()
+
+        original_is_file = Path.is_file
+
+        def swap_after_check(self: Path) -> bool:
+            result = original_is_file(self)
+            if self == checked:
+                checked.unlink()
+                checked.mkdir()
+            return result
+
+        monkeypatch.setattr(Path, "is_file", swap_after_check)
+
+        def open_fd_count() -> int:
+            return len(os.listdir("/proc/self/fd"))
+
+        baseline = open_fd_count()
+        with pytest.raises(AcpError) as refused:
+            read_scoped_text_file(workspace, str(target))
+        assert "not a regular file" in str(refused.value)
+        assert open_fd_count() == baseline
