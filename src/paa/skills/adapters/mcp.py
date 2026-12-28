@@ -205,6 +205,8 @@ _MARKUP_CHARS = frozenset("`*[]<>~_")
 #: in ``_CL_AWAITING_BODY`` forever (every in-flight call times out) while the
 #: host-side buffer grows without limit as the server keeps streaming.
 _MAX_CONTENT_LENGTH = MAX_CONTENT_LENGTH
+#: The largest line the client buffers waiting for a newline (issue #278).
+_MAX_LINE_BYTES = MAX_CONTENT_LENGTH
 
 #: Read-side framing states. ``None`` (line mode) means the next complete line
 #: is a payload unless it opens a ``Content-Length`` header block; the other two
@@ -419,6 +421,11 @@ class MCPClient:
 
             newline = self._buffer.find(b"\n")
             if newline < 0:
+                # No newline within the cap: the child is not speaking the
+                # protocol. Raising ends the read loop and fails every pending
+                # call, instead of buffering a stream without end (issue #278).
+                if len(self._buffer) > _MAX_LINE_BYTES:
+                    raise ConnectionError("MCP child sent a line longer than the cap")
                 return None
             line = bytes(self._buffer[:newline])
             del self._buffer[: newline + 1]
