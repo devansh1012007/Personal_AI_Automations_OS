@@ -305,13 +305,16 @@ def _codex_argv(context: BindingContext) -> tuple[str, ...]:
         "--skip-git-repo-check",
     ]
     if context.approve_for_me:
-        # The opt-in preset replaces the explicit sandbox posture rather
-        # than riding beside it — the preset itself is the sandbox-and-
-        # approval posture, and the flag's presence in the installed
-        # 0.179.0 help is pending re-verification (row fact comment).
-        argv.append("--approve-for-me")
-    else:
-        argv.extend(["-s", "workspace-write"])
+        # Fail closed (issue #421): --approve-for-me has not been verified
+        # against codex-cli 0.179.0, so a verified=True row must not emit an
+        # unverified flag.
+        raise ThreadError(
+            "HARNESS_FACTS_UNVERIFIED: codex --approve-for-me has not been "
+            "verified against codex-cli 0.179.0; refusing unverified opt-in",
+            harness="codex",
+            flag="--approve-for-me",
+        )
+    argv.extend(["-s", "workspace-write"])
     argv.extend(["-C", str(context.workspace), _brief(context)])
     return tuple(argv)
 
