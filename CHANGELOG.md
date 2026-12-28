@@ -16,6 +16,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
 
 ### Changed
 
+- The composition manager runs its independent delegations concurrently instead of one after
+  another: `builtin.manager` launches every delegation as its own task, in the operator's order,
+  under `MAX_DELEGATION_CONCURRENCY` (4) in-flight slots, so a fan-out of slow workers no longer
+  serialises into the sum of their latencies. Each child's halved budget, seq and journal rows are
+  exactly the sequential loop's (the composer's guards and halving run synchronously before its
+  first `await`), a refused delegation drains its in-flight siblings to their journalled outcomes
+  and then propagates its control error to the root, and the aggregate reports children in
+  delegation order whatever order they finish in (#405).
 - Docs deduplication: `docs/plans and audits/` is renamed to `docs/plans-and-audits/` (no spaces);
   the stale `MCP_AND_PLUGINS.md` snapshot in it is replaced by a redirect note to the maintained
   `docs/MCP_AND_PLUGINS.md`; `docs/plans/archive/w6-w7-w9-legacy-copy.md` is deleted in favour of
