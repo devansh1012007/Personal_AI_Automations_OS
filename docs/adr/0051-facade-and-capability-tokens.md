@@ -133,7 +133,7 @@ token check → budget/mode check → journal `PROPOSED` (ADR-0050) → executio
 outcome row. The coder loop's ordering
 (`coder/loop.py:225`: PRE hook → `PROPOSED` → permission → prompt → execute →
 outcome) is the `use_skill` instance of this ladder; the MCP client's
-framing (`skills/adapters/mcp.py:344`'s read loop) and request/response
+framing (`skills/adapters/mcp.py:346`'s read loop) and request/response
 correlation (`skills/adapters/mcp.py:457`) is the transport P3
 reuses for every other capability over stdio.
 
