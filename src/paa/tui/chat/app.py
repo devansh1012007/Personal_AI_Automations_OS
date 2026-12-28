@@ -500,7 +500,6 @@ class ChatApp(App[None]):
 
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("ctrl+t", "toggle_rail", "memory rail"),
-        Binding("ctrl+m", "show_memory", "memory"),
         Binding("ctrl+l", "show_ledger", "ledger"),
         Binding("ctrl+k", "show_policy", "policy"),
         Binding("ctrl+b", "show_console", "loops console"),
