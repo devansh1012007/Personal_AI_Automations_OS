@@ -70,6 +70,68 @@ class TestTheBearerRequirement:
             resp = client.get("/health")
             assert resp.status_code == 200
 
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/tasks/00000000-0000-0000-0000-000000000000",
+            "/ledger/00000000-0000-0000-0000-000000000000",
+            "/memory/facts",
+            "/memory/search?q=test",
+            "/memory/signals",
+        ],
+    )
+    def test_private_read_routes_refuse_missing_or_wrong_token(
+        self, fresh_home: Path, path: str
+    ) -> None:
+        """Issue #291: every data-returning read route requires the bearer token."""
+        rt = _StubRuntime(Settings())
+        with TestClient(create_app(rt)) as client:
+            missing = client.get(path)
+            assert missing.status_code == 401, f"{path}: {missing.text}"
+            assert "bearer token" in missing.json()["detail"].lower()
+
+            wrong = client.get(path, headers={"Authorization": "Bearer not-the-token"})
+            assert wrong.status_code == 401, f"{path}: {wrong.text}"
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/tasks/not-a-uuid",
+            "/ledger/not-a-uuid",
+            "/memory/search",
+        ],
+    )
+    def test_private_read_routes_reject_before_param_validation(
+        self, fresh_home: Path, path: str
+    ) -> None:
+        """Auth runs before UUID/query validation (401, not 400/422)."""
+        rt = _StubRuntime(Settings())
+        with TestClient(create_app(rt)) as client:
+            resp = client.get(path)
+            assert resp.status_code == 401, f"{path}: {resp.status_code} {resp.text}"
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/tasks/00000000-0000-0000-0000-000000000000",
+            "/ledger/00000000-0000-0000-0000-000000000000",
+            "/memory/facts",
+            "/memory/search?q=test",
+            "/memory/signals",
+        ],
+    )
+    def test_private_read_routes_allow_valid_token(
+        self, runtime: object, path: str
+    ) -> None:
+        app = create_app(runtime)
+        with TestClient(
+            app,
+            headers={"Authorization": f"Bearer {app.state.api_token}"},
+            raise_server_exceptions=False,
+        ) as client:
+            resp = client.get(path)
+            assert resp.status_code != 401, f"{path}: {resp.text}"
+
     def test_a_gate_approval_without_the_token_is_refused(
         self, fresh_home: Path
     ) -> None:

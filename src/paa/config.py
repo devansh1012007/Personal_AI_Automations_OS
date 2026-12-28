@@ -1505,7 +1505,7 @@ class Settings(BaseSettings):
     allow_process_sandbox: bool = False
 
     #: The ingestion API's bearer token (P2-5, D2). When set (env
-    #: ``PAA_API_TOKEN``), the API's mutating endpoints require exactly this
+    #: ``PAA_API_TOKEN``), the API's endpoints except /health require exactly this
     #: value in ``Authorization: Bearer <token>``; when unset, the app
     #: resolves the token from ``PAA_HOME/api-token`` at boot — reading it
     #: if present, generating and storing it (mode 0600) if not — because
