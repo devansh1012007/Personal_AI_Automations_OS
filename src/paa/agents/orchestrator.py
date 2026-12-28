@@ -300,16 +300,16 @@ class ChiefOrchestrator:
         self._init_dispatch_lineage_state()
 
         # P1.2: the strategy is a pipeline; the orchestrator is its host.
-        # The stage agents are captured here, at construction, so a
-        # registration that arrives later cannot change what a run reaches
-        # (the registry serves delegation, not the stage slots). The direct
-        # per-stage references the old code kept are deliberately gone: the
-        # pipeline's StageAgents is the one holder now, and a second copy
-        # here would be write-only state that could drift from it.
+        # Stage agents are captured at construction so later registrations
+        # cannot alter what a run reaches (the registry serves delegation,
+        # not the stage slots). The pipeline's StageAgents is the sole holder
+        # of stage references; a second copy here would be write-only state
+        # that could drift.
         self._pipeline = BuiltinPlanExecuteCritique(
             host=self,
             stages=StageAgents(
-                context_builder=context_builder, worker_context_builder=worker_context_builder,
+                context_builder=context_builder,
+                worker_context_builder=worker_context_builder,
                 planner=planner,
                 policy=policy,
                 worker=worker,

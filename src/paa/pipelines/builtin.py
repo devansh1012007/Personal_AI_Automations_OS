@@ -1147,7 +1147,7 @@ class BuiltinPlanExecuteCritique:
                 raise PaaError(
                     "worker context hydration required",
                     step_index=index,
-                    vacant_slots=list(telemetry.get("vacant_slots", [])),
+                    vacant_slots=list(telemetry.get("vacant_slots") or ()),
                     hydration_required=True,
                     cause=result.error or {},
                 )

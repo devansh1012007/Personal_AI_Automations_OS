@@ -168,8 +168,9 @@ don't cause false cycles (`delegation.py:123`).
 **Responsibility:** `PlannerContextBuilder` (strategic context, all domains)
 and `WorkerContextBuilder` (execution context, narrative domains blocked,
 no-holes hydration). The built-in pipeline dispatches `WorkerContextBuilder`
-before each execution step and delivers its compiled packet to the worker.
-Both use `BoundedContextGatherer` + `QueryExpander`.
+before each execution step and attaches the compiled `context_packet` to
+`EXECUTION_REQUEST` (`WorkerCell.handle` currently consumes `step`/`index`
+unless updated). Both use `BoundedContextGatherer` + `QueryExpander`.
 
 **Public interface:** `PlannerContextBuilder`, `WorkerContextBuilder`,
 `QueryExpander`.

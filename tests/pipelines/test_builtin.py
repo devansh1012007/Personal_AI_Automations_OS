@@ -12,8 +12,7 @@ What these tests pin that tests/agents/test_orchestrator.py does not:
   inline code read when a stage raised — the subtlety the extraction
   preserves through the per-run task's projection writes;
 * P1.5's exit criterion: swapping a stage slot (the critic) changes
-  behaviour, with no code change — the layer-2 overlay, proven before the
-  overlay loader exists.
+  behaviour, with no code change — the layer-2 overlay.
 """
 
 from __future__ import annotations
@@ -79,7 +78,8 @@ def _orchestrator(ledger: LedgerStore, **agent_overrides: Any) -> ChiefOrchestra
         ledger,
         context_builder=agents.get("context_builder"),
         worker_context_builder=agents.get("worker_context_builder"),
-        planner=agents.get("planner"), policy=agents.get("policy"),
+        planner=agents.get("planner"),
+        policy=agents.get("policy"),
         worker=agents.get("worker"),
         critic=agents.get("critic"),
         permission_mode=PermissionMode.AUTO,
