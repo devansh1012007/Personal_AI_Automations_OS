@@ -1637,7 +1637,7 @@ class ToolConfirmModal(ModalScreen[bool]):
         self._tool = tool
         self._reason = reason
         self._args_preview = args_preview
-        self._on_unmount = on_unmount
+        self._on_unmount_cb = on_unmount
 
     def compose(self) -> ComposeResult:
         yield VerticalScroll(
@@ -1656,8 +1656,8 @@ class ToolConfirmModal(ModalScreen[bool]):
         )
 
     def on_unmount(self) -> None:
-        if self._on_unmount is not None:
-            self._on_unmount()
+        if self._on_unmount_cb is not None:
+            self._on_unmount_cb()
 
     def action_approve(self) -> None:
         self.dismiss(True)

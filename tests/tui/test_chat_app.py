@@ -2562,6 +2562,52 @@ async def test_tool_confirm_modal_settles_future_when_app_unmounts(
     assert not app._pending_confirm_futures
 
 
+async def test_tool_confirm_modal_settles_future_when_popped_while_app_stays_mounted(
+    paa_home: Path,
+    db: Database,
+    ledger: LedgerStore,
+    tmp_path: Path,
+) -> None:
+    """Popping ToolConfirmModal without dismiss settles its future via modal on_unmount (#429)."""
+    from paa.chat.work_tools import ChatWorkTools
+    from paa.coder.permissions import ToolPermissionPolicy as CoderPolicy
+    from paa.coder.workspace import Workspace
+    from paa.tui.chat.screens import ToolConfirmModal
+
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    door = ChatWorkTools(ledger, Workspace(ws), policy=CoderPolicy())
+    wiring = ChatWiring.from_parts(
+        ledger=ledger,
+        db=db,
+        creator=MemoryCreator(db),
+        settings=ChatSettings(),
+        signals=SignalRepository(db, ContentAddressedStore(tmp_path / "cold")),
+        home=paa_home,
+        permission_mode=PermissionMode.ASK,
+        model=EchoChatModel(),
+        work_tools=door,
+    )
+    app = ChatApp(wiring)
+    async with app.run_test() as pilot:
+        deadline = time.monotonic() + _TURN_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            await pilot.pause()
+            if await wiring.service.list_sessions():
+                break
+        wait_task = asyncio.create_task(
+            app._confirm_tool_call("bash", {"command": "ls"}, "ask mode")
+        )
+        await pilot.pause()
+        assert isinstance(app.screen, ToolConfirmModal)
+        assert len(app._pending_confirm_futures) == 1
+
+        await app.pop_screen()
+        await pilot.pause()
+        assert await asyncio.wait_for(wait_task, 5) is False
+        assert not app._pending_confirm_futures
+
+
 async def test_theme_save_with_opt_in_persists_the_choice(
     paa_home: Path,
     db: Database,
