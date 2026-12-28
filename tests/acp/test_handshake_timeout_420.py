@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 from typing import Any
 
@@ -12,8 +13,6 @@ from paa.cli.acp import app as acp_cli_app
 
 def test_acp_client_cli_exposes_handshake_timeout_option() -> None:
     cmd = next(c for c in acp_cli_app.registered_commands if c.name == "client")
-    import inspect
-
     sig = inspect.signature(cmd.callback)  # type: ignore[arg-type]
     assert "handshake_timeout_s" in sig.parameters
 
@@ -25,10 +24,8 @@ async def test_pipelines_acp_client_passes_derived_handshake_timeout(
     seen: dict[str, float] = {}
 
     class _StubClient:
-        agent_capabilities: dict[str, Any] = {}
-
         def __init__(self, *args: Any, **kwargs: Any) -> None:
-            pass
+            self.agent_capabilities: dict[str, Any] = {}
 
         async def start(self, *args: Any, **kwargs: Any) -> None:
             pass
@@ -51,21 +48,22 @@ async def test_pipelines_acp_client_passes_derived_handshake_timeout(
             return None
 
     import paa.acp.client as acp_client_mod
-    from paa.pipelines.acp_client import AcpClientFacade
+    from paa.pipelines.acp_client import AcpExchangeFacade
 
     monkeypatch.setattr(acp_client_mod, "AcpClient", _StubClient)
-    facade = AcpClientFacade(
+    facade = AcpExchangeFacade(
         sandbox=object(),  # type: ignore[arg-type]
+        journal=object(),  # type: ignore[arg-type]
         workspace=tmp_path,
-        ledger=object(),  # type: ignore[arg-type]
+        ledger=None,
     )
-    await facade._run_exchange(["fake-agent"], "hello", timeout_s=120.0)
+    await facade._run_exchange(["fake-agent"], "hello", timeout_s=120.0, memory_mb=256)
     assert seen["initialize"] == 30.0
     assert seen["new_session"] == 30.0
     assert seen["prompt"] == 120.0
 
     seen.clear()
-    await facade._run_exchange(["fake-agent"], "hello", timeout_s=15.0)
+    await facade._run_exchange(["fake-agent"], "hello", timeout_s=15.0, memory_mb=256)
     assert seen["initialize"] == 15.0
     assert seen["new_session"] == 15.0
     assert seen["prompt"] == 15.0
