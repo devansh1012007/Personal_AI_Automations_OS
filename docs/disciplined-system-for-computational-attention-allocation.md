@@ -468,7 +468,8 @@ Instead of a generic todo list, the system maintains a **dynamically sorted task
 
 > **Status in this repository (issue #309):** the scoring exists as an off-by-default consumer,
 > `AllocatorSettings.enabled` in `paa.context.allocator`, and that stream has never carried traffic.
-> No CLI, TUI or API surface lists a sorted queue yet, so the listing below is the design, not a
+> The TUI's `attention_top` panel and the same field in `GET /health` exist but render no data
+> until the `workers:alloc` stream carries traffic, so the listing below is the design, not a
 > view a user can open today.
 
 ACTIVE QUEUE (today)  
