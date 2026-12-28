@@ -204,6 +204,25 @@ backend.py` `_read_capped`).
   signing.py`), but end-to-end signed-package installation through the runtime
   was not traced beyond the installer module.
 
+## Credentials in child environments
+
+The rule depends on the kind of child.
+
+- **MCP servers and skills** never receive credentials through their environment. The
+  environment is readable by all code in the process and inherited by its children.
+- **Agent CLI children** (the ACP and command adapters) do receive the environment named by
+  their manifest's allowlist, forwarded from `ctx.env_release`. Vendor CLIs commonly need an
+  API key this way. Treat every allowlisted variable as fully disclosed to that agent and
+  anything it spawns, and allowlist only what it needs.
+- **Pipeline package children** do receive credentials through their environment — the
+  one kind where the environment *is* the delivery channel: `RpcPipelineHost._launch`
+  builds the sandboxed child env with the capability nonces in `PAA_PIPELINE_TOKENS`
+  and the run-scoped bearer in `PAA_RUN_BEARER`
+  (`src/paa/pipelines/rpc_host.py:1385-1388`). Both are host-minted, run-scoped
+  tokens rather than ambient secrets, and those two reserved variables are the whole
+  credential surface — the rest of the child env is the empty-built sandbox allowlist
+  (§7).
+
 ## Related documents
 
 - [`backend/modules-and-services.md`](../backend/modules-and-services.md) — policy, sandbox, validation internals.

@@ -576,7 +576,7 @@ class WorkerCell(Agent):
             # host that only ships ``python3`` run sandboxed steps.
             command=self._command_for(step) or ["python3", "-c", "pass"],
             workspace_path=workspace,
-            env={},  # never inherit the host environment
+            env=self._packet_env(message.payload.get("context_packet")),
             memory_mb=profile.memory_mb,
             cpu_cores=profile.cpu_cores,
             # Passed through untouched. ``None`` (MAX) is the documented
@@ -697,6 +697,38 @@ class WorkerCell(Agent):
                 ),
             )
         return self._scratch[key]
+
+    def _packet_env(self, packet: Any) -> dict[str, str]:
+        """The hydrated worker packet as a one-key child-env allowlist.
+
+        The built-in execute stage attaches the ``WorkerContextBuilder``
+        packet to the ``EXECUTION_REQUEST`` payload — the worker analogue of
+        the planner hand-off's ``{"goal", "context"}`` — and this method is
+        the consuming end: the packet rides :data:`WORKER_CONTEXT_ENV` as
+        JSON, so the step's command can read its compiled context from the
+        environment. It is the one deliberate entry on the spec's env
+        allowlist: :func:`paa.sandbox.base.build_child_env` builds up from
+        empty and the caller allowlist wins, so the host environment is
+        still never inherited. The packet is bounded by the worker token
+        ceiling (far under any exec string limit) and narrative-free by the
+        builder's hard rules — the two properties that make it safe to hand
+        a sandboxed process.
+
+        An absent, non-dict or empty packet keeps ``{}``: a step dispatched
+        without a hydration stage (or with an empty one) changes nothing.
+        """
+        if not isinstance(packet, dict) or not packet:
+            return {}
+        return {WORKER_CONTEXT_ENV: json.dumps(packet)}
+
+
+#: The env var carrying the hydrated worker packet into the sandbox step:
+#: ``WorkerCell._packet_env`` writes it (JSON) and the step's command reads
+#: it. Written per step by the worker itself, so unlike
+#: ``PAA_RECURSION_DEPTH`` it is not a sandbox-owned, reserved child-env
+#: name — the env allowlist is the documented way to hand a workload a fact
+#: it genuinely needs.
+WORKER_CONTEXT_ENV = "PAA_WORKER_CONTEXT"
 
 
 def _plan_call_tokens(prompt: str, result: dict[str, Any]) -> int:

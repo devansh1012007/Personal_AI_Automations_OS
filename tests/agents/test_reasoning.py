@@ -634,6 +634,70 @@ class TestWorkerCommandNormalisation:
         assert dry.last_invocation["command"] == ["echo", "one"]
 
 
+class TestWorkerContextPacket:
+    """The hydrated worker packet is consumed — it reaches the sandbox step.
+
+    The built-in execute stage attaches the ``WorkerContextBuilder`` packet
+    to the ``EXECUTION_REQUEST`` payload (#413); ``WorkerCell.handle`` is the
+    consumer — the worker analogue of the planner hand-off's
+    ``{"goal", "context"}``. The packet rides the env allowlist as
+    ``PAA_WORKER_CONTEXT`` (JSON), so the step's command reads its compiled
+    context from the environment without the host environment leaking.
+    """
+
+    async def test_the_packet_rides_the_env_allowlist_as_json(self) -> None:
+        dry = DryRunSandbox()
+        worker = WorkerCell(sandbox=dry)
+        packet = {
+            "elements": [
+                {
+                    "id": "fact:1",
+                    "content": "reports/q3.md",
+                    "relevance": 0.9,
+                    "confidence": 0.95,
+                    "importance": 0.5,
+                    "memory_domain": "operational",
+                }
+            ],
+            "vacant_slots": [],
+        }
+
+        result = await worker.run(
+            _msg(
+                MessageType.EXECUTION_REQUEST,
+                {
+                    "step": {
+                        "action": "write the report output_path",
+                        "command": ["python3", "-c", "pass"],
+                    },
+                    "index": 0,
+                    "context_packet": packet,
+                },
+            ),
+            _ctx(),
+        )
+
+        assert result.ok, result
+        child_env = dry.last_invocation["env"]
+        assert child_env["PAA_WORKER_CONTEXT"] == json.dumps(packet)
+        assert json.loads(child_env["PAA_WORKER_CONTEXT"]) == packet
+
+    async def test_a_step_without_a_packet_keeps_the_env_without_the_var(self) -> None:
+        dry = DryRunSandbox()
+        worker = WorkerCell(sandbox=dry)
+
+        result = await worker.run(
+            _msg(
+                MessageType.EXECUTION_REQUEST,
+                {"step": {"action": "run", "command": ["python3", "-c", "pass"]}, "index": 0},
+            ),
+            _ctx(),
+        )
+
+        assert result.ok, result
+        assert "PAA_WORKER_CONTEXT" not in dry.last_invocation["env"]
+
+
 class TestWorkerPermissions:
     async def test_worker_requires_sandbox_run_permission(self) -> None:
         worker = WorkerCell(sandbox=None)

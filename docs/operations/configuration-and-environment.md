@@ -245,6 +245,7 @@ never rests on an unbounded read.
 | `PAA_ALLOW_PROCESS_SANDBOX` | `sandbox.get_sandbox` | Accept advisory containment on unattended doors |
 | `PAA_API_TOKEN` | `api/app.py:resolve_api_token` | Explicit bearer token for the mutating endpoints |
 | `PAA_RECURSION_DEPTH` | `sandbox.base.build_child_env` | Cross-process spawn depth (sandbox-owned; reserved) |
+| `PAA_WORKER_CONTEXT` | `agents.reasoning.WorkerCell` | Hydrated worker packet (JSON) carried into the sandbox step |
 | `PAA_STORAGE__*` | pydantic-settings | Storage backend selection & paths |
 | `PAA_CONTEXT__*` | pydantic-settings | Context budgets |
 | `PAA_MEMORY__*` | pydantic-settings | Memory decay/pruning |

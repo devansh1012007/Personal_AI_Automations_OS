@@ -300,16 +300,16 @@ class ChiefOrchestrator:
         self._init_dispatch_lineage_state()
 
         # P1.2: the strategy is a pipeline; the orchestrator is its host.
-        # The stage agents are captured here, at construction, so a
-        # registration that arrives later cannot change what a run reaches
-        # (the registry serves delegation, not the stage slots). The direct
-        # per-stage references the old code kept are deliberately gone: the
-        # pipeline's StageAgents is the one holder now, and a second copy
-        # here would be write-only state that could drift from it.
+        # Stage agents are captured at construction so later registrations
+        # cannot alter what a run reaches (the registry serves delegation,
+        # not the stage slots). The pipeline's StageAgents is the sole holder
+        # of stage references; a second copy here would be write-only state
+        # that could drift.
         self._pipeline = BuiltinPlanExecuteCritique(
             host=self,
             stages=StageAgents(
                 context_builder=context_builder,
+                worker_context_builder=worker_context_builder,
                 planner=planner,
                 policy=policy,
                 worker=worker,
@@ -1746,6 +1746,9 @@ class ChiefOrchestrator:
         )
         from paa.agents.command_adapter import CommandSubagentAdapter
         from paa.coder.permissions import ToolPermissionPolicy
+        from paa.config import get_settings
+        from paa.recorder.core import RecorderCore
+        from paa.thread.harness_runner import HarnessRunner
 
         policy = ToolPermissionPolicy()
         registry[AdapterKind.ACP] = AcpSubagentAdapter(
@@ -1753,6 +1756,7 @@ class ChiefOrchestrator:
             policy=policy,
             ledger=self._ledger,
             client_factory=make_acp_client_factory(policy, self._ledger),
+            runner=HarnessRunner(sandbox=sandbox),
         )
         # The T3 wiring (INV-07; the CONTRACT line W2-IMPL-04 posted): the
         # command slot's recorder is built over the very sandbox this
@@ -1765,12 +1769,11 @@ class ChiefOrchestrator:
         # settings-source discipline runtime.py's F13 records. The adapter
         # keeps tier honesty: the recorder-mediated execution raises the
         # evidence ceiling for a capped binding, never the attestation.
-        from paa.config import get_settings
-        from paa.recorder.core import RecorderCore
-
+        command_recorder = RecorderCore(sandbox, home=get_settings().home)
         registry[AdapterKind.COMMAND] = CommandSubagentAdapter(
             sandbox=sandbox,
-            recorder=RecorderCore(sandbox, home=get_settings().home),
+            recorder=command_recorder,
+            runner=HarnessRunner(sandbox=sandbox, recorder=command_recorder),
         )
         return registry
 
