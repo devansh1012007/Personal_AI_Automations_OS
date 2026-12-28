@@ -113,40 +113,63 @@ jobs:
           RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
         run: |
           verdict="absent-broken"
+          probe_error=""
           if [ "$RUN_CONCLUSION" = "success" ] || [ "$RUN_CONCLUSION" = "failure" ]; then
             # The run completed: its detection step either uploaded a
             # bundle or named its absence. Which one is a fact of the
             # repository's artifact index, not of the PR's claims.
-            body=$(curl -sf --retry 3 --retry-delay 5 \
+            # Separate curl's exit status from the JSON parse (#356): a
+            # failed API call is NOT an honest absence and must fail closed.
+            if body=$(curl -sf --retry 3 --retry-delay 5 \
               -H "Authorization: Bearer $GITHUB_TOKEN" \
               -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100") || body='{"artifacts":[]}'
-            # The index rides argv, not stdin: the heredoc feeds python's
-            # program (REV-1 found the pipe form feeding stdin twice and
-            # silently probing absent-honest for a present artifact).
-            present=$(python3 - "$body" <<'PY'
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100"); then
+              # The index rides argv, not stdin: the heredoc feeds python's
+              # program (REV-1 found the pipe form feeding stdin twice and
+              # silently probing absent-honest for a present artifact).
+              present=$(python3 - "$body" <<'PY'
           import json, sys
           try:
               data = json.loads(sys.argv[1])
           except Exception:
-              print("false")
+              print("error")
+              raise SystemExit(0)
+          if not isinstance(data, dict):
+              print("error")
+              raise SystemExit(0)
+          raw_arts = data.get("artifacts", [])
+          if not isinstance(raw_arts, list):
+              print("error")
               raise SystemExit(0)
           arts = [
-              a for a in data.get("artifacts", [])
-              if a.get("name") == "attested-bundle" and not a.get("expired")
+              a for a in raw_arts
+              if isinstance(a, dict)
+              and a.get("name") == "attested-bundle"
+              and not a.get("expired")
           ]
           print("true" if arts else "false")
           PY
-            )
-            if [ "$present" = "true" ]; then
-              verdict="artifact"
+              )
+              if [ "$present" = "true" ]; then
+                verdict="artifact"
+              elif [ "$present" = "false" ]; then
+                verdict="absent-honest"
+              else
+                verdict="absent-broken"
+                probe_error="the artifact-index response could not be parsed"
+              fi
             else
-              verdict="absent-honest"
+              verdict="absent-broken"
+              probe_error="the artifact-index lookup failed"
             fi
           fi
           echo "probe verdict: $verdict (run conclusion: $RUN_CONCLUSION)"
           if [ "$verdict" = "absent-broken" ]; then
-            line="refused: the delivery run did not complete (conclusion $RUN_CONCLUSION) -- the artifact absence is not an honest one, fail closed"
+            if [ -n "$probe_error" ]; then
+              line="refused: $probe_error (conclusion $RUN_CONCLUSION) -- cannot prove artifact absence honestly, fail closed"
+            else
+              line="refused: the delivery run did not complete (conclusion $RUN_CONCLUSION) -- the artifact absence is not an honest one, fail closed"
+            fi
             echo "$line"
             echo "**bundle-verify (trusted)**: $line" >> "$GITHUB_STEP_SUMMARY"
           fi
