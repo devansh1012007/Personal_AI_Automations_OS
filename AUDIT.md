@@ -15,7 +15,7 @@ Automated multi-agent audit of the full source tree (`src/paa`, tests, deploy/co
 ## Results
 
 - Raw findings across all agents: **723**
-- Unique (deduplicated) findings: **673
+- Unique (deduplicated) findings: **673**
   - CRITICAL: 4
   - HIGH: 69
   - MEDIUM: 211
