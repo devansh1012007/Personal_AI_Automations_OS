@@ -169,11 +169,11 @@ task on `AWAITING_HUMAN_ATTESTATION` (`src/paa/agents/orchestrator.py:633`).
 `WorkerContextBuilder.handle()` (`context_agents.py:529`) drops all narrative
 domains (`narrative_domains()` = `{narrative, reflection, strategic, identity}`)
 and fails with `hydration_required` if any required slot is vacant
-(`context_agents.py:551`) — when the builder runs. It is available but unwired:
-the runtime constructs and registers the builder (`context_builder_worker`),
-but the built-in pipeline's execute stage never requests a worker packet, so
-a worker receives only its step — no retrieved context, strategy/identity or
-otherwise, is delivered to a sandbox at all.
+(`context_agents.py:551`). The runtime registers the builder
+(`context_builder_worker`) and passes it into `StageAgents.worker_context_builder`;
+the built-in pipeline's execute stage dispatches it before each step and
+attaches the compiled packet to the worker's `EXECUTION_REQUEST` payload (or
+refuses the step cleanly on `hydration_required` or a narrative-leak error).
 
 ## 4. Workspace / patch lifecycle
 

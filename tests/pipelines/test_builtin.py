@@ -78,8 +78,8 @@ def _orchestrator(ledger: LedgerStore, **agent_overrides: Any) -> ChiefOrchestra
     return ChiefOrchestrator(
         ledger,
         context_builder=agents.get("context_builder"),
-        planner=agents.get("planner"),
-        policy=agents.get("policy"),
+        worker_context_builder=agents.get("worker_context_builder"),
+        planner=agents.get("planner"), policy=agents.get("policy"),
         worker=agents.get("worker"),
         critic=agents.get("critic"),
         permission_mode=PermissionMode.AUTO,
@@ -561,10 +561,185 @@ class TestStageAgents:
     def test_every_slot_is_none_by_default(self) -> None:
         stages = StageAgents()
         assert stages.context_builder is None
+        assert stages.worker_context_builder is None
         assert stages.planner is None
         assert stages.policy is None
         assert stages.worker is None
         assert stages.critic is None
+
+
+class TestWorkerContextHydration:
+    """Issue #413: built-in pipeline dispatches WorkerContextBuilder per step."""
+
+    async def test_wired_worker_context_builder_hydrates_and_delivers_packet(
+        self, ledger: LedgerStore, db: Any
+    ) -> None:
+        from paa.agents.context_agents import WorkerContextBuilder
+        from paa.memory.facts import FactRepository
+
+        repo = FactRepository(db)
+        entity_id = await repo.upsert_entity("concept", "Report")
+        await repo.add_fact(
+            entity_id,
+            "output_path",
+            "reports/q3.md",
+            confidence=0.95,
+            domain="operational",
+        )
+        await repo.add_fact(
+            entity_id,
+            "strategy_note",
+            "long horizon secret theme",
+            confidence=0.95,
+            domain="narrative",
+        )
+
+        received_payloads: list[dict[str, Any]] = []
+
+        class _CapturingWorker(_FakeAgent):
+            async def handle(
+                self, message: AgentMessage, ctx: AgentContext
+            ) -> AgentResult[Any]:
+                received_payloads.append(dict(message.payload))
+                return AgentResult.success({"patch": "", "step_index": 0})
+
+        orch = _orchestrator(
+            ledger,
+            worker_context_builder=WorkerContextBuilder(db=db),
+            planner=_FakeAgent(
+                AgentRole.STRATEGIC_PLANNER,
+                {
+                    "execution_steps": [
+                        {
+                            "index": 0,
+                            "action": "write the report output_path",
+                            "requires": ["output_path"],
+                        }
+                    ],
+                    "step_requirements": {},
+                },
+            ),
+            worker=_CapturingWorker(AgentRole.WORKER, None),
+        )
+        cid = await orch.submit(TaskRequest(goal="write report"))
+        outcome = await orch.run(cid)
+
+        assert outcome.phase is TaskPhase.COMMITTED
+        assert len(received_payloads) == 1
+        packet = received_payloads[0]["context_packet"]
+        assert packet["vacant_slots"] == []
+        domains = {el["memory_domain"] for el in packet["elements"]}
+        assert "narrative" not in domains
+        assert any("reports/q3.md" in el["content"] for el in packet["elements"])
+
+    async def test_hydration_required_refuses_step_before_worker_runs(
+        self, ledger: LedgerStore, db: Any
+    ) -> None:
+        from paa.agents.context_agents import WorkerContextBuilder
+
+        worker_called = False
+
+        class _SpyWorker(_FakeAgent):
+            async def handle(
+                self, message: AgentMessage, ctx: AgentContext
+            ) -> AgentResult[Any]:
+                nonlocal worker_called
+                worker_called = True
+                return AgentResult.success({"patch": "", "step_index": 0})
+
+        orch = _orchestrator(
+            ledger,
+            worker_context_builder=WorkerContextBuilder(db=db),
+            planner=_FakeAgent(
+                AgentRole.STRATEGIC_PLANNER,
+                {
+                    "execution_steps": [
+                        {
+                            "index": 0,
+                            "action": "call external api",
+                            "requires": ["api_endpoint"],
+                        }
+                    ],
+                    "step_requirements": {},
+                },
+            ),
+            worker=_SpyWorker(AgentRole.WORKER, None),
+        )
+        cid = await orch.submit(TaskRequest(goal="call api"))
+        outcome = await orch.run(cid)
+
+        assert outcome.phase is TaskPhase.FAILED
+        assert not worker_called
+        events = await ledger.read_correlation(cid)
+        assert not any(e.event_type is EventType.EXECUTION_STARTED for e in events)
+        failed = [e for e in events if e.event_type is EventType.EXECUTION_FAILED]
+        assert len(failed) == 1
+        assert failed[0].payload.get("hydration_required") is True
+        assert failed[0].payload.get("vacant_slots") == ["api_endpoint"]
+
+    async def test_narrative_leak_refuses_step_before_worker_runs(
+        self, ledger: LedgerStore
+    ) -> None:
+        from collections.abc import Iterable, Sequence
+
+        from paa.agents.context_agents import WorkerContextBuilder
+        from paa.context.gatherer import (
+            BoundedContextGatherer,
+            ContextElement,
+            ContextPacket,
+        )
+
+        class _LeakyGatherer(BoundedContextGatherer):
+            def compile_worker_packet(
+                self,
+                hot_facts: Iterable[ContextElement],
+                semantic_matches: Iterable[ContextElement],
+                required_slots: Sequence[str],
+                *,
+                token_ceiling: int | None = None,
+            ) -> ContextPacket:
+                return ContextPacket(
+                    elements=(
+                        ContextElement(
+                            id="leak-1",
+                            content="secret strategy",
+                            memory_domain="narrative",
+                        ),
+                    ),
+                    density=1.0,
+                    allocated_tokens=8,
+                    routing_directive="PROCEED_TO_PLANNER",
+                    pollution_ratio=0.0,
+                    utility_score=0.5,
+                    entropy=0.0,
+                    token_ceiling=1000,
+                )
+
+        worker_called = False
+
+        class _SpyWorker(_FakeAgent):
+            async def handle(
+                self, message: AgentMessage, ctx: AgentContext
+            ) -> AgentResult[Any]:
+                nonlocal worker_called
+                worker_called = True
+                return AgentResult.success({"patch": "", "step_index": 0})
+
+        orch = _orchestrator(
+            ledger,
+            worker_context_builder=WorkerContextBuilder(gatherer=_LeakyGatherer()),
+            worker=_SpyWorker(AgentRole.WORKER, None),
+        )
+        cid = await orch.submit(TaskRequest(goal="leak test"))
+        outcome = await orch.run(cid)
+
+        assert outcome.phase is TaskPhase.FAILED
+        assert not worker_called
+        events = await ledger.read_correlation(cid)
+        assert not any(e.event_type is EventType.EXECUTION_STARTED for e in events)
+        failed = [e for e in events if e.event_type is EventType.EXECUTION_FAILED]
+        assert len(failed) == 1
+        assert "narrative memory leaked" in str(failed[0].payload)
 
 
 

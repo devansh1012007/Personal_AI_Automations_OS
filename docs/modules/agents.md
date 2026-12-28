@@ -89,9 +89,9 @@ from DB (:243), anti-goals (cosine ≥0.82 or phrase match, `:270`). Risk score
 ### `context_agents.py` — context builders
 `PlannerContextBuilder` (`:457`) — all domains, dispatched at hydrate;
 `WorkerContextBuilder` (`:506`) — drops narrative domains, fails on vacant
-slots (`hydration_required`, `:551`) — but registered, never dispatched: the
-execute stage sends the worker only its step, so no retrieved context packet
-reaches a worker. Both use `BoundedContextGatherer` + `QueryExpander`.
+slots (`hydration_required`, `:551`), dispatched by the built-in pipeline
+before each execution step (`builtin.py:1035`). Both use
+`BoundedContextGatherer` + `QueryExpander`.
 
 ## Inputs and outputs
 
@@ -108,7 +108,7 @@ reaches a worker. Both use `BoundedContextGatherer` + `QueryExpander`.
 
 | Component | Relationship | Why | Source |
 |---|---|---|---|
-| `ChiefOrchestrator` → all agents | calls `agent.run(message, ctx)` | Drive lifecycle phases | `src/paa/pipelines/builtin.py:627`, `:937`, `:994`, `:1029`, `:1132` |
+| `ChiefOrchestrator` → all agents | calls `agent.run(message, ctx)` | Drive lifecycle phases | `src/paa/pipelines/builtin.py:627`, `:956`, `:1013`, `:1055`, `:1141`, `:1199` |
 | `Agent` → `DelegationRegistry` | `delegate()` | Orchestrator owns delegation graph | `agents/base.py:373`, `src/paa/agents/orchestrator.py:577` |
 | `Reasoning agents` → `ModelLike` | `complete_structured()` | Model seam | `reasoning.py:101`, `:246`, `:313` |
 | `RouterModelAdapter` | wraps `EscalatingModelRouter` | Bridge `ModelLike` → router | `src/paa/runtime.py:179` |

@@ -309,7 +309,7 @@ class ChiefOrchestrator:
         self._pipeline = BuiltinPlanExecuteCritique(
             host=self,
             stages=StageAgents(
-                context_builder=context_builder,
+                context_builder=context_builder, worker_context_builder=worker_context_builder,
                 planner=planner,
                 policy=policy,
                 worker=worker,

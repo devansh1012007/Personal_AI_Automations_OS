@@ -9,8 +9,8 @@ sandbox. Handing the worker the planner's packet would place the user's
 long-horizon thinking inside the process most likely to be compromised.
 
 So the split is a security boundary, not an optimisation, and
-:class:`WorkerContextBuilder` enforces it — when it runs — by dropping every
-narrative domain outright; the built-in pipeline never dispatches it today.
+:class:`WorkerContextBuilder` enforces it by dropping every narrative domain
+outright; the built-in pipeline dispatches it before each execution step.
 
 On "context builder uses AI"
 ----------------------------
@@ -515,13 +515,13 @@ class WorkerContextBuilder(_BaseContextBuilder):
        on a blank API host halfway through a mutation.
 
     **Wiring status.** The runtime constructs and registers this builder
-    (``context_builder_worker``), but the built-in pipeline's execute stage
-    does not dispatch a worker-context stage yet — nothing in the wired
-    runtime sends it a message (a delegation can still address it by name).
-    The two rules above are enforced when the builder *runs*; until the
-    execute stage is wired to request a worker packet before dispatch, the
-    boundary is available rather than exercised, and must not be read as a
-    runtime-enforced guarantee.
+    (``context_builder_worker``) and passes it into
+    :class:`~paa.pipelines.builtin.StageAgents` as
+    ``worker_context_builder``. Before each plan step,
+    :meth:`~paa.pipelines.builtin.BuiltinPlanExecuteCritique._execute_steps`
+    dispatches it via ``AgentRole.CONTEXT_BUILDER_WORKER`` and delivers the
+    compiled packet to the worker (or fails the step cleanly on
+    ``hydration_required`` or a narrative-leak refusal).
     """
 
     role = AgentRole.CONTEXT_BUILDER_WORKER
