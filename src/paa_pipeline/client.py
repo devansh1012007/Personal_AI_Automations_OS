@@ -719,8 +719,8 @@ async def serve(
                 continue
             try:
                 message: Any = json.loads(text)
-            except json.JSONDecodeError:
-                continue  # the protocol's frames are JSON; junk is not ours to answer
+            except (ValueError, RecursionError):
+                continue  # malformed JSON, oversized int literals, or deep nesting: skip frame
             if not isinstance(message, dict) or "id" not in message:
                 continue  # v1 defines no host->child notifications
             request_id = message["id"]
