@@ -19,6 +19,14 @@ What these tests pin, in the house style of ``tests/pipelines/test_journal.py``:
   ``CancelledError`` is journalled then re-raised;
 * **the manager demo** — ``builtin.manager`` delegates to two different
   workers through the real facade door and aggregates their results;
+* **the delegation fan-out (#405)** — the manager's independent
+  delegations run concurrently: slow children overlap in flight and the
+  wall-clock beats the sequential loop, each child's grant is the grant
+  the sequential halving computed, the semaphore bounds in-flight
+  breadth, a refused delegation drains its in-flight siblings to their
+  journalled outcomes before its control error propagates to the root,
+  and the PROPOSED rows keep the operator's order whatever the
+  completion order is;
 * **replay** — a re-run is served the recorded child results with zero
   re-execution, and a changed call diverges the run;
 * **journal row shapes** — ``sub_run`` rows carry the v=1 golden shape:
@@ -947,6 +955,321 @@ class TestGuardsBeforeTheLedger:
 
 
 # ---------------------------------------------------------------------------
+# 5d. The delegation fan-out (#405): concurrent, bounded, unchanged budgets
+# ---------------------------------------------------------------------------
+
+
+class TestDelegationFanOut:
+    """The manager's delegations run concurrently without moving the
+    composer's arithmetic, its guards or its journal contract.
+
+    The fan-out is the manager's alone: ``run_child`` is untouched, and
+    everything it owns still holds because its guards, halving and seq
+    assignment run synchronously before its first ``await`` — so tasks
+    launched in delegation order spend the wallet in that order, and
+    each child's grant is the grant the sequential loop computed. What
+    concurrency may reorder (completion order) is exactly what the
+    journal identifies by seq and the fold reads order-free.
+    """
+
+    async def _drive(
+        self,
+        ledger: LedgerStore,
+        runners: Mapping[str, Any],
+        delegations: list[dict[str, Any]],
+        *,
+        limits: RunLimits | None = None,
+    ) -> tuple[uuid.UUID, PipelineResult]:
+        return await run_composition(
+            ledger,
+            _task({"delegations": delegations}),
+            runners=runners,
+            registry=PipelineRegistry(local_dir=None),
+            limits=limits,
+        )
+
+    async def test_slow_delegations_overlap_and_beat_the_sequential_clock(
+        self, ledger: LedgerStore
+    ) -> None:
+        """Two slow children are in flight together, not one after another.
+
+        The in-flight counter is the proof that does not depend on a
+        scheduler's timing: the second child enters while the first is
+        still parked inside its sleep. The wall-clock bound is the
+        human-facing half — the sequential loop could not finish two
+        0.1 s children in under 0.18 s — and the PROPOSED rows keep the
+        operator's order while the children complete concurrently.
+        """
+        in_flight = {"now": 0, "peak": 0}
+
+        async def tracking(run: ChildRun) -> PipelineResult:
+            in_flight["now"] += 1
+            in_flight["peak"] = max(in_flight["peak"], in_flight["now"])
+            await asyncio.sleep(0.1)
+            in_flight["now"] -= 1
+            return PipelineResult(
+                status=PipelineStatus.COMPLETED, summary=f"{run.name} done"
+            )
+
+        delegations = [
+            {"pipeline": "builtin.chat", "goal": "greet"},
+            {"pipeline": "coder.tool-loop", "goal": "fix"},
+        ]
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        run_id, result = await self._drive(
+            ledger,
+            {"builtin.chat": tracking, "coder.tool-loop": tracking},
+            delegations,
+        )
+        elapsed = loop.time() - started
+        assert result.status is PipelineStatus.COMPLETED
+        assert result.metrics["completed"] == 2
+        assert in_flight["peak"] == 2  # they genuinely overlapped
+        assert elapsed < 2 * 0.1 - 0.02  # and beat the sequential floor
+        rows = await ledger.read_correlation(run_id)
+        proposed = [e for e in rows if e.event_type.value == "PIPELINE_CALL_PROPOSED"]
+        assert [e.payload["seq"] for e in proposed] == [1, 2]
+
+    async def test_the_wallet_is_spent_in_launch_order_not_completion_order(
+        self, ledger: LedgerStore
+    ) -> None:
+        """Each child's grant is the grant the sequential loop computed.
+
+        The first child parks 0.09 s inside its runner while the second
+        sleeps only 0.05 s, so the second completes first — completion is
+        the reverse of delegation order — and the halvings still land
+        1000 -> 500 -> 250, exactly what a sequential ``SubRunComposer``
+        spends on the same two calls: the grant arithmetic runs at launch,
+        before the first ``await``, so out-of-order completion cannot move
+        it. The gate (test below) re-proves the arithmetic when a slot is
+        held back, so ordering under concurrency and ordering under gating
+        are both pinned.
+        """
+        seen: list[ChildRun] = []
+        finished: list[str] = []
+
+        async def slow_first(run: ChildRun) -> PipelineResult:
+            seen.append(run)
+            await asyncio.sleep(0.09)
+            finished.append(run.name)
+            return PipelineResult(status=PipelineStatus.COMPLETED, summary="done")
+
+        async def quick_second(run: ChildRun) -> PipelineResult:
+            seen.append(run)
+            await asyncio.sleep(0.05)
+            finished.append(run.name)
+            return PipelineResult(status=PipelineStatus.COMPLETED, summary="done")
+
+        run_id, result = await self._drive(
+            ledger,
+            {"builtin.chat": slow_first, "coder.tool-loop": quick_second},
+            [
+                {"pipeline": "builtin.chat", "goal": "slow one"},
+                {"pipeline": "coder.tool-loop", "goal": "quick two"},
+            ],
+            limits=RunLimits(max_tokens=1000, max_wall_s=60, max_calls=100, max_sub_runs=2),
+        )
+        assert result.status is PipelineStatus.COMPLETED
+        assert [run.limits.max_tokens for run in seen] == [500, 250]
+        # The completion order is genuinely reversed (the slower first
+        # child finished second); the journal's PROPOSED rows still name
+        # the operator's order.
+        assert finished == ["coder.tool-loop", "builtin.chat"]
+        rows = await ledger.read_correlation(run_id)
+        proposed = [e for e in rows if e.event_type.value == "PIPELINE_CALL_PROPOSED"]
+        assert [e.payload["seq"] for e in proposed] == [1, 2]
+
+        # The sequential reference: the same wallet, spent call by call.
+        from paa.pipelines.compose import _CompositionState
+
+        reference: list[ChildRun] = []
+
+        async def recording(run: ChildRun) -> PipelineResult:
+            reference.append(run)
+            return PipelineResult(status=PipelineStatus.COMPLETED, summary="done")
+
+        composer = SubRunComposer(
+            _CompositionState(
+                journal=CallJournal(ledger, uuid.uuid4()),
+                registry=PipelineRegistry(local_dir=None),
+                runners={"builtin.chat": recording},
+            ),
+            name="builtin.manager",
+            stack=("builtin.manager",),
+            limits=RunLimits(max_tokens=1000, max_sub_runs=2),
+            sub_runs_left=2,
+        )
+        await composer.run_child("builtin.chat", {"goal": "a"})
+        await composer.run_child("builtin.chat", {"goal": "b"})
+        assert [run.limits.max_tokens for run in reference] == [
+            run.limits.max_tokens for run in seen
+        ]
+
+    async def test_the_semaphore_bounds_in_flight_delegations(
+        self, ledger: LedgerStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """One slot: the delegations serialise through the gate, in order.
+
+        The cap is patched to one (the un-patched default is four, and the
+        manager's own manifest allows two delegations, so the gate only
+        binds in this pinned shape). The run still completes both
+        children — the gate bounds breadth, never outcome — and no child
+        is ever in flight beside another.
+        """
+        from paa.pipelines import compose as compose_module
+
+        monkeypatch.setattr(compose_module, "MAX_DELEGATION_CONCURRENCY", 1)
+        in_flight = {"now": 0, "peak": 0}
+        seen: list[ChildRun] = []
+
+        async def tracking(run: ChildRun) -> PipelineResult:
+            seen.append(run)
+            in_flight["now"] += 1
+            in_flight["peak"] = max(in_flight["peak"], in_flight["now"])
+            await asyncio.sleep(0.03)
+            in_flight["now"] -= 1
+            return PipelineResult(
+                status=PipelineStatus.COMPLETED, summary=f"{run.name} done"
+            )
+
+        _, result = await self._drive(
+            ledger,
+            {"builtin.chat": tracking, "coder.tool-loop": tracking},
+            [
+                {"pipeline": "builtin.chat", "goal": "greet"},
+                {"pipeline": "coder.tool-loop", "goal": "fix"},
+            ],
+            limits=RunLimits(max_tokens=1000, max_wall_s=60, max_calls=100, max_sub_runs=2),
+        )
+        assert result.status is PipelineStatus.COMPLETED
+        assert result.metrics["completed"] == 2
+        assert in_flight["peak"] == 1  # the gate held them apart
+        # Gated or not, the wallet is spent in launch order.
+        assert [run.limits.max_tokens for run in seen] == [500, 250]
+
+    async def test_the_aggregate_counts_each_childs_own_outcome(
+        self, ledger: LedgerStore
+    ) -> None:
+        """A failing child surfaces its own failure; the sibling is unharmed.
+
+        The first delegation fails late (after a 0.05 s sleep) so the
+        second child completes first — the children list still reports
+        delegation order, and the aggregate names the strongest need.
+        """
+        runner = _Runner()
+        runner.add("builtin.chat", ScriptedWorker("child failed", fail=True, slow=True))
+        runner.add("coder.tool-loop", ScriptedWorker(needs_human=True))
+        _, result = await self._drive(
+            ledger,
+            runner.workers,
+            [
+                {"pipeline": "builtin.chat", "goal": "explode late"},
+                {"pipeline": "coder.tool-loop", "goal": "park"},
+            ],
+        )
+        assert result.status is PipelineStatus.NEEDS_HUMAN
+        children = result.metrics["children"]
+        assert [c["pipeline"] for c in children] == [
+            "builtin.chat",
+            "coder.tool-loop",
+        ]
+        assert children[0]["status"] == "failed"
+        assert children[1]["status"] == "needs_human"
+        assert result.metrics["failed"] == 1
+        assert result.metrics["needs_human"] == 1
+
+    async def test_a_refused_delegation_drains_then_raises(
+        self, ledger: LedgerStore
+    ) -> None:
+        """The spent-count refusal arrives while a sibling is in flight.
+
+        ``max_sub_runs=1``: the second delegation's prepare refuses
+        immediately, but the first child is already executing — the
+        drain-then-raise rule lets it finish and journal its COMPLETED
+        row (no dangling PROPOSED), then the ``BudgetExceededError``
+        propagates to the root exactly as the sequential loop propagated
+        it, with the second child never proposed and never run.
+        """
+        runner = _Runner()
+        slow = runner.add("builtin.chat", ScriptedWorker(slow=True))
+        runner.add("coder.tool-loop", ScriptedWorker("never reached"))
+        run_id = _task().correlation_id
+        with pytest.raises(BudgetExceededError) as excinfo:
+            await run_composition(
+                ledger,
+                PipelineTask(
+                    correlation_id=run_id,
+                    session_id=None,
+                    goal="compose",
+                    request={
+                        "delegations": [
+                            {"pipeline": "builtin.chat", "goal": "in flight"},
+                            {"pipeline": "coder.tool-loop", "goal": "refused"},
+                        ]
+                    },
+                ),
+                runners=runner.workers,
+                registry=PipelineRegistry(local_dir=None),
+                limits=RunLimits(max_tokens=1000, max_wall_s=60, max_calls=100, max_sub_runs=1),
+            )
+        assert excinfo.value.budget_kind == "sub_run"
+        # The in-flight sibling drained: it ran once and its row closed.
+        assert slow.executions == 1
+        fold = await read_call_journal(ledger, run_id)
+        assert [(r.seq, r.outcome) for r in fold] == [(1, CallOutcome.COMPLETED)]
+        # The refused sibling: no PROPOSED row, no execution, no row
+        # left dangling by a cancellation wearing a refusal's clothes.
+        rows = await ledger.read_correlation(run_id)
+        assert not any(
+            e.event_type.value == "PIPELINE_CALL_FAILED" for e in rows
+        )
+
+    async def test_a_control_error_mid_batch_drains_its_in_flight_sibling(
+        self, ledger: LedgerStore
+    ) -> None:
+        """An execution-time control error propagates after the drain.
+
+        The second delegation's runner raises the composition contract's
+        own error (a nested cycle) while the first child is parked in
+        its sleep. The first child still completes and journals its
+        COMPLETED row — the batch drains, nothing dangles — and then the
+        ``RecursionGuardError`` reaches the root and the run row fails.
+        """
+        async def cycling(run: ChildRun) -> PipelineResult:
+            return await run.composer.run_child("builtin.manager", {"goal": "cycle"})
+
+        runner = _Runner()
+        slow = runner.add("builtin.chat", ScriptedWorker(slow=True))
+        run_id = _task().correlation_id
+        with pytest.raises(RecursionGuardError):
+            await run_composition(
+                ledger,
+                PipelineTask(
+                    correlation_id=run_id,
+                    session_id=None,
+                    goal="compose",
+                    request={
+                        "delegations": [
+                            {"pipeline": "builtin.chat", "goal": "in flight"},
+                            {"pipeline": "coder.tool-loop", "goal": "cycle"},
+                        ]
+                    },
+                ),
+                runners={**runner.workers, "coder.tool-loop": cycling},
+                registry=PipelineRegistry(local_dir=None),
+            )
+        # The in-flight sibling drained to a closed row before the raise.
+        assert slow.executions == 1
+        fold = await read_call_journal(ledger, run_id)
+        by_seq = {r.seq: r.outcome for r in fold}
+        assert by_seq[1] is CallOutcome.COMPLETED
+        assert by_seq[2] is CallOutcome.FAILED
+        rows = await ledger.read_correlation(run_id)
+        assert any(e.event_type.value == "PIPELINE_RUN_FAILED" for e in rows)
+
+
+# ---------------------------------------------------------------------------
 # 6. Replay: serve with zero re-execution, diverge on change
 # ---------------------------------------------------------------------------
 
@@ -1121,17 +1444,23 @@ class TestReplay:
                 registry=PipelineRegistry(local_dir=None),
             )
             assert first.status is PipelineStatus.COMPLETED
-            # The first run's call rows, in execution order: middle (the
-            # root frame's local 1), grandchild (the middle frame's local
-            # 1), chat (the root frame's local 2). Root radix is 3 (the
+            # The first run's PROPOSED rows: middle (the root frame's
+            # local 1) and chat (the root frame's local 2) both land in
+            # the fan-out's launch loop (#405), and only then does
+            # middle's nested grandchild land (the middle frame's local 1,
+            # proposed while middle executes). Root radix is 3 (the
             # manager's max_sub_runs 2 + 1), so the grandchild lands at
             # 1*3+1 = 4 and the recorded seqs are {1, 2, 4} — the nested
-            # call did NOT consume the sibling's slot.
+            # call did NOT consume the sibling's slot. The sibling's row
+            # now precedes the subtree's (the sequential loop proposed
+            # chat only after middle completed, ordering the rows
+            # [1, 4, 2]); the seqs themselves — the namespace invariant
+            # this test exists for — are the same either way.
             rows = await ledger.read_correlation(run_id)
             proposed = [
                 e for e in rows if e.event_type.value == "PIPELINE_CALL_PROPOSED"
             ]
-            assert [e.payload["seq"] for e in proposed] == [1, 4, 2]
+            assert [e.payload["seq"] for e in proposed] == [1, 2, 4]
             assert sorted(e.payload["seq"] for e in proposed) == [1, 2, 4]
 
             # The re-run over the SAME lineage: middle is SERVEd at seq 1

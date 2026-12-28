@@ -261,7 +261,7 @@ PINNED_ANCHORS: tuple[tuple[str, str, str], ...] = (
     ("docs/MCP_AND_PLUGINS.md", "src/paa/sandbox/base.py:906", "async def open("),
     (
         "docs/MCP_AND_PLUGINS.md",
-        "src/paa/skills/adapters/mcp.py:315",
+        "src/paa/skills/adapters/mcp.py:317",
         "await sandbox.open(spec)",
     ),
     (

@@ -87,6 +87,7 @@ from paa.coder.permissions import (
 from paa.core.errors import SandboxError
 from paa.ledger.events import canonical_json
 from paa.ledger.store import LedgerStore
+from paa.mcp.protocol import MAX_CONTENT_LENGTH
 from paa.sandbox.base import (
     IsolationLevel,
     Sandbox,
@@ -136,6 +137,16 @@ _UNNAMED_DECISION: Final = PermissionDecision(
 UpdateSink = Callable[[dict[str, Any]], Awaitable[None]]
 
 
+#: The largest line buffered from an agent before its newline (issue #278) —
+#: the MCP client's own 4 MiB ``Content-Length`` cap, imported (the way
+#: ``skills/adapters/mcp.py`` imports it) rather than restated, so a change
+#: to the shared cap can never leave this front's line limit behind.
+_MAX_LINE_BYTES = MAX_CONTENT_LENGTH
+#: Agent-to-client requests served at once. Past this a request is dropped
+#: with a backpressure log, not queued — an agent cannot grow the task set (#278).
+_MAX_AGENT_REQUESTS = 32
+
+
 class AcpClient:
     """A mediated ACP conversation with one contained external agent.
 
@@ -166,6 +177,11 @@ class AcpClient:
         self._request_tasks: set[asyncio.Task[None]] = set()
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
         self._update_sinks: dict[str, UpdateSink] = {}
+        # Backpressure telemetry (issue #278): the running count of agent
+        # requests and streamed updates dropped at the task-set bound, so a
+        # flood is counted in the log rather than re-observed line by line.
+        self._refused_requests = 0
+        self._dropped_updates = 0
         # The one-turn-at-a-time rule, enforced: a second concurrent prompt on
         # one session would overwrite the first's update sink (and the first's
         # finally would delete the shared entry). The server front refuses the
@@ -436,6 +452,10 @@ class AcpClient:
         """
         newline = self._buffer.find(b"\n")
         if newline < 0:
+            if len(self._buffer) > _MAX_LINE_BYTES:
+                # The agent is not speaking the protocol: end the read loop, which
+                # fails every pending call (issue #278).
+                raise ConnectionError("ACP agent sent a line longer than the cap")
             return None
         line = bytes(self._buffer[:newline])
         del self._buffer[: newline + 1]
@@ -463,6 +483,20 @@ class AcpClient:
                 log.warning("acp.client.unknown_response_id", id=message_id)
             return
         if "id" in message:
+            if len(self._request_tasks) >= _MAX_AGENT_REQUESTS:
+                # Dropped, not queued and not answered. A refusal reply would
+                # need a task in the very set this bound exists to cap, and
+                # under a flooded child with a stalled stdin it parks on the
+                # write lock forever (issue #278 reopened through the refusal
+                # path): the read loop keeps flowing, the drop is counted, and
+                # the agent that flooded its own pipe is left to its timeout.
+                self._refused_requests += 1
+                log.warning(
+                    "acp.client.refusal_backpressure",
+                    dropped=self._refused_requests,
+                    in_flight=len(self._request_tasks),
+                )
+                return
             # An agent→client request: served by its own task so the read
             # loop keeps flowing (a permission ask must not block the stream
             # that carries the notification that answers it).
@@ -475,10 +509,23 @@ class AcpClient:
             if not isinstance(params, dict):
                 return
             sink = self._update_sinks.get(str(params.get("sessionId") or ""))
-            if sink is not None:
-                task = asyncio.create_task(self._run_update_sink(sink, params))
-                self._request_tasks.add(task)
-                task.add_done_callback(self._request_tasks.discard)
+            if sink is None:
+                return
+            if len(self._request_tasks) >= _MAX_AGENT_REQUESTS:
+                # Streamed updates are lossy data: past the bound the honest
+                # behavior is to drop and count, never to queue another sink
+                # task (pinning its params payload, up to the line cap, in the
+                # set) without limit (issue #278).
+                self._dropped_updates += 1
+                log.warning(
+                    "acp.client.update_backpressure",
+                    dropped=self._dropped_updates,
+                    in_flight=len(self._request_tasks),
+                )
+                return
+            task = asyncio.create_task(self._run_update_sink(sink, params))
+            self._request_tasks.add(task)
+            task.add_done_callback(self._request_tasks.discard)
 
     async def _run_update_sink(self, sink: UpdateSink, params: dict[str, Any]) -> None:
         """One streamed update to the caller's sink; a sink error is logged,

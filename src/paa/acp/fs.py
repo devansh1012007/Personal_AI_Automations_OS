@@ -32,6 +32,9 @@ windows still work on files far larger than 64 KB (issue #285).
 from __future__ import annotations
 
 import codecs
+import errno
+import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -123,12 +126,50 @@ def read_scoped_text_file(
     if not resolved.is_file():
         raise AcpError(RESOURCE_NOT_FOUND, "file not found", path=raw_path)
 
+    # Open the checked path without following a link at its final component,
+    # then confirm the descriptor is a regular file before reading it. The
+    # checks above run first, so a file swapped for a symlink in between
+    # (issue #273) is refused here (ELOOP) instead of serving the link's
+    # target. The residual windows are narrowed, not closed: on platforms
+    # without O_NOFOLLOW the is_symlink pre-check leaves the final-component
+    # window open to a swap between the check and os.open, and the directory
+    # components were resolved at jail time only, so a parent swapped for a
+    # symlink after assert_inside_workspace can still serve its outside
+    # target — O_NOFOLLOW guards the final component alone. Closing both is
+    # the issue's openat-walk alternative (open the workspace root as a
+    # directory fd and walk with openat, refusing links at every component);
+    # a follow-up, not this fix.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
-        with resolved.open("rb") as handle:
+        if resolved.is_symlink():
+            raise OSError(errno.ELOOP, "symbolic link")
+        fd = os.open(resolved, flags)
+        # fstat the raw descriptor before os.fdopen takes ownership of it: a
+        # final component swapped for a directory after the is_file check
+        # opens fine, and os.fdopen would then raise EISDIR before the
+        # with-statement could own — and close — the descriptor, leaking one
+        # fd per refusal. Refusing here surfaces the intended "not a regular
+        # file" message instead, with the descriptor closed.
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise AcpError(INVALID_PARAMS, "path is not a regular file")
+        try:
+            handle = os.fdopen(fd, "rb")
+        except OSError:
+            # fdopen failed before taking ownership: the descriptor is still
+            # ours to close, not leaked for the GC to find.
+            os.close(fd)
+            raise
+        with handle:
             if byte_offset:
                 handle.seek(byte_offset)
             chunk = handle.read(MAX_READ_BYTES + 1)
     except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise AcpError(
+                INVALID_PARAMS,
+                "refused: the path is a symbolic link",
+            ) from exc
         raise AcpError(
             INVALID_PARAMS,
             f"cannot read file: {exc.strerror or type(exc).__name__}",

@@ -27,22 +27,20 @@ Steps, each a named refusal when it cannot (the claude-code precedent):
 
 1. resolves the vendor binary — ``PAA_EVAL_HARNESS_BIN`` (repo-owned seam,
    must be an existing file) or the operator PATH; absent → exit 2;
-2. reads the run markers — ``PAA_RECORD_RUN_DIR``; absent → exit 1;
-3. reads the declared range — ``PAA_EVAL_HARNESS_RANGE``; absent → exit 2
+2. reads the declared range — ``PAA_EVAL_HARNESS_RANGE``; absent → exit 2
    (never run ungated);
-4. gates the vendor version (``droid --version``) — the probe's exit
+3. gates the vendor version (``droid --version``) — the probe's exit
    status is read BEFORE its banner (issue #264: a nonzero exit → exit 2,
    quoting the status — the native ACP resolver's own contract), then the
    version is parsed with the SAME grammar the registry validated;
    unparseable or outside → exit 2;
-5. runs the vendor child — ``droid exec <prompt>`` with the operator's
+4. runs the vendor child — ``droid exec <prompt>`` with the operator's
    FACTORY_API_KEY passed through (the BYOK door the spike named) —
    forwards SIGTERM/SIGINT, waits a bounded grace, escalates to SIGKILL,
    exits with the child's status. Containment beyond that is the SANDBOX's
    job, the claude-code launcher's own sentence.
 
-Run under the eval runner, never by hand. Exit codes: 0 clean, 1 the run
-markers are missing, 2 any adapter-contract refusal, the vendor child's own
+Run under the eval runner, never by hand. Exit codes: 0 clean, 2 any adapter-contract refusal, the vendor child's own
 exit status otherwise (a signal-mapped 128+N when this launcher had to kill
 it).
 """
@@ -101,8 +99,10 @@ def _probe_version(binary: str) -> tuple[str | None, int | None]:
     no status and no version — the gate's existing unparseable refusal.
     """
     try:
+        probe_env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TERM") if k in os.environ}
         proc = subprocess.run(
             [binary, VENDOR_VERSION_FLAG],
+            env=probe_env,
             capture_output=True,
             text=True,
             timeout=10,
@@ -171,9 +171,6 @@ def main() -> int:
     )
     if not binary or not Path(binary).is_file():
         return _refuse(2, "no droid binary — set PAA_EVAL_HARNESS_BIN or put droid on PATH")
-    run_dir = os.environ.get("PAA_RECORD_RUN_DIR")
-    if not run_dir:
-        return _refuse(1, "no PAA_RECORD_RUN_DIR — the launcher runs inside the eval runner's recorded run, never by hand")
     range_str = os.environ.get("PAA_EVAL_HARNESS_RANGE")
     if not range_str:
         return _refuse(2, "no PAA_EVAL_HARNESS_RANGE — never run ungated")
@@ -194,10 +191,9 @@ def main() -> int:
     child_env = {
         key: value
         for key, value in os.environ.items()
-        # The BYOK door the spike named, plus the runner's own markers;
-        # everything else stays outside the child's environment.
+        # The BYOK door the spike named; everything else (including any
+        # recorder markers — droid runs observed/T1) stays outside the child.
         if key in (VENDOR_API_KEY_ENV,)
-        or key.startswith("PAA_RECORD_")
         or key in ("PATH", "HOME", "LANG", "TERM")
     }
     return _exit_code(_run_vendor(argv, child_env))
