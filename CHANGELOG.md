@@ -34,6 +34,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
 
 ### Fixed
 
+- `scripts/routing_eval.py` exits `1` when any task of its 50-task routing corpus misses its
+  expected outcome, and `0` only when all 50 match. The module docstring and the report it
+  regenerates both promised that gate, but `main()` returned `None`, so the process exited `0` on
+  a red corpus (#354).
+
 - `paa record run` looks a bare harness name up on your `PATH` when the sandbox cannot find it
   (process-isolation backend only), and a command missing from the sandbox `PATH` now says so
   instead of only "failed to start sandboxed session process" (#133).
