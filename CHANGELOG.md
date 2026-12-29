@@ -77,6 +77,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
   with the workspace as its cwd, and under `python -c` the cwd is first on `sys.path`, so a `paa/`
   package planted in an untrusted workspace could previously become the policy proxy (#415).
 
+- The compose stack's postgres healthcheck no longer splices `POSTGRES_USER` and `POSTGRES_DB`
+  from `.env` into the healthcheck's shell at config time: it expands the container's own values,
+  double-quoted, so a value holding shell metacharacters reaches `pg_isready` as a literal
+  argument (#368).
+
 ### Changed
 
 - `paa tui`, `paa chat` and `paa chat --plain`: the three interactive surfaces read one command
