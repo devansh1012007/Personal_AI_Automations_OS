@@ -123,7 +123,7 @@ lineages. The event vocabulary (`src/paa/core/types.py:129`):
 |---|---|
 | Daemon loop exception | Logged, loop restarted after 1s (`daemon.py:189`) |
 | Task run exception | Logged, message nacked (redelivery) (`daemon.py:922`) |
-| Orchestrator `PaaError` | `EXECUTION_FAILED` event, re-project, return error (`src/paa/agents/orchestrator.py:467`) |
+| Orchestrator `PaaError` | `EXECUTION_FAILED` event, re-project, return error (`src/paa/agents/orchestrator.py:895-900`) |
 | Sandbox step failure | `VALIDATION_FAILED`; retry up to budget (`src/paa/pipelines/builtin.py:1078`) |
 | Recovery single lineage failure | Logged as `UNRECOVERABLE`; sweep continues (`recovery.py:1426-1437`) |
 | Hash-chain problem | Reported in `RecoveryReport.chain_problems`, never repaired (`recovery.py:1363-1373`) |

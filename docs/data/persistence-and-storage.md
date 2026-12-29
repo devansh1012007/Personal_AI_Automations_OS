@@ -133,7 +133,7 @@ Configuration: `StorageSettings.backend_queue`, `StorageSettings.redis_url`
 `BackpressureController` (`backpressure.py:77`): pure NORMAL / DEGRADED /
 SHEDDING decision on queue depth; control-plane streams always accepted.
 
-Consumers: `Runtime` (`src/paa/runtime.py:549`), `ChiefOrchestrator.submit` enqueues
+Consumers: `Runtime` (`src/paa/runtime.py:551`), `ChiefOrchestrator.submit` enqueues
 (`src/paa/agents/orchestrator.py:359`), daemon dispatch claims (`daemon.py:184`),
 recovery requeue (`recovery.py:1333`), API backpressure gate
 (`api/app.py:206`).
