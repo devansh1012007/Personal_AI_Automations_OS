@@ -8,13 +8,13 @@ read from the current working directory.
 
 **explicit kwargs > environment (`PAA_*`) > `.env` file > defaults**
 (`config.py:7`). `get_settings()` is `lru_cache`d (`config.py:527`); callers
-that change `PAA_HOME` must call `reset_settings_cache()` (`config.py:1681`).
+that change `PAA_HOME` must call `reset_settings_cache()` (`config.py:1806`).
 
 ## Two-layer .env reading
 
 `.env` is read by **two** layers:
 1. **pydantic-settings** for `PAA_*` settings fields (`config.py:267`).
-2. **`dotenv_value(name)`** (`config.py:1691`) for variables that are *not*
+2. **`dotenv_value(name)`** (`config.py:1751`) for variables that are *not*
    settings fields — chiefly each provider's API key, named per registry row
    (`registry.ProviderSpec.api_key_env`). It parses `.env` **without** writing
    to `os.environ` (which would inject every `PAA_*` line into the process,

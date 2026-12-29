@@ -16,7 +16,7 @@ placement is plan-original rather than RFC-derived.*
 The vault the code governs today is four files wide. `BeliefDocument` in
 `src/paa/memory/world_model.py:69` names `current_focus.md`,
 `strategic_risks.md`, `active_constraints.md` and `operating_themes.md` — and
-`WorldModel.update_belief_state` in `src/paa/memory/world_model.py:218` has
+`WorldModel.update_belief_state` in `src/paa/memory/world_model.py:220` has
 **zero production callers**. The one live writer of a vault file is not this
 writer at all: the reflection engine writes `playbooks.md` through a second,
 duplicate fence implementation, for a file the enum does not govern.

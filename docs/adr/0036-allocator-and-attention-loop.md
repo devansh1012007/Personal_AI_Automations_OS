@@ -104,9 +104,9 @@ the cap the drain defers and logs backpressure — never drops silently.
 
 ### §P01 — the 200-character bound (specification for the P-001 code)
 
-`redact` in `src/paa/models/base.py:256` keeps its semantics unchanged: the
+`redact` in `src/paa/models/base.py:299` keeps its semantics unchanged: the
 literal-secrets pass and the three generic patterns, no truncation inside.
-`redact_detail` in `src/paa/models/base.py:278` keeps its rule: string values
+`redact_detail` in `src/paa/models/base.py:321` keeps its rule: string values
 scrubbed at any depth, keys never rewritten. When a call site has no secrets
 in scope — the two plan P-001 sites — the posture is:
 

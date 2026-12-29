@@ -24,7 +24,7 @@ the CLI and API are both thin edges over the same `Runtime` object
 | `paa mcp serve` | `src/paa/cli/mcp.py:163` | Stdio MCP server exposing memory + chat as tools (SPEC 2 W4) |
 | `paa dashboard` | `cli/main.py:1421` | Interactive dashboard |
 | `paa tui` | `cli/main.py:1351` | Interactive dashboard |
-| `Runtime.build()` | `src/paa/runtime.py:1446` | Programmatic composition root (used by all edges) |
+| `Runtime.build()` | `src/paa/runtime.py:1465` | Programmatic composition root (used by all edges) |
 
 ## Backend module responsibilities
 
@@ -62,12 +62,12 @@ by:
    cid = await rt.submit(...); outcome = await rt.run(cid)`
    (`runtime.py:550`).
 
-All three converge on `ChiefOrchestrator` (`src/paa/agents/orchestrator.py:173`).
+All three converge on `ChiefOrchestrator` (`src/paa/agents/orchestrator.py:221`).
 
 ## What the backend does NOT do (honest gaps)
 
 - No user authentication or authorization beyond the single permission mode
-  (`PermissionMode`, `core/types.py:490`).
+  (`PermissionMode`, `core/types.py:899`).
 - No multi-user or multi-tenancy.
 - The orchestrator's main task path is model-only; built-in file/shell/git tools run
   through the coder loop, journaled to the ledger (`README.md:256`).
