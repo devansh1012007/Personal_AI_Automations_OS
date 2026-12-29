@@ -124,6 +124,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
   (a `RecursionError`). Such a frame is dropped with a one-line note on stderr (its type, never
   its content) and the loop keeps serving, instead of cancelling the live run and failing every
   pending ctx call (#352).
+- The MCP client (`skills/adapters/mcp.py`) and the ACP client (`paa acp client`) no longer end
+  their read loop and fail every in-flight call over one hostile reply frame: an unhashable reply
+  id (a JSON array or object), an integer past CPython's int-string conversion limit, or nesting
+  past the scanner's recursion guard is logged and dropped, and the read loop keeps serving. A
+  reply whose `id` is not an integer — including `true` or `1.0`, which hash to the same pending
+  key as `1` — no longer resolves another call's pending future (#277).
 
 - `paa record run` looks a bare harness name up on your `PATH` when the sandbox cannot find it
   (process-isolation backend only), and a command missing from the sandbox `PATH` now says so
