@@ -25,7 +25,7 @@ the CLI and API are both thin edges over the same `Runtime` object
 | `paa dashboard` | `cli/main.py:1421` | Interactive dashboard |
 | `paa tui` | `cli/main.py:1351` | Interactive dashboard |
 | `paa tui` | `cli/main.py:1351` | Interactive dashboard |
-| `Runtime.build()` | `src/paa/runtime.py:1427` | Programmatic composition root (used by all edges) |
+| `Runtime.build()` | `src/paa/runtime.py:1445` | Programmatic composition root (used by all edges) |
 
 ## Backend module responsibilities
 

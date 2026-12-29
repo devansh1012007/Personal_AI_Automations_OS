@@ -19,12 +19,18 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
 **Key behaviors:**
 - `dotenv_value` parses `.env` **without** writing to `os.environ` — provider
   API keys are named per registry row, not stored as settings fields
-  (`config.py:1569`).
+  (`config.py:267`).
 - `_enforce_loopback` refuses non-loopback `api_host` unless
-  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:1507`).
+  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:1561`).
 - `_propagate_home` re-roots storage paths when `home` is overridden directly
-  (`config.py:1535`).
-- `ensure_directories()` creates every directory the runtime needs (`config.py:1649`).
+  (`config.py:1589`).
+- `ensure_directories()` creates every directory the runtime needs (`config.py:1763`).
+  (`config.py:1677`).
+- `_enforce_loopback` refuses non-loopback `api_host` unless
+  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:1607`).
+- `_propagate_home` re-roots storage paths when `home` is overridden directly
+  (`config.py:1643`).
+- `ensure_directories()` creates every directory the runtime needs (`config.py:1667`).
 
 **Configuration precedence:** explicit kwargs > environment (`PAA_*`) >
 `.env` file > defaults (`config.py:7`).
@@ -73,7 +79,7 @@ raises on unknown event types (records them in `unknown_events` instead).
 
 **Key logic:** `_PHASE_MAP` maps each `EventType` to a `TaskPhase`; event-specific
 state (plan steps, policy decision, attempts, completed steps, tokens) is
-applied in `apply_event`'s `match` block (`ledger/replay.py:171`).
+applied in `apply_event`'s `match` block (`ledger/replay.py:175`).
 
 ### `recovery.py` — crash recovery
 **Responsibility:** `RecoveryEngine.boot_sweep()` — replays open lineages from
@@ -116,16 +122,16 @@ boots recovery (`boot`).
 
 **Key logic:**
 - `submit()` writes `TASK_REQUESTED` then `TASK_QUEUED`, applies backpressure,
-  enqueues to `StreamName.ORCHESTRATOR_CORE` (`src/paa/agents/orchestrator.py:300`).
+  enqueues to `StreamName.ORCHESTRATOR_CORE` (`src/paa/agents/orchestrator.py:310`).
 - `run()` drives a submitted task to terminal; returns early if already
-  terminal (`src/paa/agents/orchestrator.py:427`).
+  terminal (`src/paa/agents/orchestrator.py:437`).
 - The pipeline's `_execute_steps` retries each step up to `max_step_retries`
   (default 2) (`src/paa/pipelines/builtin.py:806`).
 - Delegation graph enforces depth/cycle/node bounds per correlation
-  (`src/paa/agents/orchestrator.py:577`, `delegation.py:87`).
+  (`src/paa/agents/orchestrator.py:745`, `delegation.py:87`).
 
 **Failure behavior:** `PaaError` during execution → `EXECUTION_FAILED` event,
-then re-project (`src/paa/agents/orchestrator.py:467`).
+then re-project (`src/paa/agents/orchestrator.py:477`).
 
 ### `reasoning.py` — planner, critic, router, worker
 **Responsibility:** `StrategicPlanner` compiles goals into steps (model or
@@ -138,9 +144,9 @@ executes one step in a sandbox.
 `TaskRouter`, `WorkerCell`.
 
 **Failure behavior:** Planner retries once on schema failure then gives up
-(`reasoning.py:93`). Critic short-circuits on deterministic failure without
-consulting the model (`reasoning.py:226`). Model outage degrades to
-deterministic path (`reasoning.py:262`).
+(`reasoning.py:113`). Critic short-circuits on deterministic failure without
+consulting the model (`reasoning.py:254`). Model outage degrades to
+deterministic path (`reasoning.py:292`).
 
 ### `policy.py` — PolicyRiskAgent
 **Responsibility:** Deterministic risk gate; **no model consulted**. Checks:
@@ -328,7 +334,7 @@ Python-computed normalisation to close
 ([**ADR-0029**](../adr/0029-entity-resolution-parity.md)).
 
 ### `memory/creator.py`, `curator.py`, `contradiction.py`, `world_model.py`
-- `MemoryCreator.run_batch()` — ingests signals into facts (`daemon.py:160`).
+- `MemoryCreator.run_batch()` — ingests signals into facts (`daemon.py:182`).
 - `MemoryCurator` — nightly consolidation.
 - `contradiction.py` — quarantines conflicting facts above threshold; demands
   human tie-break (never auto-resolves).

@@ -103,13 +103,15 @@ class AcpHarness:
 
 @pytest.fixture
 def acp(tmp_path: Path, db: Database, ledger: LedgerStore) -> Callable[..., AcpHarness]:
-    """Build an in-process server harness; the model seam is overridable."""
+    """Build an in-process server harness; the model seam and session cap are overridable."""
 
     def build(
         *,
         model: ChatModel | None = None,
         extensions: ChatExtensionSurface | None = None,
+        max_sessions: int | None = None,
     ) -> AcpHarness:
+        """``max_sessions`` unset keeps the server's own default cap."""
         workspace = tmp_path / "workspace"
         # exist_ok: the factory shape exists so a test can build a second
         # harness (a different model/extensions per call) — the second
@@ -126,8 +128,13 @@ def acp(tmp_path: Path, db: Database, ledger: LedgerStore) -> Callable[..., AcpH
             signals=SignalRepository(db, ContentAddressedStore(tmp_path / "cold")),
             extensions=extensions,
         )
+        server = (
+            ACPServer(chat=service)
+            if max_sessions is None
+            else ACPServer(chat=service, max_sessions=max_sessions)
+        )
         return AcpHarness(
-            server=ACPServer(chat=service),
+            server=server,
             service=service,
             ledger=ledger,
             db=db,

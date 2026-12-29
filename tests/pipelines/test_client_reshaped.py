@@ -10,9 +10,11 @@ sequence number and the §6.3 run-scoped bearer and nothing else.
 
 from __future__ import annotations
 
+import io
 import json
 import re
 from collections.abc import Awaitable, Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -417,12 +419,43 @@ def json_of(frames: list[tuple[str, dict[str, Any]]], index: int = -1) -> str:
     return json.dumps(frames[index])
 
 
+def _init_frame() -> str:
+    return json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "pipeline.initialize",
+            "params": {"protocol": client_module.PROTOCOL_VERSION},
+        }
+    )
+
+
+async def _serve_text(monkeypatch: pytest.MonkeyPatch, text: str) -> list[dict[str, Any]]:
+    """Run ``serve()`` over ``text`` with a no-op pipeline; the replies it wrote."""
+    monkeypatch.setenv(client_module.BEARER_ENV, "tok-test")
+
+    async def noop_pipeline(
+        ctx: PipelineCtx, objective: str, context: dict[str, Any]
+    ) -> dict[str, Any]:
+        return {"status": "completed", "summary": objective}
+
+    writer = io.StringIO()
+    await client_module.serve(
+        noop_pipeline,
+        name="test-pipe",
+        version="0.1.0",
+        stdin=io.StringIO(text),
+        stdout=writer,
+    )
+    return [json.loads(line) for line in writer.getvalue().splitlines() if line.strip()]
+
+
 @pytest.mark.parametrize(
     ("bad_frame", "expected_exc"),
     [
         (f'{{"jsonrpc":"2.0","id":1,"value":{"9" * 5000}}}', "ValueError"),
-        # Matches #275 tests (test_protocol.py, test_server_dispatch.py): 2000
-        # levels parses without RecursionError on Python 3.12+ C stacks.
+        # 70000 is the depth the #275 tests (test_protocol.py, test_server_dispatch.py)
+        # use: 2000 levels still parses without RecursionError on Python 3.12+ C stacks.
         ("[" * 70000, "RecursionError"),
     ],
     ids=["oversized-int", "deeply-nested"],
@@ -434,39 +467,33 @@ async def test_serve_skips_malformed_json_frame_and_continues(
     expected_exc: str,
 ) -> None:
     """Non-JSONDecodeError failures (ValueError, RecursionError) must not kill serve()."""
-    import io
+    replies = await _serve_text(monkeypatch, f"{bad_frame}\n{_init_frame()}\n")
 
-    monkeypatch.setenv(client_module.BEARER_ENV, "tok-test")
-
-    async def noop_pipeline(
-        ctx: PipelineCtx, objective: str, context: dict[str, Any]
-    ) -> dict[str, Any]:
-        return {"status": "completed", "summary": objective}
-
-    init_frame = json.dumps(
-        {
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "pipeline.initialize",
-            "params": {"protocol": client_module.PROTOCOL_VERSION},
-        }
-    )
-    reader = io.StringIO(f"{bad_frame}\n{init_frame}\n")
-    writer = io.StringIO()
-
-    await client_module.serve(
-        noop_pipeline,
-        name="test-pipe",
-        version="0.1.0",
-        stdin=reader,
-        stdout=writer,
-    )
-
-    replies = [json.loads(line) for line in writer.getvalue().splitlines() if line.strip()]
     assert len(replies) == 1
     assert replies[0]["id"] == 2
     assert replies[0]["result"]["name"] == "test-pipe"
     stderr = capsys.readouterr().err
     assert expected_exc in stderr
     assert bad_frame[:40] not in stderr
+
+
+async def test_serve_does_not_swallow_a_failure_that_is_not_a_parse_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The loop tolerates exactly the documented parse refusals. Anything else
+    raised while decoding a frame is a defect to surface, not junk to skip —
+    the same closed tuple the MCP and ACP serve loops hold to (#275)."""
+
+    def _broken_loads(_text: str) -> Any:
+        raise RuntimeError("decoder is broken")
+
+    monkeypatch.setattr(
+        client_module,
+        "json",
+        SimpleNamespace(
+            dumps=json.dumps, loads=_broken_loads, JSONDecodeError=json.JSONDecodeError
+        ),
+    )
+    with pytest.raises(RuntimeError, match="decoder is broken"):
+        await _serve_text(monkeypatch, f"{_init_frame()}\n")
 

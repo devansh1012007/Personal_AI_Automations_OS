@@ -726,9 +726,9 @@ class MCPServer:
         return self._transport != "stdio" or bool(self._expected_token)
 
     async def _journal_auth_refusal(self, method: str, reason: str) -> None:
-        """One refusal per ``(method, reason)`` per connection, bounded (#346).
-
-        Repeated probes are counted by :func:`_allow_auth_refusal_journal`.
+        """One refusal per ``(method, reason)`` per connection, bounded (#346); repeats are
+        counted by :func:`_allow_auth_refusal_journal`, never journaled. ``POLICY_BLOCKED`` is
+        terminal, so the lineage is too; the payload names method and reason, never a token.
         """
         bounded_method, bounded_reason = method[:_MAX_REASON_CHARS], reason[:_MAX_REASON_CHARS]
         if not _allow_auth_refusal_journal(self, bounded_method, bounded_reason):

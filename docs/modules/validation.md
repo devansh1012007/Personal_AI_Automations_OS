@@ -71,7 +71,7 @@ Manifest capture + drift detection (`hash_file`).
 
 | Component | Relationship | Why | Source |
 |---|---|---|---|
-| `CriticReviewer` → `Engine` | `validate(output)` | Review step output | `reasoning.py:275` |
+| `CriticReviewer` → `Engine` | `validate(output)` | Review step output | `reasoning.py:305` |
 | `CriticValidatorAdapter` (runtime) → `Engine` | adapt call shape | Bridge critic ↔ engine | `src/paa/runtime.py:115` |
 | `Engine` → `Scanner/Validator/PytestRunner/Snapshot` | delegate checks | Compose verdict | `validation/engine.py:228` |
 | `USA` → `SchemaValidator` | `validate_tool_output()` | Validate skill output | `usa.py` |

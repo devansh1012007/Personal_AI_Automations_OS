@@ -787,6 +787,14 @@ class Runtime:
         flight (#306). It is a refusal-grade combination with ``run``-style
         synchronous execution at the API edge, which checks the pair
         before calling here.
+
+        The submit door opens a usage window of its own (the run door's
+        twin, ``runtime.submit_usage``): the orchestrator's intake can burn
+        one model call — the TaskRouter's classification consult (#404) —
+        before any run door exists to attribute it to. The window prices
+        that spend at the door that burned it rather than letting it fall
+        to the unattributed counter, which is where a call outside any
+        driven run would otherwise land.
         """
         effective = effective_policy_version(self.settings.policy)
         resolved = mandate if mandate is not None else implicit_mandate(self.settings.policy)
@@ -823,18 +831,35 @@ class Runtime:
                 refusal_correlation_id=str(refused),
                 basis=resolved.basis.value,
             )
-        return await self.orchestrator.submit(
-            TaskRequest(
-                goal=goal,
-                modality=modality,
-                required_slots=required_slots,
-                workspace_path=workspace_path,
-                target_agent=target_agent,
-                mandate=resolved,
-                pipeline=pipeline,
-            ),
-            pending_approval=pending_approval,
-        )
+        # The submit door's usage window (the ``_run_recorded`` twin): the
+        # lineage key is minted here — not inside the orchestrator — so the
+        # estimator for this window is open before the intake consult can
+        # burn a model call under it, and the window closes with its own
+        # honesty block however the submit itself ends. A recorder-less
+        # runtime (an injected model adapter owns its own usage story)
+        # opens nothing and logs nothing, exactly like the run door.
+        cid = new_correlation_id()
+        recorder = self.usage_recorder
+        usage_key = _usage_key(cid)
+        if recorder is not None and usage_key is not None:
+            recorder.attach(usage_key)
+        try:
+            return await self.orchestrator.submit(
+                TaskRequest(
+                    goal=goal,
+                    modality=modality,
+                    required_slots=required_slots,
+                    workspace_path=workspace_path,
+                    target_agent=target_agent,
+                    mandate=resolved,
+                    pipeline=pipeline,
+                ),
+                pending_approval=pending_approval,
+                correlation_id=cid,
+            )
+        finally:
+            if recorder is not None and usage_key is not None:
+                log.info("runtime.submit_usage", **recorder.detach(usage_key))
 
     async def _refuse_mandate(self, mandate: Mandate, *, reason: str) -> CorrelationId:
         """Record a mandate refusal and return its lineage id.
@@ -1641,6 +1666,11 @@ class Runtime:
                 home=settings.home,
                 sandbox=sandbox,
             )
+            # The memory hub's recall door for an external child's prompt
+            # (#408): the same FactRepository the coder's recall_facts tool
+            # reads, built over the same db the ledger writes — the
+            # orchestrator gets the door, never the substrate.
+            from paa.memory.facts import FactRepository
 
             orchestrator = ChiefOrchestrator(
                 ledger,
@@ -1661,6 +1691,7 @@ class Runtime:
                 subagent_registry=specialist_rows,
                 package_trust_boundary=specialist_boundary,
                 thread_engine=thread_engine,
+                fact_repository=FactRepository(db),
             )
 
             runtime = cls(
@@ -2105,7 +2136,9 @@ async def _build_agents(
     # ADR-0041 pilot: the coding specialist registers only when its nested
     # toggle is on. Disabled means absent (not a placeholder): delegation to
     # "coding" then returns the orchestrator's no-agent failure. The router is
-    # bypassed when the caller names the target (ADR-0011).
+    # consulted at intake when the choice is real and bypassed when the
+    # caller names the target or a modality (ADR-0011; the call site is
+    # ``ChiefOrchestrator._route_request``, issue #404).
     if settings.specialists.coding.enabled:
         agents["coding"] = CodingSpecialist(model=model_adapter)
     return agents

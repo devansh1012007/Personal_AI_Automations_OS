@@ -6,6 +6,7 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
+/** The frozen protocol version (ADR-0055), pinned by test against the Python child SDK. */
 export const PROTOCOL_VERSION = "paa-pipeline/1";
 export const TOKENS_ENV = "PAA_PIPELINE_TOKENS";
 
@@ -67,7 +68,9 @@ export type CtxHandler = (
 ) => Promise<unknown> | unknown;
 
 export interface SpawnOptions {
+  /** Any `paa-pipeline/1` child: a module that calls `paa_pipeline.client.serve()`. */
   command: string[];
+  /** Capability tokens, delivered out of band via PAA_PIPELINE_TOKENS — never on the wire. */
   tokens?: Record<string, string>;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
@@ -110,9 +113,10 @@ export class PipelineClient {
     child.once("exit", (code, signal) => this.failPending(`child exited (${signal ?? code ?? -1})`));
     child.stdin?.on("error", (err) => this.failPending(`stdin error: ${err.message}`));
     child.stdout?.on("error", (err) => this.failPending(`stdout error: ${err.message}`));
-    child.stderr?.on("error", (err) => this.failPending(`stderr error: ${err.message}`));
     if (child.stdout) createInterface({ input: child.stdout }).on("line", (line) => this.dispatch(line));
-    child.stderr?.on("data", () => undefined); // the child's logs: not the protocol
+    // The child's logs: not the protocol — a stderr fault must not fail pending requests.
+    child.stderr?.on("error", () => undefined);
+    child.stderr?.on("data", () => undefined);
   }
 
   private failPending(reason: string): void {
@@ -139,6 +143,7 @@ export class PipelineClient {
     const [bin, ...args] = options.command;
     const child = spawn(bin, args, {
       cwd: options.cwd,
+      // Tokens travel out of band — the env var the child reads at initialize; never on the wire, never in a log.
       env: { ...(options.env ?? process.env), [TOKENS_ENV]: JSON.stringify(options.tokens ?? {}) },
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -185,12 +190,14 @@ export class PipelineClient {
 
   async cancel(): Promise<void> { await this.call(PIPELINE_METHODS.cancel); }
 
+  /** Graceful close: shutdown request, then wait for the child to exit. */
   async shutdown(): Promise<number> {
     try { await this.call(PIPELINE_METHODS.shutdown); } catch {}
     this.child.stdin?.end();
     return this.exited;
   }
 
+  /** Hard close: kill the child (the host-side answer to a wedged run) and wait. */
   async kill(): Promise<number> {
     this.child.kill();
     return this.exited;
@@ -206,6 +213,7 @@ export class PipelineClient {
     const text = line.trim();
     if (!text) return;
     let message: Record<string, unknown>;
+    // The protocol's frames are JSON; junk is not ours to answer.
     try { message = JSON.parse(text) as Record<string, unknown>; } catch { return; }
     if (typeof message.id !== "number") return;
     if (typeof message.method === "string") {

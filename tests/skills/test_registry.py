@@ -6,11 +6,18 @@ from collections.abc import Sequence
 from typing import Any
 
 import pytest
+from structlog.testing import capture_logs
 
+from paa.core.errors import StorageError
 from paa.core.types import Permission
 from paa.skills.contracts import SkillContract, SkillInvocation
 from paa.skills.registry import SkillRegistry
 from paa.storage.relational.database import Database
+
+
+def _events(logs: list[dict[str, Any]], event: str) -> list[dict[str, Any]]:
+    """The captured structlog entries carrying ``event``."""
+    return [entry for entry in logs if entry.get("event") == event]
 
 
 def _contract(
@@ -225,6 +232,49 @@ class TestRegister:
         got = await registry.get("deploy-pipeline")
         assert got is not None
         assert got.invocation == original.invocation
+
+    async def test_register_unchanged_same_version_returns_the_stored_contract(
+        self, db: Database
+    ) -> None:
+        """The unchanged path writes nothing, so the object it hands back is the
+        row's: the re-registered contract carries the default weight while the
+        registry kept its learned one, and a returned weight the registry will
+        not serve is a contract that lies about itself."""
+        registry = SkillRegistry(db)
+        await registry.register(_contract())
+        await registry.update_reliability("deploy-pipeline", -0.4)
+
+        returned = await registry.register(_contract())
+
+        assert returned.reliability_weight == pytest.approx(0.6)
+
+    async def test_content_replaced_is_logged_only_after_the_write(self, db: Database) -> None:
+        """``content_replaced`` reports a write, not an attempt at one: a rewrite
+        the store refuses must leave no event behind, because an operator reading
+        it would reconcile the row against a replacement that never happened."""
+        registry = SkillRegistry(db)
+        await registry.register(_contract())
+        restaged = _contract(description="A completely updated skill description string.")
+
+        await db.execute(
+            "CREATE TRIGGER refuse_rewrite BEFORE UPDATE OF provider "
+            "ON hot_serving_skill_registry "
+            "BEGIN SELECT RAISE(ABORT, 'registry rewrite refused'); END"
+        )
+        with (
+            capture_logs() as logs,
+            pytest.raises(StorageError, match="registry rewrite refused"),
+        ):
+            await registry.register(restaged)
+        assert _events(logs, "skills.registry.content_replaced") == [], logs
+        stored = await registry.get("deploy-pipeline")
+        assert stored is not None
+        assert stored.description != restaged.description
+
+        await db.execute("DROP TRIGGER refuse_rewrite")
+        with capture_logs() as logs:
+            await registry.register(restaged)
+        assert _events(logs, "skills.registry.content_replaced") != [], logs
 
 
 class TestGetAndList:

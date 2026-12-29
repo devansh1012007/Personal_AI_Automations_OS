@@ -17,7 +17,7 @@ minimal install.
 | Bind host | `Settings.api_host` / `--host` flag | `127.0.0.1` (loopback enforced by validator unless `PAA_ALLOW_NON_LOOPBACK=1`) |
 | Bind port | `Settings.api_port` / `--port` flag | `8787` |
 
-`api_host` validator: `config.py:1597` (`_enforce_loopback`).
+`api_host` validator: `config.py:1651` (`_enforce_loopback`).
 
 ## Endpoints
 
@@ -63,7 +63,7 @@ minimal install.
    (`api/app.py:538`).
 2. `runtime.submit(goal, modality, required_slots, workspace_path,
    target_agent)` → writes `TASK_REQUESTED` + `TASK_QUEUED`, enqueues to the
-   queue, returns `correlation_id` (`src/paa/runtime.py:703`, `src/paa/agents/orchestrator.py:429`).
+   queue, returns `correlation_id` (`src/paa/runtime.py:703`, `src/paa/agents/orchestrator.py:439`).
 3. If `body.run` is true: `runtime.run(cid)` drives to terminal; returns
    `queued=False` and the final phase. Otherwise returns `queued=True`,
    `phase="QUEUED"`.
@@ -130,7 +130,7 @@ their text too.
 updated task status.
 
 Only an external caller reaches this; nothing in the automated path can clear
-its own gate (`src/paa/agents/orchestrator.py:707`).
+its own gate (`src/paa/agents/orchestrator.py:714`).
 
 ### `POST /tasks/{correlation_id}/correction`
 **Handler:** `api/app.py:298`
@@ -251,7 +251,7 @@ is shed when depth ≥ `shed_load_depth` (`api/app.py:538`, `backpressure.py:115
 ## Authentication / authorization
 
 None. The API is single-user, loopback-only. Access control is enforced by
-`Settings.api_host` loopback validation (`config.py:1597`) and the network
+`Settings.api_host` loopback validation (`config.py:1651`) and the network
 topology (Docker publishes no host ports; only the ingestion API on
 `127.0.0.1:8787`, `AGENTS.md:132`).
 

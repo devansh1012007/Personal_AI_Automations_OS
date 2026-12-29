@@ -66,8 +66,8 @@ Code    Name                     Raised by / mapped from
 -32009  AUTH_REQUIRED            unauthenticated request: a call before the
                                  ``initialize`` handshake completed, or a
                                  handshake whose token did not match. Refused
-                                 BEFORE any tool executes and journaled
-                                 (``POLICY_BLOCKED`` on a refusal lineage)
+                                 BEFORE any tool executes; the first refusal
+                                 per ``(method, reason)`` → ``POLICY_BLOCKED``
 ======  =======================  ===============================================
 
 Tool *execution* failures are deliberately NOT JSON-RPC errors: per the MCP

@@ -9,8 +9,8 @@ Verified against `src/paa/ledger/recovery.py`, `src/paa/ledger/store.py`,
 | Trigger | Entry | File |
 |---|---|---|
 | CLI | `paa recover` | `cli/main.py:309` → `Runtime.boot_recovery()` |
-| Service start | `paa serve` → `Daemon.start()` | `daemon.py:108` |
-| Runtime build | `Runtime.build(run_recovery=True)` (default) | `runtime.py:1238` |
+| Service start | `paa serve` → `Daemon.start()` | `daemon.py:129` |
+| Runtime build | `Runtime.build(run_recovery=True)` (default) | `runtime.py:1263` |
 
 All lead to `ChiefOrchestrator.boot()` → `RecoveryEngine.boot_sweep()`.
 
@@ -36,7 +36,7 @@ messages; the ledger is not.
 
 For each head:
 
-a. `project(store, cid)` → `TaskProjection` (replay from ledger, `ledger/replay.py:543`).
+a. `project(store, cid)` → `TaskProjection` (replay from ledger, `ledger/replay.py:634`).
 b. If `projection.is_terminal` → head projection lagged (crash between ledger
    insert and head upsert); `_mark_head_terminal()`; outcome `ALREADY_TERMINAL`
    (`:1491-1495`).
@@ -135,7 +135,7 @@ sequenceDiagram
 
 ## What the daemon does next
 
-The daemon dispatch loop (`daemon.py:164`) claims the re-queued messages and
+The daemon dispatch loop (`daemon.py:186`) claims the re-queued messages and
 runs each via `Runtime.run(cid)`, which re-projects and resumes at
 `resume_step_index` (`src/paa/pipelines/builtin.py:775`, `replay.py` `completed_steps`).
 

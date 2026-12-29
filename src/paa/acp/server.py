@@ -14,7 +14,9 @@ What the server does with each method (the v1-minimal subset, ADR-0053):
     server's pinned major version (ACP's negotiation contract — a client
     that asked for a different major decides for itself whether to
     disconnect), and ``agentCapabilities`` declares exactly what v1
-    supports: no ``loadSession``, no image/audio/embedded-context prompts.
+    supports: no ``loadSession``, no image/audio/embedded-context prompts,
+    and ``_meta`` declaring ``chat-only`` with ``workspaceTools: false``
+    (chat turns have no coder file-write, shell, or git tools).
     Streaming is not a capability in ACP — ``session/update`` with
     ``agent_message_chunk`` is baseline — so there is nothing to overclaim.
 
@@ -27,6 +29,10 @@ What the server does with each method (the v1-minimal subset, ADR-0053):
     and validated for shape only — v1 does not connect MCP servers on the
     editor's behalf, and the handshake advertises no ``mcpCapabilities``,
     so an editor that reads capabilities knows this front does not offer it.
+    A connection holds at most ``_MAX_SESSIONS`` (64) live sessions (#347):
+    when full, the least-recently-used idle one is ended
+    (``stopped_reason="acp-evicted"``) to make room, and with every session
+    mid-turn ``session/new`` answers ``-32002`` rather than disrupting a turn.
 
 ``session/prompt``
     One turn through :meth:`ChatService.send`, with the reply **streamed**
@@ -150,6 +156,11 @@ class _AcpSession:
     #: the guard against a second cancel double-answering a request the
     #: first one already settled.
     prompt_replied: bool = field(default=False, repr=False)
+
+
+def _is_idle(session: _AcpSession) -> bool:
+    """No turn in flight — evictable, and a cancel has nothing to stop."""
+    return session.prompt_task is None or session.prompt_task.done()
 
 
 class ACPServer:
@@ -341,9 +352,13 @@ class ACPServer:
         return {
             "protocolVersion": PROTOCOL_VERSION,
             # Declared exactly: no loadSession, no richer prompt content, no
-            # MCP connections on the editor's behalf. Streaming is baseline
-            # ACP (session/update), not a capability to advertise.
-            "agentCapabilities": {"loadSession": False},
+            # MCP connections on the editor's behalf, and chat-only with no
+            # workspace tools (coder file-write, shell, git are not wired).
+            # Streaming is baseline ACP (session/update), not a capability.
+            "agentCapabilities": {
+                "loadSession": False,
+                "_meta": {"mode": "chat-only", "workspaceTools": False},
+            },
             "agentInfo": {"name": AGENT_NAME, "version": AGENT_VERSION},
             "authMethods": [],
         }
@@ -351,7 +366,14 @@ class ACPServer:
     async def _handle_session_new(
         self, request_id: Any, params: dict[str, Any]
     ) -> dict[str, Any]:
-        """Create a chat session bound to the client's ``cwd``."""
+        """Create a chat session bound to the client's ``cwd``.
+
+        At most ``max_sessions`` live on the connection (#347). When the
+        connection is full, the least-recently-used idle session is ended
+        (``stopped_reason="acp-evicted"``) to make room; when every session
+        has a turn in flight, ``-32002`` refuses rather than disrupting that
+        work, and a refusal never leaves a chat session open.
+        """
         raw_cwd = params.get("cwd")
         if not isinstance(raw_cwd, str) or not raw_cwd.strip():
             raise AcpError(INVALID_PARAMS, "session/new requires a non-empty 'cwd'")
@@ -362,40 +384,32 @@ class ACPServer:
                 INVALID_PARAMS, f"session/new cwd is not a usable directory: {exc}"
             ) from exc
         _validate_mcp_servers(params.get("mcpServers"))
+        limit_reached = (
+            f"session limit reached ({self._max_sessions} active sessions on this connection)"
+        )
         if len(self._sessions) >= self._max_sessions and not any(
-            s.prompt_task is None or s.prompt_task.done()
-            for s in self._sessions.values()
+            _is_idle(s) for s in self._sessions.values()
         ):
-            raise AcpError(
-                RESOURCE_NOT_FOUND,
-                f"session limit reached ({self._max_sessions} active sessions on "
-                "this connection)",
-            )
+            # Checked before ``create_session`` so a refusal opens no lineage.
+            raise AcpError(RESOURCE_NOT_FOUND, limit_reached)
         chat_id = await self._chat.create_session(scope=_ACP_SCOPE, mandate_ref="acp")
         session_id = str(chat_id)  # the ACP session id IS the chat session id
         new_session = _AcpSession(session_id=session_id, chat_id=chat_id, cwd=cwd)
-        evicted: list[_AcpSession] = []
         while len(self._sessions) >= self._max_sessions:
-            evictable = next(
-                (
-                    s
-                    for s in self._sessions.values()
-                    if s.prompt_task is None or s.prompt_task.done()
-                ),
-                None,
-            )
+            evictable = next((s for s in self._sessions.values() if _is_idle(s)), None)
             if evictable is None:
+                # Unreachable under the sequential serve loop (a turn begins
+                # only on the read loop, which is suspended here), but a
+                # concurrent driver of ``handle_message`` can occupy the last
+                # idle slot while ``create_session`` awaits. The newborn is
+                # ended, never left open with nothing on the wire naming it.
                 await self._end_session_best_effort(new_session, _EVICTED_STOPPED_REASON)
-                raise AcpError(
-                    RESOURCE_NOT_FOUND,
-                    f"session limit reached ({self._max_sessions} active sessions on "
-                    "this connection)",
-                )
+                raise AcpError(RESOURCE_NOT_FOUND, limit_reached)
+            # Ledger event before side effect: the ENDED row lands before the
+            # in-memory entry is dropped.
+            await self._end_session_best_effort(evictable, _EVICTED_STOPPED_REASON)
             self._sessions.pop(evictable.session_id, None)
-            evicted.append(evictable)
         self._sessions[session_id] = new_session
-        for old in evicted:
-            await self._end_session_best_effort(old, _EVICTED_STOPPED_REASON)
         return result_response(request_id, {"sessionId": session_id})
 
     def _handle_fs_read(self, request_id: Any, params: dict[str, Any]) -> dict[str, Any]:

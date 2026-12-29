@@ -57,8 +57,8 @@ log = structlog.get_logger(__name__)
 
 #: Version stamped on every built-in tool's contract. A fixed semver, not
 #: the runtime's: the contracts are idempotent on ``(skill_name,
-#: version)`` so a re-registration across processes is a no-op, and the
-#: catalogue's behaviour changes only with the code that ships it.
+#: version)`` + content, so a re-registration across processes is a no-op,
+#: and the catalogue's behaviour changes only with the code that ships it.
 BUILTIN_TOOLS_VERSION: Final = "1.0.0"
 
 

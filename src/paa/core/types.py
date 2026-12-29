@@ -464,10 +464,10 @@ class EventType(str, enum.Enum):
     PIPELINE_PACKAGE_INSTALLED = "PIPELINE_PACKAGE_INSTALLED"
     PIPELINE_PACKAGE_REFUSED = "PIPELINE_PACKAGE_REFUSED"
 
-    # -- subagent dispatch (ADR-0059, production routing) --------------------
-    # Assignment/refusal are audit records, not task lifecycle transitions.
+    # -- subagent dispatch & ACP tool-call observations (#417) ---------------
     SUBAGENT_DISPATCH_ASSIGNED = "SUBAGENT_DISPATCH_ASSIGNED"
     SUBAGENT_DISPATCH_REFUSED = "SUBAGENT_DISPATCH_REFUSED"
+    ACP_TOOL_CALL_OBSERVED = "ACP_TOOL_CALL_OBSERVED"
 
     # -- delegated child lifecycle (interop spec §5.4) -----------------------
     # The child-start/child-finished evidence the external invocation adapters

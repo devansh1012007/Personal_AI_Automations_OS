@@ -156,6 +156,8 @@ class Segment(BaseModel):
     timed_out: bool = False
     duration_ms: float | None = None
     record_run_dir: str | None = None
+    task_completion: str = "unverified"
+    completion_checks: list[dict[str, Any]] | None = None
 
     @property
     def is_open(self) -> bool:
@@ -216,6 +218,8 @@ class ThreadRecord(BaseModel):
         duration_ms: float,
         record_run_dir: str | None,
         workspace_state: dict[str, Any] | None = None,
+        task_completion: str | None = None,
+        completion_checks: list[dict[str, Any]] | None = None,
     ) -> Segment:
         """Fill in one open segment's end fields, exactly once.
 
@@ -260,6 +264,10 @@ class ThreadRecord(BaseModel):
             }
             if workspace_state is not None:
                 update["workspace_state"] = workspace_state
+            if task_completion is not None:
+                update["task_completion"] = task_completion
+            if completion_checks is not None:
+                update["completion_checks"] = completion_checks
             closed = existing.model_copy(update=update)
             self.segments[index] = closed
             self.updated_at = _utc_now_iso()

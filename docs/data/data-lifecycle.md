@@ -8,7 +8,7 @@ and what happens on failure. All paths are verified against source where cited.
 
 ### Creation
 A task originates from a caller (CLI, API, daemon, or coder agent tool).
-`ChiefOrchestrator.submit()` (`src/paa/agents/orchestrator.py:300`) mints a `CorrelationId`
+`ChiefOrchestrator.submit()` (`src/paa/agents/orchestrator.py:310`) mints a `CorrelationId`
 and writes `TASK_REQUESTED` then `TASK_QUEUED` to `system_state_ledger` before
 enqueuing to `queue_messages` (`StreamName.ORCHESTRATOR_CORE`). Submission is
 deliberately cheap and always succeeds so the request is durable before any
@@ -21,7 +21,7 @@ Each phase of `_hydrate` → `_plan` → `_check_policy` → `_execute_steps` �
 - `PLAN_COMPILED` carries `execution_steps` (array of step dicts; each may
   carry `command`, `required_permissions`, `path`, `risk_profile`,
   `always_human_gate` — passthrough keys preserved by `StrategicPlanner.
-  _normalise`, `reasoning.py:156`).
+  _normalise`, `reasoning.py:243`).
 - `POLICY_CLEARED` / `POLICY_BLOCKED` / `SECURITY_VIOLATION` carry `decision`
   and `reason`.
 - `EXECUTION_STARTED`/`COMPLETED`/`FAILED` carry `step_index`, `attempt`,
@@ -37,7 +37,7 @@ updated in the same transaction. `state_version` is per-correlation and dense;
 
 ### Retrieval
 `LedgerStore.read_correlation()` returns all events for a lineage ordered by
-`state_version` (`ledger/store.py:149`). `project()` (`ledger/replay.py:543`) folds them into
+`state_version` (`ledger/store.py:149`). `project()` (`ledger/replay.py:634`) folds them into
 a `TaskProjection`. `LedgerStore.head()` reads the head projection for status
 (`ledger/store.py:341`).
 
@@ -51,7 +51,7 @@ append-only. The only "mutation" of the head row is the upsert in
   skips `is_terminal = 1` rows (`ledger/store.py:353`).
 - `STATE_ROLLBACK_TRIGGERED` restores a workspace to a checkpoint manifest and
   resets `completed_steps` to steps before `restored_step_index`
-  (`ledger/replay.py:267`).
+  (`ledger/replay.py:326`).
 - `TASK_ABANDONED` closes a lineage that exceeded `max_delivery_attempts`
   (`recovery.py:1167`).
 - There is no explicit "delete a task" operation; ledger rows are append-only.
@@ -163,7 +163,7 @@ Hard guarantee: `allocated_tokens <= ceiling` (assertion, `gatherer.py:565`).
 
 ### Consumption
 Orchestrator `_hydrate()` reads `routing_directive`; on HARD_STOP it parks the
-task on `AWAITING_HUMAN_ATTESTATION` (`src/paa/agents/orchestrator.py:633`).
+task on `AWAITING_HUMAN_ATTESTATION` (`src/paa/agents/orchestrator.py:801`).
 
 ### Worker packet
 `WorkerContextBuilder.handle()` (`context_agents.py:529`) drops all narrative
@@ -181,7 +181,7 @@ which `WorkerCell.handle` carries into the sandbox step as the
 
 ### Creation
 `WorkerCell.handle()` runs a sandboxed command; `SandboxResult.stdout` becomes
-the `patch` in the step output (`reasoning.py:610`).
+the `patch` in the step output (`reasoning.py:678`).
 
 ### Validation
 `CriticValidatorAdapter` (`runtime.py:115`) adapts `DeterministicValidationEngine`
@@ -210,7 +210,7 @@ on `channel`+`external_id`) → row in `cold_lake_signals`; oversized payloads
 offloaded to CAS blobs (`cold_lake/blobs/<sha>/<sha>.zst`) with `cas://` stub.
 
 ### Consumption
-Daemon ingestion loop (`daemon.py:160`) → `MemoryCreator.run_batch()` claims
+Daemon ingestion loop (`daemon.py:182`) → `MemoryCreator.run_batch()` claims
 `unprocessed` signals → creates facts/entities → marks signals `processed`,
 `malformed`, or `quarantined`.
 
@@ -223,13 +223,13 @@ tracks `unprocessed`/`processing`/`processed`/`malformed`/`quarantined`
 
 ### Creation
 Orchestrator `submit()` enqueues `{correlation_id, goal}` to
-`StreamName.ORCHESTRATOR_CORE` (`src/paa/agents/orchestrator.py:334`). Recovery `_requeue()`
+`StreamName.ORCHESTRATOR_CORE` (`src/paa/agents/orchestrator.py:344`). Recovery `_requeue()`
 re-enqueues recovered lineages (`recovery.py:1333`).
 
 ### Consumption
 Daemon `_claim_and_run()` claims messages (`queue.claim`), runs each via
 `Runtime.run(cid)`, then `ack` on success or `nack` on failure
-(`daemon.py:137`).
+(`daemon.py:159`).
 
 ### Failure / dead letter
 `max_delivery_attempts` (default 3); exhausted messages go to
@@ -241,9 +241,12 @@ provided by ledger idempotency, not the queue.
 
 `Settings` is built once (`get_settings()`, `lru_cache`d, `config.py:527`).
 `.env` is read from CWD at construction; provider API keys resolved via
-`dotenv_value` without touching `os.environ` (`config.py:1653`). `PAA_HOME`
+`dotenv_value` without touching `os.environ` (`config.py:1767`). `PAA_HOME`
 changes require `reset_settings_cache()`. `ensure_directories()` creates all
-state directories (`config.py:1571-1575`).
+state directories (`config.py:1625-1629`).
+`dotenv_value` without touching `os.environ` (`config.py:1677`). `PAA_HOME`
+changes require `reset_settings_cache()`. `ensure_directories()` creates all
+state directories (`config.py:1667-1671`).
 
 ## 8. Summary of persistence boundaries
 

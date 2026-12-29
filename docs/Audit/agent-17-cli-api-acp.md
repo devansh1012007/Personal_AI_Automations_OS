@@ -58,7 +58,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 6. **Task surface**: submit (mandate explicit, PaaError→1, run outcome printed, **no exit on failed outcome** — F-17-04), run/status/ledger (hex-spelling coercion via `correlation_id_uuid`), rollback (0/1/2 contract, RollbackRefused→2), gate, recover (boot sweep, no prompt).
 7. **Memory/observe/record/thread/eval/improve/skills/attest/agent/pipeline CLI**: each command's flag surface, error paths and exit codes traced; `--env` reserved-key refusal in observe only (F-17-07); record verify total-over-input; thread PaaError→2; pipeline's seven one-shot runners + overlay honour-table + trace fallback; attest build/pr/verify incl. hostile-input flattening.
 8. **ACP server**: `serve()` read loop → `handle_message` routing (parse error −32700; non-object/pre-handshake −32600; session/new cwd validation + mcpServers shape check; prompt as task; fs read via jailed reader; unknown → −32601) → cancel notification mid-turn → EOF `_shutdown` (cancel, quiesce, end sessions `acp-eof`). Broken-pipe paths noted (F-17-13).
-9. **ACP client + CLI**: spawn in sandbox (`start_new_session`), futures table, read loop with fail-pending, permission mediation fail-closed (`_select_permission_option`), fs read journaling, version-pin refusal; CLI `acp.py:198-219` **lacks try/finally around `acp.close()`** (F-17-02).
+9. **ACP client + CLI**: spawn in sandbox (`start_new_session`), futures table, read loop with fail-pending, permission mediation fail-closed (`_select_permission_option`), fs read journaling, version-pin refusal; CLI `acp.py:202-223` **lacks try/finally around `acp.close()`** (F-17-02).
 10. **API**: `create_app` routes (health incl. panel fields, tasks submit/status/gate/correction, ledger, signals dedup, memory facts/search/signals/drain), `_admit` backpressure (essential never True — F-17-14), `_signal_repo` factory, `_parse_uuid` 400, error envelopes (`{"detail": str}` vs FastAPI 422 arrays).
 11. **docssite**: corpus → per-doc InlineLinker (citation queue semantics, embedded/inside-link/unresolved/declined/graph-gap classes) → retarget (corpus→site page, dir→tree, other→blob) → heading_ids → index/matrix generation → `run_gates` four checks → `__main__` doors.
 12. **Adversarial traces from the skill**: submit-while-daemon-runs (two runtimes on one SQLite file — unresolved concern), invalid-UTF-8 at the API (rejected at the JSON body layer; no crash found), ACP client vanishes mid-task (server EOF path clean; mid-stream broken pipe = F-17-13; client-front timeout = F-17-02).
@@ -84,22 +84,22 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: correctness / reliability
 - Component: cli/acp.py + acp/client.py
-- Location: src/paa/cli/acp.py:198-219 (`acp.close()` only on the success path, outside any try/finally); src/paa/acp/client.py:377-389 (`call()` raises `TimeoutError`, nothing torn down); src/paa/sandbox/subprocess_backend.py:871,1065 (`start_new_session=True` — the child is a detached session leader, so parent exit kills nothing).
+- Location: src/paa/cli/acp.py:198-219 (`acp.close()` only on the success path, outside any try/finally); src/paa/acp/client.py:430-458 (`call()` raises `TimeoutError`, nothing torn down); src/paa/sandbox/subprocess_backend.py:871,1065 (`start_new_session=True` — the child is a detached session leader, so parent exit kills nothing).
 - Root cause: the CLI's `_run()` has `finally: await runtime.close()` but the `AcpClient` (owning the SandboxSession) is not closed in that finally; `close()` is reached only when `initialize`/`new_session`/`prompt` all return.
 - Trigger: `paa acp client -- <agent> --prompt "…" --timeout 5` against any agent that takes longer than the budget (or whose pipe breaks mid-handshake).
 - Expected: the CLI tears the session down (whole-tree kill, the C5.2 contract ADR-0053 §5 relies on) before exiting nonzero.
-- Actual: the error is caught at acp.py:222-224, printed, exit 1 — and the external agent keeps running as an orphan, still consuming tokens/working in the workspace, unreachable and unmediated.
+- Actual: the error is caught at acp.py:226-228, printed, exit 1 — and the external agent keeps running as an orphan, still consuming tokens/working in the workspace, unreachable and unmediated.
 - Impact: a timed-out coding agent runs unattended with no supervision and no journal — precisely the scenario the mediation front exists to prevent; repeated attempts accumulate orphans.
 - Recommended fix: wrap `start…prompt` in try/except and `await acp.close()` in the `finally` before `runtime.close()`.
-- Missing test: a CLI-level test that a prompt timeout terminates the spawned fake agent process (tests/acp/test_client_mediation.py:162 covers `close()` kills the tree, but nothing covers the CLI error path that skips `close()`).
+- Missing test: a CLI-level test that a prompt timeout terminates the spawned fake agent process (tests/acp/test_client_mediation.py:163 covers `close()` kills the tree, but nothing covers the CLI error path that skips `close()`).
 
 ### [F-17-03] Invalid configuration crashes most commands with a traceback; the named refusal exists only on `serve` and `init`
 - Severity: Medium
 - Confidence: confirmed
 - Category: ux / consistency
 - Component: cli/main.py (doctor et al.) vs serve/init
-- Location: src/paa/cli/main.py:764-773 (`doctor` reaches settings through `_settings_or_refuse` at :772), src/paa/cli/main.py:1417-1432 (`_settings_or_refuse`, the only guard) and init_wizard.py:599-612; also unguarded at chat.py:155 (`_resolved_settings`), chat.py:219 (`resolve_theme_option`, the theme door), acp.py:120 (`Runtime.build`), src/paa/cli/mcp.py:141, eval.py:197, thread.py:131, skills.py:76 (`Runtime.build`).
-- Root cause: `Settings` raises `ValidationError` for bad `PAA_*` env/.env values (config.py:1555-1680 validators); only two of ~25 commands convert that into the named refusal + exit 1 the validators wrote.
+- Location: src/paa/cli/main.py:764-773 (`doctor` reaches settings through `_settings_or_refuse` at :772), src/paa/cli/main.py:1417-1432 (`_settings_or_refuse`, the only guard) and init_wizard.py:599-612; also unguarded at chat.py:155 (`_resolved_settings`), chat.py:219 (`resolve_theme_option`, the theme door), acp.py:124 (`Runtime.build`), src/paa/cli/mcp.py:141, eval.py:197, thread.py:131, skills.py:76 (`Runtime.build`).
+- Root cause: `Settings` raises `ValidationError` for bad `PAA_*` env/.env values (config.py:1571-1665 validators); only two of ~25 commands convert that into the named refusal + exit 1 the validators wrote.
 - Trigger: e.g. `PAA_API_HOST=0.0.0.0 paa doctor` or `PAA_POLICY__MODE=bogus paa chat`.
 - Expected: the doctor's own charter — test_doctor.py:126-140 states "the doctor's whole point is to survive a misconfigured deployment and describe it" — i.e. `invalid configuration: <field message>`, exit 1.
 - Actual: raw pydantic `ValidationError` traceback on stderr, exit 1, from the very command whose job is diagnosing misconfiguration. Same shape for chat/tui/mcp/eval/thread/skills/agent.
@@ -112,7 +112,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: consistency / correctness
 - Component: cli/main.py, cli/pipeline.py
-- Location: src/paa/cli/main.py:181-188 (submit prints yellow `phase:` + error, raises nothing), main.py:195-200 (run), src/paa/cli/pipeline.py:428-432 (task pipeline door); contrast src/paa/cli/record.py:263-264, observe.py:197-198, thread.py:199-201 (`0` only for a clean subject), and `TaskOutcome.ok` = `phase is COMMITTED` (src/paa/agents/orchestrator.py:214-215).
+- Location: src/paa/cli/main.py:181-188 (submit prints yellow `phase:` + error, raises nothing), main.py:195-200 (run), src/paa/cli/pipeline.py:428-432 (task pipeline door); contrast src/paa/cli/record.py:263-264, observe.py:197-198, thread.py:210-212 (`0` only for a clean subject), and `TaskOutcome.ok` = `phase is COMMITTED` (src/paa/agents/orchestrator.py:214-215).
 - Root cause: the task door treats "drove the task to a terminal state" as success; every evidence surface (observe/record/eval/thread) explicitly takes the opposite, documented rule — "exit 0 only for a clean exit; a crashed subject is a successful observation".
 - Trigger: `paa submit "…" && next-step` in a script, where the task ends FAILED/BLOCKED/AWAITING_HUMAN.
 - Expected: one convention. Either submit exits 1 on `not outcome.ok` (like record/observe/thread, whose docstrings state the rule) or the task door documents why its exit is the command's fate, not the subject's.
@@ -126,7 +126,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed (absence) / likely (damage)
 - Category: correctness / operations
 - Component: cli/main.py serve + daemon.py
-- Location: src/paa/cli/main.py:1149-1219 (serve: settings → bind → build → `daemon.start()` → uvicorn); src/paa/daemon.py:91-113 (start/stop — no lock, no pid file; repo-wide grep for pidfile/flock/lockf finds only `recorder/record.py:442` and Docker).
+- Location: src/paa/cli/main.py:1149-1219 (serve: settings → bind → build → `daemon.start()` → uvicorn); src/paa/daemon.py:112-134 (start/stop — no lock, no pid file; repo-wide grep for pidfile/flock/lockf finds only `recorder/record.py:442` and Docker).
 - Root cause: the daemon was written as an in-process component of one `paa serve`; the only accidental guard against two instances is uvicorn's port collision, which any change of `PAA_API_PORT`/`--port` bypasses.
 - Trigger: operator starts `paa serve` twice (second terminal, different port, or systemd + manual).
 - Expected: a second instance refuses with "already running (pid X)" or takes over via a lock, per the skill's daemon-lifecycle checklist.
@@ -140,7 +140,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: correctness / ux
 - Component: api/app.py
-- Location: src/paa/api/app.py:86-120 (`status="ok"` hardcoded at :83); src/paa/daemon.py:133-135 (a crashed loop logs `daemon.loop_crashed` and is restarted — nothing records it anywhere the API reads).
+- Location: src/paa/api/app.py:86-120 (`status="ok"` hardcoded at :83); src/paa/daemon.py:155-157 (a crashed loop logs `daemon.loop_crashed` and is restarted — nothing records it anywhere the API reads).
 - Root cause: health reports static backend type names and panel data; there is no channel from the daemon's supervision state into the response.
 - Trigger: dispatch loop crash-looping (e.g. queue backend down); queued tasks pile up while `/health` returns 200 ok with a rising `open_tasks`.
 - Expected: at minimum a `degraded` status or a `daemon` field when a supervised loop is failing.
@@ -154,7 +154,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: consistency / security (defense-in-depth)
 - Component: cli/observe.py vs cli/record.py
-- Location: src/paa/cli/observe.py:41-60 + 174–186 (`_RESERVED_CHILD_ENV` refuses PATH/LD_PRELOAD/… with exit 2); src/paa/cli/record.py:182-188 (parses `--env` with no reserved check); src/paa/recorder/core.py:250-251 (`env = child_env_for_run(...); env.update(child_env)` — user keys override the sandbox-built env).
+- Location: src/paa/cli/observe.py:41-60 + 174–186 (`_RESERVED_CHILD_ENV` refuses PATH/LD_PRELOAD/… with exit 2); src/paa/cli/record.py:182-188 (parses `--env` with no reserved check); src/paa/recorder/core.py:256-257 (`env = child_env_for_run(...); env.update(child_env)` — user keys override the sandbox-built env).
 - Root cause: the two wrap doors were written with different validation; the recorder's core does not re-impose the reserved set.
 - Trigger: `paa record run --env LD_PRELOAD=/tmp/x -- some-harness`.
 - Expected: the same refusal both surfaces describe ("the sandbox owns PATH, HOME, temp and loader variables").
@@ -168,7 +168,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: consistency
 - Component: cli (cross-command)
-- Location: refusal→2: thread.py:245-247,318–320,361–363,386–388; eval.py:73-75,132–159,192–194; improve.py:169-173,233–235; src/paa/cli/record.py:246-253,315-320,377-379; observe.py:197-204,201–203; attest.py:194-206,230–242; pipeline publish (main.py:2025-2032). refusal→1: main.py:268-270 (submit mandate), main.py:368-374 (ledger anomaly), skills.py:160-163; usage→1: coder.py:159-207 (unknown mode/modality/missing prompt — undocumented), src/paa/cli/pipeline.py:156-209 (`--set` errors→1 where `new` documents usage=2), chat.py:364-370 (--console/--plain conflict→2).
+- Location: refusal→2: thread.py:270-272,318–320,361–363,386–388; eval.py:73-75,132–159,192–194; improve.py:169-173,233–235; src/paa/cli/record.py:246-253,315-320,377-379; observe.py:197-204,201–203; attest.py:194-206,230–242; pipeline publish (main.py:2025-2032). refusal→1: main.py:268-270 (submit mandate), main.py:368-374 (ledger anomaly), skills.py:160-163; usage→1: coder.py:159-207 (unknown mode/modality/missing prompt — undocumented), src/paa/cli/pipeline.py:156-209 (`--set` errors→1 where `new` documents usage=2), chat.py:364-370 (--console/--plain conflict→2).
 - Root cause: each wave set its own local contract (some documented in docstrings and pinned by tests — rollback 0/1/2 in src/paa/cli/main.py:506-536; thread "observe/record rule" in thread.py:31-33), but no shared rule was ever stated for the whole CLI, and `paa agent` never states one.
 - Trigger: any script branching on exit codes across commands.
 - Expected: one stated convention (e.g. typer's 2=usage; 1=refused/failed subject) in the CLI's module docstring, honored everywhere.
@@ -232,11 +232,11 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: likely
 - Category: correctness / reliability
 - Component: acp/server.py
-- Location: src/paa/acp/server.py:374-411 (`on_delta` runs inside the turn's try; a `BrokenPipeError` from `_send` is caught by `except Exception` at :400, whose handler calls `_answer`→`_send` again — re-raising out of the task); :448–472 (`quiesce()` awaits tasks unguarded; `_shutdown` runs `quiesce` before the `end_session` loop, so a raising task aborts teardown mid-way and the remaining sessions never get `CHAT_SESSION_ENDED acp-eof` rows).
+- Location: src/paa/acp/server.py:395-425 (`on_delta` runs inside the turn's try; a `BrokenPipeError` from `_send` is caught by `except Exception` at :400, whose handler calls `_answer`→`_send` again — re-raising out of the task); :448–472 (`quiesce()` awaits tasks unguarded; `_shutdown` runs `quiesce` before the `end_session` loop, so a raising task aborts teardown mid-way and the remaining sessions never get `CHAT_SESSION_ENDED acp-eof` rows).
 - Trigger: the editor closes the pipe while a turn is streaming (the skill's "client vanishes mid-task").
 - Expected: best-effort, total teardown — cancel turns, end every session, then die quietly.
-- Actual: cleanup is best-effort *up to the first write failure*; subsequent sessions' end rows are skipped and the CLI exits with a traceback (runtime.close() still runs via cli/acp.py:112-113).
-- Impact: ledger says sessions are live after the client is gone; recovery tolerates it, but the "EOF … so the ledger says what the wire did" contract (src/paa/acp/server.py:56-59) leaks.
+- Actual: cleanup is best-effort *up to the first write failure*; subsequent sessions' end rows are skipped and the CLI exits with a traceback (runtime.close() still runs via cli/acp.py:116-117).
+- Impact: ledger says sessions are live after the client is gone; recovery tolerates it, but the "EOF … so the ledger says what the wire did" contract (src/paa/acp/server.py:62-65) leaks.
 - Recommended fix: guard `quiesce` per-task and the `end_session` loop per-session (it already wraps `end_session` in try/except — the hole is `quiesce` itself and the double-`_send` in the handler).
 - Missing test: a fake client that closes stdout mid-stream while a turn is in flight, asserting the exit path completes session-end rows.
 
@@ -258,7 +258,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: security / ux
 - Component: cli/main.py + api
-- Location: src/paa/cli/main.py:774-777 (serving banner, no warning), config.py:1422-1437 (escape hatch documented for containers), docs/interfaces/api-reference.md:198-210 ("Authentication: None … by design (single-user, loopback)").
+- Location: src/paa/cli/main.py:774-777 (serving banner, no warning), config.py:1531-1546 (escape hatch documented for containers), docs/interfaces/api-reference.md:169-181 ("Authentication: None … by design (single-user, loopback)").
 - Trigger: `PAA_ALLOW_NON_LOOPBACK=1 paa serve` (the documented container topology).
 - Expected: the posture is a documented trade-off — but the one state in which the no-auth API is network-reachable deserves an explicit warning line at startup.
 - Actual: the banner prints the same "paa serving on http://…" regardless; nothing notes that every route (submit, run-to-completion, memory write via drain, ledger read) is now unauthenticated.
@@ -298,7 +298,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Component: cli/main.py
 - Location: src/paa/cli/main.py:280-496 (rollback acts immediately; its safety is the journal + idempotency stated at :280–293).
 - Trigger: the skill's destructive-ops checklist (recover/drain/prune/rollback).
-- Expected: for the one command whose whole job is settling effects, a `--dry-run` (report what would settle) costs little and matches the daemon's own preview-then-delete discipline (daemon.py:381-412).
+- Expected: for the one command whose whole job is settling effects, a `--dry-run` (report what would settle) costs little and matches the daemon's own preview-then-delete discipline (daemon.py:403).
 - Actual: recover/drain/prune answers are fine (recover re-runs the standard boot sweep; drain is claim-based; prune is daemon-only with a preview-first tick), but rollback has no preview.
 - Recommended fix: add `--dry-run` reusing the refusal-style reporting.
 - Missing test: n/a (enhancement).

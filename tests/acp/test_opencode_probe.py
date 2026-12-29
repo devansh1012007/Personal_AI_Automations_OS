@@ -52,7 +52,7 @@ def test_a_mismatched_banner_is_not_copied_into_the_refusal(
     This is the refusal every operator of a wrong-version build actually
     hits, so the sentinel guard the unparseable refusal got covers it too.
     """
-    banner = f"{SENTINEL} opencode v2.4.4"
+    banner = f"{SENTINEL} opencode v3.0.0"
     _fake_opencode(tmp_path / "bin", banner)
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
 

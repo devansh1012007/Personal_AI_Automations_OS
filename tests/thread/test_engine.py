@@ -297,6 +297,85 @@ class TestTheRecordedStory:
         assert ended.event_type is EventType.THREAD_SEGMENT_ENDED
         assert ended.payload["record_run_dir"] == str(outcome.record_run_dir)
 
+        # Issue #415: mcp-servers.json lands inside the run dir (never the
+        # workspace) and names this exact run's record proxy command.
+        cfg_path = outcome.record_run_dir / "mcp-servers.json"
+        assert cfg_path.is_file()
+        assert not (workspace / "mcp-servers.json").exists()
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        server = cfg["mcpServers"]["paa-record"]
+        assert server["args"][-4:] == [
+            "record",
+            "proxy",
+            "--run-dir",
+            str(outcome.record_run_dir),
+        ]
+        # Non-opencode harnesses must not receive opencode-mcp.json.
+        assert not (outcome.record_run_dir / "opencode-mcp.json").exists()
+
+    async def test_recorded_opencode_segment_writes_opencode_mcp_config(
+        self, engine: ThreadEngine, workspace: Path,
+        policy: PolicySettings, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Issue #415: ``opencode`` under ``--record`` writes ``opencode-mcp.json``
+        into the run dir (never the workspace) with the unbuffered proxy argv."""
+        import sys
+
+        from paa.thread import harness as harness_module
+        from paa.thread.harness import (
+            BindingContext,
+            HarnessBinding,
+            _fake_argv,
+            _opencode_env,
+        )
+
+        captured_env: list[dict[str, str]] = []
+
+        def _fake_opencode_env(ctx: BindingContext) -> dict[str, str]:
+            env = _opencode_env(ctx)
+            captured_env.append(env)
+            return env
+
+        fake_opencode = HarnessBinding(
+            name="opencode",
+            description="offline fake standing in for opencode",
+            argv_factory=lambda ctx: _fake_argv("fake-alpha"),
+            env_factory=_fake_opencode_env,
+            host_path_argv=True,
+            verified=True,
+        )
+        # #301 resolves the binding twice — the engine's preflight and the
+        # shared ``HarnessRunner.prepare``, each through ``paa.thread.harness``'s
+        # own ``get_binding`` — so the fake is registered in the registry both
+        # read, not patched onto the engine module's name alone.
+        monkeypatch.setitem(harness_module._REGISTRY, "opencode", fake_opencode)
+
+        record = await engine.create_thread(
+            title="recorded opencode stint",
+            workspace=workspace,
+            policy=policy,
+            default_harness="opencode",
+        )
+        outcome = await engine.run_segment(record.id, record=True, timeout_s=60)
+        assert outcome.exit_code == 0
+        assert outcome.record_run_dir is not None
+
+        oc_path = outcome.record_run_dir / "opencode-mcp.json"
+        assert oc_path.is_file()
+        assert not (workspace / "opencode-mcp.json").exists()
+        oc_cfg = json.loads(oc_path.read_text(encoding="utf-8"))
+        oc_server = oc_cfg["mcp"]["paa-record"]
+        assert oc_server["enabled"] is True
+        assert oc_server["command"][0] == sys.executable
+        assert oc_server["command"][1] == "-u"
+        assert oc_server["command"][-4:] == [
+            "record",
+            "proxy",
+            "--run-dir",
+            str(outcome.record_run_dir),
+        ]
+        assert captured_env[-1]["OPENCODE_CONFIG"] == str(oc_path)
+
     async def test_a_plain_segment_names_its_lesser_evidence_honestly(
         self, engine: ThreadEngine, ledger: LedgerStore, workspace: Path,
         policy: PolicySettings,
@@ -309,6 +388,7 @@ class TestTheRecordedStory:
         )
         outcome = await engine.run_segment(record.id)
         assert outcome.record_run_dir is None
+        assert not (workspace / "mcp-servers.json").exists()
         events = await ledger.read_correlation(record.correlation_id())
         assert events[-1].payload["record_run_dir"] is None
 

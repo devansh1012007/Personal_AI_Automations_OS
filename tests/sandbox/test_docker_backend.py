@@ -556,6 +556,268 @@ async def test_the_health_check_refuses_a_daemon_without_the_image(
     assert await sb.healthcheck() is True
 
 
+async def test_healthcheck_retries_transient_image_probe_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transient image-inspect failure (``None``) is retried once and succeeds."""
+    sb = DockerSandbox(SandboxSettings())
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/docker")
+    inspect_calls = 0
+
+    async def transient_inspect(*args: object, **_kwargs: object) -> _FakeProc:
+        nonlocal inspect_calls
+        if "version" in args:
+            return _FakeProc(b"29.9.0")
+        if "image" in args and "inspect" in args:
+            if "--format" in args:
+                return _FakeProc(b"paa\n")
+            inspect_calls += 1
+            if inspect_calls == 1:
+                raise OSError("transient inspect failure")
+            return _FakeProc(b"{}", returncode=0)
+        return _FakeProc(b"{}")
+
+    monkeypatch.setattr(sb, "_exec", transient_inspect)
+    with structlog.testing.capture_logs() as captured:
+        assert await sb.healthcheck() is True
+
+    assert inspect_calls == 2
+    assert sb._healthy is True
+    assert not [e for e in captured if e.get("event") == "sandbox.docker.image_probe_failed"]
+    assert not [e for e in captured if e.get("event") == "sandbox.docker.unavailable"]
+
+
+async def test_healthcheck_persistent_image_probe_failure_not_cached_and_logs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Persistent ``None`` logs indeterminate warning and does not cache healthy forever."""
+    sb = DockerSandbox(SandboxSettings())
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/docker")
+    inspect_calls = 0
+    fail_inspect = True
+
+    async def flaky_daemon(*args: object, **_kwargs: object) -> _FakeProc:
+        nonlocal inspect_calls
+        if "version" in args:
+            return _FakeProc(b"29.9.0")
+        if "image" in args and "inspect" in args:
+            if "--format" in args:
+                return _FakeProc(b"paa\n")
+            inspect_calls += 1
+            if fail_inspect:
+                raise OSError("inspect client could not be spawned")
+            return _FakeProc(b"No such image", returncode=1)
+        return _FakeProc(b"{}")
+
+    monkeypatch.setattr(sb, "_exec", flaky_daemon)
+
+    with structlog.testing.capture_logs() as captured:
+        assert await sb.healthcheck() is True
+
+    assert inspect_calls == 2
+    assert sb._healthy is None
+    assert sb._image_present_at is None
+    assert sb._image_present_value is None
+    assert sb._indeterminate_until is not None
+    probe_warnings = [
+        e for e in captured if e.get("event") == "sandbox.docker.image_probe_failed"
+    ]
+    assert probe_warnings, captured
+    assert probe_warnings[0]["image"] == sb._image
+    assert probe_warnings[0]["timed_out"] is False
+    assert "indeterminate" in probe_warnings[0]["reason"]
+    assert not [e for e in captured if e.get("event") == "sandbox.docker.unavailable"]
+
+    # During the short indeterminate cooldown, repeated calls do not storm the daemon.
+    fail_inspect = False
+    assert await sb.healthcheck() is True
+    assert inspect_calls == 2
+
+    # Once the cooldown expires, healthcheck() MUST re-probe rather than trust a cached True.
+    sb._indeterminate_until = time.monotonic() - 1.0
+    with structlog.testing.capture_logs() as captured_next:
+        assert await sb.healthcheck() is False
+
+    assert inspect_calls == 3
+    assert sb._healthy is False
+    assert sb._indeterminate_until is None
+    unavailable = [e for e in captured_next if e.get("event") == "sandbox.docker.unavailable"]
+    assert unavailable, captured_next
+
+
+async def test_healthcheck_does_not_retry_timed_out_image_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A timed-out image inspect is NOT retried (avoids doubling the 20s probe budget)."""
+    sb = DockerSandbox(SandboxSettings())
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/docker")
+    monkeypatch.setattr(docker_backend, "_HEALTHCHECK_TIMEOUT_SECONDS", 0.01)
+    inspect_calls = 0
+
+    async def slow_inspect(*args: object, **_kwargs: object) -> Any:
+        nonlocal inspect_calls
+        if "version" in args:
+            return _FakeProc(b"29.9.0")
+        if "image" in args and "inspect" in args:
+            if "--format" in args:
+                return _FakeProc(b"paa\n")
+            inspect_calls += 1
+            return _SlowProc()
+        return _FakeProc(b"{}")
+
+    monkeypatch.setattr(sb, "_exec", slow_inspect)
+
+    with structlog.testing.capture_logs() as captured:
+        assert await sb.healthcheck() is True
+
+    assert inspect_calls == 1
+    assert sb._healthy is None
+    assert sb._image_present_at is None
+    assert sb._image_present_value is None
+    assert sb._indeterminate_until is not None
+    probe_warnings = [
+        e for e in captured if e.get("event") == "sandbox.docker.image_probe_failed"
+    ]
+    assert probe_warnings, captured
+    assert probe_warnings[0]["timed_out"] is True
+    assert "indeterminate" in probe_warnings[0]["reason"]
+
+
+async def test_healthcheck_timed_out_probe_cooldown_covers_the_probe_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cooldown after a timed-out probe is at least the budget it just spent.
+
+    A probe that timed out has already blocked for ``_HEALTHCHECK_TIMEOUT_SECONDS``.
+    Re-asking it after the short fast-failure cooldown would make the steady state
+    on a wedged daemon "20 s stall, 5 s of cheap ``True``, 20 s stall", so the
+    deadline must sit at least one probe budget out. A fast failure keeps the
+    short cooldown, so a blip still recovers promptly.
+    """
+    sb = DockerSandbox(SandboxSettings())
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/docker")
+
+    async def answering_daemon(*args: object, **_kwargs: object) -> _FakeProc:
+        if "version" in args:
+            return _FakeProc(b"29.9.0")
+        return _FakeProc(b"{}")
+
+    async def timed_out_presence() -> tuple[None, bool]:
+        return None, True
+
+    monkeypatch.setattr(sb, "_exec", answering_daemon)
+    monkeypatch.setattr(sb, "_image_present_outcome", timed_out_presence)
+    before = time.monotonic()
+    assert await sb.healthcheck() is True
+    after = time.monotonic()
+    assert sb._healthy is None
+    assert sb._indeterminate_until is not None
+    # The stamp is taken after the probe answers, and covers the whole budget.
+    assert before + docker_backend._HEALTHCHECK_TIMEOUT_SECONDS <= sb._indeterminate_until
+    assert sb._indeterminate_until <= after + max(
+        docker_backend._IMAGE_PROBE_INDETERMINATE_COOLDOWN_SECONDS,
+        docker_backend._HEALTHCHECK_TIMEOUT_SECONDS,
+    )
+    # The next call inside that window does not re-probe.
+    async def must_not_be_asked() -> tuple[None, bool]:
+        raise AssertionError("the presence probe must not re-run inside the cooldown")
+
+    monkeypatch.setattr(sb, "_image_present_outcome", must_not_be_asked)
+    assert await sb.healthcheck() is True
+
+    # A fast failure keeps the short cooldown.
+    fast = DockerSandbox(SandboxSettings())
+    monkeypatch.setattr(fast, "_exec", answering_daemon)
+
+    async def fast_failure() -> tuple[None, bool]:
+        return None, False
+
+    monkeypatch.setattr(fast, "_image_present_outcome", fast_failure)
+    before = time.monotonic()
+    assert await fast.healthcheck() is True
+    after = time.monotonic()
+    assert fast._indeterminate_until is not None
+    short = docker_backend._IMAGE_PROBE_INDETERMINATE_COOLDOWN_SECONDS
+    assert before + short <= fast._indeterminate_until <= after + short
+    assert fast._indeterminate_until - after < docker_backend._HEALTHCHECK_TIMEOUT_SECONDS
+
+
+async def test_healthcheck_indeterminate_result_does_not_un_refuse_a_determinate_absence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An indeterminate probe must not overwrite a concurrent determinate refusal.
+
+    ``DockerSandbox`` is shared by concurrent callers, so two healthchecks can be
+    in flight at once. If one reaches a determinate ``False`` while the other's
+    image probes both fail, the second must neither reset ``_healthy`` to ``None``
+    nor arm a cooldown that would answer ``True`` for a backend just refused.
+    """
+    sb = DockerSandbox(SandboxSettings())
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/docker")
+
+    async def answering_daemon(*args: object, **_kwargs: object) -> _FakeProc:
+        if "version" in args:
+            return _FakeProc(b"29.9.0")
+        return _FakeProc(b"{}")
+
+    probes = 0
+
+    async def indeterminate_after_a_concurrent_refusal() -> tuple[None, bool]:
+        nonlocal probes
+        probes += 1
+        if probes == 1:
+            # While this probe awaited, a concurrent healthcheck found the image
+            # absent and latched it the way a determinate answer always is: the
+            # verdict and its TTL stamp together.
+            sb._healthy = False
+            sb._healthy_checked_at = time.monotonic()
+            sb._indeterminate_until = None
+        return None, False
+
+    monkeypatch.setattr(sb, "_exec", answering_daemon)
+    monkeypatch.setattr(sb, "_image_present_outcome", indeterminate_after_a_concurrent_refusal)
+    with structlog.testing.capture_logs() as captured:
+        assert await sb.healthcheck() is False
+    # A fast failure is still retried once; the refusal survives both answers,
+    # and it keeps the concurrent caller's stamp rather than acquiring one of its own.
+    assert probes == 2
+    assert sb._healthy is False
+    assert sb._indeterminate_until is None
+    assert sb._healthy_checked_at is not None
+    probe_warnings = [
+        e for e in captured if e.get("event") == "sandbox.docker.image_probe_failed"
+    ]
+    assert probe_warnings, captured
+
+    # The refusal stands on the next call — within its negative TTL it is the
+    # cached answer, not a re-probe — and no cooldown window ever answers True.
+    async def must_not_be_asked() -> tuple[None, bool]:
+        raise AssertionError("a determinate refusal must not be re-probed")
+
+    monkeypatch.setattr(sb, "_image_present_outcome", must_not_be_asked)
+    assert await sb.healthcheck() is False
+    assert sb._indeterminate_until is None
+
+
+async def test_image_present_failure_does_not_clobber_newer_cache_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed probe must not wipe a newer determinate result written concurrently."""
+    sb = DockerSandbox(SandboxSettings())
+    newer_ts = time.monotonic()
+
+    async def failing_that_races(*_args: object, **_kwargs: object) -> _FakeProc:
+        # Simulate another coroutine completing with a determinate True while we waited.
+        sb._image_present_at = newer_ts
+        sb._image_present_value = True
+        raise OSError("late inspect failure")
+
+    monkeypatch.setattr(sb, "_exec", failing_that_races)
+    assert await sb._image_present() is None
+    assert sb._image_present_at == newer_ts
+    assert sb._image_present_value is True
+
+
 async def test_the_doctor_still_says_reachable_when_the_health_check_says_no(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2319,12 +2581,14 @@ async def test_healthcheck_caches_negative_then_recovers_after_ttl(
         probe_calls += 1
         return answer
 
-    async def fake_image_present() -> bool:
-        return True
+    async def fake_presence_outcome() -> tuple[bool | None, bool]:
+        # The seam ``healthcheck`` asks since #510: the presence answer, and
+        # whether the probe had to be told it timed out.
+        return True, False
 
     monkeypatch.setattr(docker_backend.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(sb, "_probe", fake_probe)
-    monkeypatch.setattr(sb, "_image_present", fake_image_present)
+    monkeypatch.setattr(sb, "_image_present_outcome", fake_presence_outcome)
 
     assert await sb.healthcheck() is False
     assert probe_calls == 1
@@ -2355,12 +2619,12 @@ async def test_healthcheck_caches_positive_within_ttl_then_reprobes(
         probe_calls += 1
         return answer
 
-    async def fake_image_present() -> bool:
-        return True
+    async def fake_presence_outcome() -> tuple[bool | None, bool]:
+        return True, False
 
     monkeypatch.setattr(docker_backend.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(sb, "_probe", fake_probe)
-    monkeypatch.setattr(sb, "_image_present", fake_image_present)
+    monkeypatch.setattr(sb, "_image_present_outcome", fake_presence_outcome)
 
     assert await sb.healthcheck() is True
     assert probe_calls == 1
@@ -2422,16 +2686,182 @@ async def test_healthcheck_ttl_is_stamped_when_the_probe_answers(
         clock[0] += docker_backend._HEALTHCHECK_TIMEOUT_SECONDS
         return True
 
-    async def slow_image_present() -> bool:
+    async def slow_presence_outcome() -> tuple[bool | None, bool]:
         clock[0] += docker_backend._HEALTHCHECK_TIMEOUT_SECONDS
-        return True
+        return True, False
 
     monkeypatch.setattr(sb, "_probe", slow_ok_probe)
-    monkeypatch.setattr(sb, "_image_present", slow_image_present)
+    monkeypatch.setattr(sb, "_image_present_outcome", slow_presence_outcome)
     sb._healthy = None
     sb._healthy_checked_at = None
     started_at = clock[0]
     assert await sb.healthcheck() is True
     assert sb._healthy_checked_at == started_at + 2 * docker_backend._HEALTHCHECK_TIMEOUT_SECONDS
     assert sb._healthy_checked_at == clock[0]
+
+
+async def test_image_presence_ttl_is_stamped_when_the_probe_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The image-presence cache keeps its full TTL after a slow probe.
+
+    ``healthcheck`` re-asks the daemon every negative TTL but takes the image
+    answer from this cache; a stamp taken *before* a probe that ran most of
+    its budget would already be spent when the answer landed, and the very
+    next ``healthcheck`` would stall on a second ``docker image inspect``
+    instead of reusing the first.
+    """
+    sb = DockerSandbox(SandboxSettings())
+    clock = [400.0]
+    probe_calls = 0
+
+    async def slow_exists(kind: str, name: str) -> tuple[bool | None, bool]:
+        # the probe answers, but only after running its whole budget
+        nonlocal probe_calls
+        probe_calls += 1
+        clock[0] += docker_backend._HEALTHCHECK_TIMEOUT_SECONDS
+        return True, False
+
+    monkeypatch.setattr(docker_backend.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(sb, "_exists_outcome", slow_exists)
+
+    started_at = clock[0]
+    assert await sb._image_present() is True
+    # Stamped at the answer, one probe budget after the call began.
+    assert sb._image_present_at == started_at + docker_backend._HEALTHCHECK_TIMEOUT_SECONDS
+    assert sb._image_present_at == clock[0]
+
+    # The cached answer lasts the whole TTL, counted from the answer.
+    clock[0] += docker_backend._IMAGE_PRESENCE_TTL_SECONDS - 1.0
+    assert await sb._image_present() is True
+    assert probe_calls == 1
+
+    # ...and the daemon is asked again once that window has passed.
+    clock[0] += 1.0
+    assert await sb._image_present() is True
+    assert probe_calls == 2
+
+
+# ---------------------------------------------------------------------------
+# where the TTL meets the indeterminate-probe cooldown (PR #525 x PR #510)
+# ---------------------------------------------------------------------------
+
+
+async def test_an_expired_refusal_does_not_block_the_indeterminate_cooldown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An expired determinate answer is dropped, so an indeterminate re-probe is treated as fresh.
+
+    A determinate answer stands only for its TTL. Past it, the re-probe's
+    result is the newest fact — even when that result is "could not tell". If
+    the expired refusal were kept, an indeterminate re-probe would return it
+    *without* arming a cooldown, and every ``run()`` would stall a full
+    probe budget against a daemon that hangs: the "20 s stall" the cooldown
+    exists to break, with no cheap ``True`` in between.
+    """
+    sb = DockerSandbox(SandboxSettings())
+    clock = [400.0]
+    probe_calls = 0
+
+    async def answering_probe() -> bool:
+        nonlocal probe_calls
+        probe_calls += 1
+        return True
+
+    async def image_absent() -> tuple[bool | None, bool]:
+        return False, False
+
+    async def timed_out_presence() -> tuple[None, bool]:
+        return None, True
+
+    monkeypatch.setattr(docker_backend.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(sb, "_probe", answering_probe)
+    monkeypatch.setattr(sb, "_image_present_outcome", image_absent)
+    assert await sb.healthcheck() is False
+    assert probe_calls == 1
+    assert sb._healthy is False
+
+    # The refusal is honoured for its whole negative TTL, with no re-probe.
+    clock[0] += docker_backend._HEALTHCHECK_NEGATIVE_TTL_SECONDS - 1.0
+    assert await sb.healthcheck() is False
+    assert probe_calls == 1
+
+    # Past it, the daemon that answered a moment ago now hangs on the image
+    # inspect. The re-probe is indeterminate, and the cooldown is armed as a
+    # first-ever indeterminate probe would be: never shorter than the budget
+    # a timed-out probe has already spent.
+    monkeypatch.setattr(sb, "_image_present_outcome", timed_out_presence)
+    clock[0] += 1.0
+    started_at = clock[0]
+    assert await sb.healthcheck() is True
+    assert probe_calls == 2
+    assert sb._healthy is None
+    assert sb._healthy_checked_at is None
+    assert sb._indeterminate_until == started_at + docker_backend._HEALTHCHECK_TIMEOUT_SECONDS
+
+    # Inside the cooldown the stale refusal does not come back and nothing is re-asked.
+    async def must_not_be_asked() -> tuple[None, bool]:
+        raise AssertionError("the presence probe must not re-run inside the cooldown")
+
+    monkeypatch.setattr(sb, "_image_present_outcome", must_not_be_asked)
+    clock[0] += docker_backend._IMAGE_PROBE_INDETERMINATE_COOLDOWN_SECONDS
+    assert await sb.healthcheck() is True
+    assert probe_calls == 2
+    assert sb._healthy is None
+
+    # A determinate answer ends the cooldown: the daemon came back with the image.
+    async def image_present() -> tuple[bool | None, bool]:
+        return True, False
+
+    monkeypatch.setattr(sb, "_image_present_outcome", image_present)
+    clock[0] = sb._indeterminate_until
+    assert await sb.healthcheck() is True
+    assert probe_calls == 3
+    assert sb._healthy is True
+    assert sb._indeterminate_until is None
+
+
+async def test_an_expired_positive_answer_is_not_left_latched_beside_a_failed_reprobe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An expired ``_healthy=True`` is dropped too: a failed re-probe is not cached as healthy.
+
+    The TTL side of the merged contract (PR #525) and the "never cache healthy
+    on a failed probe" side (PR #510) meet on a latched ``True``: once its TTL
+    runs out and the re-probe fails, the answer must be ``None`` under a short
+    cooldown — not the old ``True`` kept warm, and not a fresh ``True`` latched.
+    """
+    sb = DockerSandbox(SandboxSettings())
+    clock = [500.0]
+
+    async def answering_probe() -> bool:
+        return True
+
+    async def fast_failure() -> tuple[None, bool]:
+        return None, False
+
+    monkeypatch.setattr(docker_backend.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(sb, "_probe", answering_probe)
+    monkeypatch.setattr(sb, "_image_present_outcome", fast_failure)
+    monkeypatch.setattr(sb, "_healthy", True)
+    monkeypatch.setattr(sb, "_healthy_checked_at", clock[0])
+
+    # Inside its TTL the latched True is reused; the failing probe is never asked.
+    assert await sb.healthcheck() is True
+    assert sb._healthy is True
+    assert sb._indeterminate_until is None
+
+    # Past it, the fast failure is retried once (so twice in all) and the
+    # latched True is dropped in favour of the short, fast-failure cooldown.
+    clock[0] += docker_backend._HEALTHCHECK_TTL_SECONDS
+    with structlog.testing.capture_logs() as captured:
+        assert await sb.healthcheck() is True
+    assert sb._healthy is None
+    assert sb._healthy_checked_at is None
+    cooldown = docker_backend._IMAGE_PROBE_INDETERMINATE_COOLDOWN_SECONDS
+    assert sb._indeterminate_until == clock[0] + cooldown
+    assert cooldown < docker_backend._HEALTHCHECK_TIMEOUT_SECONDS
+    failed = [e for e in captured if e.get("event") == "sandbox.docker.image_probe_failed"]
+    assert failed and failed[0]["timed_out"] is False
+    assert not [e for e in captured if e.get("event") == "sandbox.docker.unavailable"]
 
