@@ -15,17 +15,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from paa.models.base import redact
 
 __all__ = [
     "AcpSessionBinding",
+    "AcpSessionClient",
     "AcpTranscriptEntry",
     "AcpTranscriptEvidenceStore",
     "AcpTurnEvidence",
@@ -34,6 +36,42 @@ __all__ = [
 
 _DEFAULT_MAX_CHUNK_CHARS = 2_000
 _DEFAULT_MAX_TURN_CHARS = 32_000
+
+
+_SAFE_CORRELATION_ID = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _correlation_dir(correlation_id: str | uuid.UUID) -> str:
+    """The on-disk id of a lineage: one bare path segment, never a path.
+
+    ``correlation_id`` is typed ``str | UUID`` and lands in a filesystem path, so a
+    ``str`` holding ``../..`` would file one lineage's evidence under another
+    directory, outside ``<home>/threads``. Refused, not sanitised: a sanitised id
+    silently files the evidence under a name that is nobody's.
+    """
+    cid = str(correlation_id)
+    if not _SAFE_CORRELATION_ID.fullmatch(cid):
+        raise ValueError(f"correlation_id must be a bare id, not a path: {cid!r}")
+    return cid
+
+
+class AcpSessionClient(Protocol):
+    """The slice of :class:`~paa.acp.client.AcpClient` a persistent session drives."""
+
+    async def new_session(self, *, timeout_seconds: float = 10.0) -> str: ...
+
+    async def load_session(
+        self, session_id: str, *, timeout_seconds: float = 10.0
+    ) -> str: ...
+
+    async def prompt(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        on_update: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        timeout_seconds: float = 60.0,
+    ) -> str: ...
 
 
 def _utc_now_iso() -> str:
@@ -163,11 +201,11 @@ class AcpTranscriptEvidenceStore:
         self._home = Path(home)
 
     def _sessions_file(self, correlation_id: str | uuid.UUID) -> Path:
-        cid = str(correlation_id)
+        cid = _correlation_dir(correlation_id)
         return self._home / "threads" / "acp_sessions" / f"{cid}.json"
 
     def transcript_path(self, correlation_id: str | uuid.UUID, session_id: str) -> Path:
-        cid = str(correlation_id)
+        cid = _correlation_dir(correlation_id)
         safe_sid = "".join(c if c.isalnum() or c in ("-", "_", ".") else "_" for c in session_id)
         return self._home / "threads" / "acp_transcripts" / cid / f"{safe_sid}.jsonl"
 
@@ -350,7 +388,8 @@ class AcpTranscriptEvidenceStore:
                 truncated = True
                 return
             if len(clean) > remaining:
-                clean = clean[: max(1, remaining - 1)] + "…"
+                # ``max(1, ...)`` let a final 1-char entry overshoot the turn bound.
+                clean = clean[: remaining - 1] + "…"
                 truncated = True
             total_chars += len(clean)
             entries.append(
@@ -409,7 +448,7 @@ class AcpTranscriptEvidenceStore:
             if p.is_file():
                 paths.append(p)
         else:
-            tdir = self._home / "threads" / "acp_transcripts" / cid
+            tdir = self._home / "threads" / "acp_transcripts" / _correlation_dir(cid)
             if tdir.is_dir():
                 paths.extend(sorted(tdir.glob("*.jsonl")))
 
@@ -430,7 +469,7 @@ class PersistentAcpSession:
     def __init__(
         self,
         *,
-        client: Any,
+        client: AcpSessionClient,
         store: AcpTranscriptEvidenceStore,
         correlation_id: str | uuid.UUID,
         harness: str,
@@ -456,11 +495,11 @@ class PersistentAcpSession:
 
     async def open(self, *, timeout_seconds: float = 10.0) -> AcpSessionBinding:
         """Open a new ACP session or load an existing one and bind it to the lineage."""
-        if self._session_id is not None and hasattr(self._client, "load_session"):
+        if self._session_id is not None:
             self._session_id = await self._client.load_session(
                 self._session_id, timeout_seconds=timeout_seconds
             )
-        elif self._session_id is None:
+        else:
             self._session_id = await self._client.new_session(timeout_seconds=timeout_seconds)
         return self._store.bind_session(
             correlation_id=self._correlation_id,
