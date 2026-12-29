@@ -181,7 +181,7 @@ paa recover / Daemon.start → Runtime.boot_recovery()
 ### Chain E: Coder agent tool call
 
 ```
-paa agent "prompt" (cli/coder.py:45:44)
+paa agent "prompt" (cli/coder.py:45)
   → CoderAgent.build() (coder/agent.py:115) → Runtime.build()
     → AgentLoop.run() (loop.py:142)
       → RouterToolCallingModel.propose() (model_adapter.py:161)

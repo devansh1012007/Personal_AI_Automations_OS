@@ -111,7 +111,7 @@ on budget exhausted: raise PaaError → EXECUTION_FAILED (terminal)
 
 `EXECUTION_COMPLETED` fires **per step**, not per task; phase stays `EXECUTING`
 until all steps done (`ledger/replay.py:240`, ADR-0010). Re-project after each step
-(`src/paa/pipelines/builtin.py:1395:1390`).
+(`src/paa/pipelines/builtin.py:1395`).
 
 ### 7. Commit — terminal
 

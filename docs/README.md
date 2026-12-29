@@ -56,7 +56,7 @@ Primary entry points:
 * `paa attest build` / `paa verify` — the attested change bundle and its offline verifier (H3.1): mandate, diff, commands, tests, approvals, hash chain, Ed25519 signature (`src/paa/cli/attest.py:124`)
 * `paa chat` — the chat surface: TUI, or `--plain` (`src/paa/cli/chat.py:334`)
 * `paa mcp serve` — the stdio MCP server (`src/paa/cli/mcp.py:152`)
-* `paa agent "prompt"` — tool-using coder loop (`src/paa/cli/coder.py:91:89`)
+* `paa agent "prompt"` — tool-using coder loop (`src/paa/cli/coder.py:91`)
 
 The composition root is `Runtime.build()` (`src/paa/runtime.py:1453`).
 

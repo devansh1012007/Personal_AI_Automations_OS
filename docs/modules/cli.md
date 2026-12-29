@@ -7,7 +7,7 @@
 - **Main responsibility:** The `paa` Typer command line — the primary human entry point; every command except `serve` is one-shot (build Runtime, do one thing, print, close).
 - **Architectural layer:** Edge
 - **Entrypoints:** `cli/main.py:app` (Typer), `cli/coder.py:register_agent` (`paa agent`), `cli/chat.py:app` (`paa chat`), `cli/mcp.py:app` (`paa mcp`)
-- **Public interfaces:** `app` (`cli/main.py:67`), `register_agent` (`cli/coder.py:109:107`), `observe` (`cli/observe.py:136`), `record_app` (`cli/record.py:39`)
+- **Public interfaces:** `app` (`cli/main.py:67`), `register_agent` (`cli/coder.py:109`), `observe` (`cli/observe.py:136`), `record_app` (`cli/record.py:39`)
 - **Other modules that depend on it:** `runtime.py` (all commands build `Runtime`), `coder/agent.py` (`paa agent`)
 
 ## Purpose and responsibilities
@@ -58,7 +58,7 @@ per-step session transcript), `--timeout <seconds>` (opt-in whole-call bound on
 every provider HTTP request; positive and finite, refused otherwise; overrides
 `PAA_MODELS__CALL_TIMEOUT_SECONDS` for this invocation). Confirm callback: `always_yes`
 under `--yes`, else `prompt_yes` (blocks on `input`; EOF → deny)
-(`cli/coder.py:340:306` — the callbacks at `:609`/`:615`).
+(`cli/coder.py:340` — the callbacks at `:609`/`:615`).
 
 ### `paa init` — the onboarding wizard (`init_wizard.py`)
 
@@ -93,8 +93,8 @@ and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 
 - Invalid correlation id → `typer.Exit(1)` (`cli/main.py:1161`).
 - Task not awaiting gate → `PaaError` → printed red, exit 1 (`cli/main.py:583-585`).
-- `paa agent` `PaaError` → `[red]error:[/red]`, exit 1 (`cli/coder.py:500-508:437-445`).
-- Unknown mode → printed red, exit 1 (`cli/main.py:1226-1228`, `cli/coder.py:176-182:169-175`).
+- `paa agent` `PaaError` → `[red]error:[/red]`, exit 1 (`cli/coder.py:500-508`).
+- Unknown mode → printed red, exit 1 (`cli/main.py:1226-1228`, `cli/coder.py:176-182`).
 
 ## Modification impact
 

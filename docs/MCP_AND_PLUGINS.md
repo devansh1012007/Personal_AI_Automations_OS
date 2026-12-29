@@ -84,7 +84,7 @@ Everything else in this document is plumbing around those two.
 | The worker image `paa/base_worker:v4.1` | **built in Phase 0** | `deploy/worker/Dockerfile` — the image `DockerSandbox` launches for a plan step. It never existed before: it was a *string* in `src/paa/sandbox/docker_backend.py:116`, `src/paa/ledger/events.py:224` and the two SQL schemas, with no Dockerfile behind it. |
 | The toolbox image `paa/toolbox:v1` | **built in Phase 0** | `deploy/toolbox/Dockerfile` — the image MCP servers and plugin commands run in. Carries Node 24, because most published MCP servers are npm packages started with `npx`. |
 | The `paa` daemon image | **can launch containers as of Phase 0** | the Docker client is installed (Docker's official static build, pinned by SHA-256), `/var/run/docker.sock` is mounted, and the socket's GID is added to the container user via `group_add` + `DOCKER_GID`. |
-| Skill registry (DB-backed, reliability, permissions) | **implemented and wired** | `src/paa/skills/{registry,usa}.py` — constructed by the chat extension surface (`src/paa/chat/extensions.py:481`) and read by the chat TUI's skill panel (`src/paa/tui/chat/console.py:359`); every dispatch goes through `UnifiedSkillAdapter` (`src/paa/chat/extensions.py:1245:1228`), whose `mcp_server` arm builds `McpServerAdapter` through the adapter registry (`src/paa/chat/extensions.py:1229:1212`) |
+| Skill registry (DB-backed, reliability, permissions) | **implemented and wired** | `src/paa/skills/{registry,usa}.py` — constructed by the chat extension surface (`src/paa/chat/extensions.py:481`) and read by the chat TUI's skill panel (`src/paa/tui/chat/console.py:359`); every dispatch goes through `UnifiedSkillAdapter` (`src/paa/chat/extensions.py:1245`), whose `mcp_server` arm builds `McpServerAdapter` through the adapter registry (`src/paa/chat/extensions.py:1229`) |
 | Coder tool protocol (`name`/`description`/`schema()`/`run(args) -> str`) | **works, live, tested** | `src/paa/coder/loop.py:125-135` |
 | Tool permission policy (allow/deny/ask globs, PLAN refuses mutating) | **works** | `src/paa/coder/permissions.py` |
 | `AgentLoop` gate order (hook → permission → confirm → execute → hook) | **works** | `src/paa/coder/loop.py:320`, `:387`, `:398`, `:407`, `:447` |
@@ -99,8 +99,8 @@ Everything else in this document is plumbing around those two.
    now: `SkillRegistry` is constructed by the chat extension surface
    (`src/paa/chat/extensions.py:481`) and by the chat TUI's skill panel
    (`src/paa/tui/chat/console.py:359`), and each dispatch returns a `UnifiedSkillAdapter`
-   (`src/paa/chat/extensions.py:1245:1228`) whose `mcp_server` arm builds `McpServerAdapter` through
-   the adapter registry (`src/paa/chat/extensions.py:1229:1212`). What the wiring exercises is the
+   (`src/paa/chat/extensions.py:1245`) whose `mcp_server` arm builds `McpServerAdapter` through
+   the adapter registry (`src/paa/chat/extensions.py:1229`). What the wiring exercises is the
    *host boundary* this plan exists to build — the sandboxed spawn
    (`src/paa/skills/adapters/mcp.py:317`), the manifest ∩ mandate ∩ policy gate and the ledger
    trail — and the half still unbuilt is containment, not wiring: only `SubprocessSandbox`

@@ -65,7 +65,7 @@ Emitter sites read (with 40–90 lines of context each):
 - src/paa/pipelines/conformance.py:1149-1193 (seed lineage)
 - src/paa/chat/session.py:280-349; src/paa/chat/extensions.py:132-200
 - src/paa/thread/journal.py:60-139; src/paa/thread/engine.py:1073-1143
-- src/paa/evals/runner.py:255-314, 435–455; src/paa/cli/coder.py:207-283:200-249
+- src/paa/evals/runner.py:255-314, 435–455; src/paa/cli/coder.py:207-283
 
 Tests inspected (all 10 files enumerated by name; key files read in body):
 tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,

@@ -6,7 +6,7 @@
 - **Path:** `src/paa/tui/chat/console.py` (the textual-free service) + `ConsoleScreen` and its modals in `src/paa/tui/chat/screens.py:1079`
 - **Main responsibility:** loop management as a TUI surface — the registry panel (trust, tier, version, evidence badge), install/activate/fork, and the six-check conformance run. A view plus a thin dispatcher: no new authority, no new gate, nothing model-decided.
 - **Architectural layer:** Presentation, on the C4.4 chat kit's thin-boundary rule (the operator dashboard stays Rich; the console is a screen of the chat app, not a sibling product)
-- **Entrypoints:** `ChatApp.console_service` (`src/paa/tui/chat/app.py:579:574`), the Ctrl+B binding (`src/paa/tui/chat/app.py:268-274:263-269`), and `paa chat --console` (`src/paa/cli/chat.py:355-357`)
+- **Entrypoints:** `ChatApp.console_service` (`src/paa/tui/chat/app.py:655`), the Ctrl+B binding (`src/paa/tui/chat/app.py:529`), and `paa chat --console` (`src/paa/cli/chat.py:383-388`)
 - **Public interfaces:** `ConsoleService`, `SkillPanelRow`, `PipelineForkRow`, `render_fork_overlay` (`src/paa/tui/chat/console.py`)
 - **Other modules that depend on it:** none — it is a leaf view; the chat app constructs it lazily, so a session that never opens the console pays nothing for it.
 
@@ -50,7 +50,7 @@ The one-line status area names outcomes with glyphs (✓/✗), never colour alon
 
 ### The doors
 
-Ctrl+B and `/console` from the chat (`src/paa/tui/chat/app.py:519:514`), and `paa chat --console` opens the app on the console with Esc climbing back to the conversation (`src/paa/tui/chat/app.py:688-699:683-694`). The flag refuses the `--plain` combination rather than silently opening a surface the plain loop does not have (`src/paa/cli/chat.py:378-382`).
+Ctrl+B and `/console` from the chat (`src/paa/tui/chat/app.py:2249`), and `paa chat --console` opens the app on the console with Esc climbing back to the conversation (`src/paa/tui/chat/app.py:727-731`). The flag refuses the `--plain` combination rather than silently opening a surface the plain loop does not have (`src/paa/cli/chat.py:419-424`).
 
 ## Inputs and outputs
 
