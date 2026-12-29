@@ -240,7 +240,6 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Category: ux / consistency
 - Component: paa.tui.chat.app
 - Location: src/paa/tui/chat/app.py:1148-1153 (`except Exception` -> `chat.stream.mark_cancelled()`), src/paa/tui/chat/app.py:1187-1200 (ledger-failed turns -> `finalize_streaming("")`, leaving an empty assistant block), widgets.py:375-383 (mark_cancelled only stops the caret)
-- Location: src/paa/tui/chat/app.py:917-921 (`except Exception` -> `chat.stream.mark_cancelled()`), src/paa/tui/chat/app.py:940-949 (ledger-failed turns -> `finalize_streaming("")`, leaving an empty assistant block), widgets.py:375-383 (mark_cancelled only stops the caret)
 - Root cause: One visual path ("caret off, keep partial text") serves both cancelled and failed turns; differentiation is only in the system line text.
 - Trigger: Model failure mid-stream vs operator Esc.
 - Expected: A distinct failed marker on the block (the ledger vocabulary separates CANCELLED/FAILED exactly so the UI can).
@@ -321,7 +320,6 @@ Supporting files read for dependency context: src/paa/config.py (ChatSettings, l
 - Category: performance
 - Component: paa.tui.chat.app / widgets
 - Location: src/paa/tui/chat/app.py:1220-1264 (the sink: `_stream_buf` holds sanitized chunks and `_flush_stream` appends only the never-appended suffix — the flush-by-replace filed here is exactly what issue #125's fix removed), widgets.py:313-329 + 429-451 (update_streaming re-sanitizes and re-measures the full text — now the compat path; the live stream rides `append_streaming`, widgets.py:331-354, whose tail-only re-wrap settles every line before the last newline), src/paa/tui/chat/widgets.py:782-784 (`_render_markdown`)
-- Location: src/paa/tui/chat/app.py:951-996 (the sink: `_stream_buf` holds sanitized chunks and `_flush_stream` appends only the never-appended suffix — the flush-by-replace filed here is exactly what issue #125's fix removed), widgets.py:313-329 + 429-451 (update_streaming re-sanitizes and re-measures the full text — now the compat path; the live stream rides `append_streaming`, widgets.py:331-354, whose tail-only re-wrap settles every line before the last newline), src/paa/tui/chat/widgets.py:782-784 (`_render_markdown`)
 - Root cause: Flush-by-replace with an ever-growing buffer.
 - Trigger: A long streaming reply from a real provider (echo's 12-char chunks make it visible too for very long replies).
 - Expected: Append-only text updates, or render only the tail.
