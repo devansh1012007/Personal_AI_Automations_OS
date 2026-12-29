@@ -21,14 +21,14 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
   API keys are named per registry row, not stored as settings fields
   (`config.py:267`).
 - `_enforce_loopback` refuses non-loopback `api_host` unless
-  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:1561`).
+  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:1575`).
 - `_propagate_home` re-roots storage paths when `home` is overridden directly
-  (`config.py:1589`).
-- `ensure_directories()` creates every directory the runtime needs (`config.py:1763`).
-  (`config.py:1677`).
+  (`config.py:1603`).
+- `ensure_directories()` creates every directory the runtime needs (`config.py:1777`).
+  (`config.py:1691`).
 - `_enforce_loopback` refuses non-loopback `api_host` unless
 - `_propagate_home` re-roots storage paths when `home` is overridden directly
-  (`config.py:1643`).
+  (`config.py:1657`).
 
 **Configuration precedence:** explicit kwargs > environment (`PAA_*`) >
 `.env` file > defaults (`config.py:7`).

@@ -162,9 +162,8 @@ backend.py` `_read_capped`).
 | Host ↔ sandbox | Workspace jail, env allowlist, AST scan, memory/timeout caps | Yes (sandbox/) |
 | Agent ↔ model | `ModelLike` protocol; router mediates escalation | Yes (models/) |
 | Runtime ↔ external network | Default-deny network (`allow_network=False`); LOCKDOWN severance | Partially (subprocess cannot enforce network; policy + AST scan cover it) |
-| User ↔ API | Loopback bind enforced at startup | Yes (config.py:1665) |
 | MCP client ↔ server | Stdio spawn pipe is the trust boundary when token env is unset; non-stdio transports fail closed without a token | Yes (src/paa/mcp/server.py) |
-| User ↔ API | Loopback bind enforced at startup | Yes (config.py:1651) |
+| User ↔ API | Loopback bind enforced at startup | Yes (config.py:1665) |
 | Ledger ↔ tampering | Hash chain, verify_chain | Yes (ledger/) |
 | Skill ↔ secrets | Bound SecretProxy; PERM_SECRET_READ check | Yes (skills/secrets.py) |
 | Operator ↔ policy rules | Regex rules in DB; malformed rules skipped | Yes (policy.py:471-508) |
@@ -192,7 +191,7 @@ backend.py` `_read_capped`).
   via structlog and not verified to be emitted in all paths.
 - **Provider API keys in `.env`** are read by `dotenv_value` without
   `os.environ`, but the process environment may still contain them if exported
-  by the user (`config.py:1677`).
+  by the user (`config.py:1691`).
 - **`EvalProvider`/`EchoProvider` cannot drive a plan** — its minimal-schema
   output isn't a plan; this is a correctness property, not a security control
   (`AGENTS.md:215`).
