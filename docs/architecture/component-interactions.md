@@ -96,9 +96,9 @@ flowchart TD
 | `PlannerContextBuilder` / `WorkerContextBuilder` (`agents/context_agents.py:457`, `:506`) | Build context packets (planner: all domains, dispatched at hydrate; worker: narrative blocked, registered but never dispatched by the execute stage — a worker gets its step only) | `.handle()` | `Database`, vector, graph, embedder, `BoundedContextGatherer` | Orchestrator (`_hydrate`) for the planner builder; the worker builder is delegation-addressable only | Read-only fetches; no writes |
 | `BoundedContextGatherer` (`context/gatherer.py`) | Enforces hard token ceiling on context packet | `compile()` | `TokenBudget`, `CharEstimator` | Context builders | Pure computation; no persistence |
 | `EscalatingModelRouter` (`models/router.py:179`) | Local-first routing with explicit, logged escalation to frontier | `complete()` / `complete_structured()` | Local provider, optional frontier provider, `LedgerStore` | `RouterModelAdapter` (via agents) | Writes `MODEL_ESCALATED` ledger event before frontier call |
-| `RouterModelAdapter` (`src/paa/runtime.py:180`) | Bridges agents' `ModelLike` protocol to the escalation router | `complete_structured()` (`src/paa/runtime.py:209`) | `EscalatingModelRouter` | All reasoning agents | No persistence (router logs escalations) |
-| `RecoveryEngine` (`ledger/recovery.py:1145`) | Post-crash boot sweep: replay, reconcile workspace, re-queue | `RecoveryEngine.boot_sweep()` (`recovery.py:1297`) | `LedgerStore`, `Database`, optional `WorkspaceSnapshotter`, optional queue requeuer | `ChiefOrchestrator.boot()` (`src/paa/agents/orchestrator.py:1388`) | Writes `RECOVERY_REPLAY_COMPLETED`/`STATE_ROLLBACK_TRIGGERED`/`TASK_ABANDONED` events; restores workspace |
-| `Daemon` (`daemon.py:77`) | Background loops: dispatch, ingestion, maintenance | `Daemon.start()` (`daemon.py:121`) | `Runtime`, `MemoryCreator`, `DecaySweeper` | `paa serve` (`cli/main.py:1257-1329`) | Claims queue messages; runs decay sweep; ingests signals |
+| `RouterModelAdapter` (`src/paa/runtime.py:181`) | Bridges agents' `ModelLike` protocol to the escalation router | `complete_structured()` (`src/paa/runtime.py:210`) | `EscalatingModelRouter` | All reasoning agents | No persistence (router logs escalations) |
+| `RecoveryEngine` (`ledger/recovery.py:1145`) | Post-crash boot sweep: replay, reconcile workspace, re-queue | `RecoveryEngine.boot_sweep()` (`recovery.py:1297`) | `LedgerStore`, `Database`, optional `WorkspaceSnapshotter`, optional queue requeuer | `ChiefOrchestrator.boot()` (`src/paa/agents/orchestrator.py:1609`) | Writes `RECOVERY_REPLAY_COMPLETED`/`STATE_ROLLBACK_TRIGGERED`/`TASK_ABANDONED` events; restores workspace |
+| `Daemon` (`daemon.py:79`) | Background loops: dispatch, ingestion, maintenance | `Daemon.start()` (`daemon.py:127`) | `Runtime`, `MemoryCreator`, `DecaySweeper` | `paa serve` (`cli/main.py:1257-1329`) | Claims queue messages; runs decay sweep; ingests signals |
 | `MemoryCreator` (`memory/creator.py`) | Ingests unprocessed signals into hot-serving facts | `MemoryCreator.run_batch()` | `Database`, `FactRepository` | Daemon ingestion loop | Writes entities/facts |
 | `DecaySweeper` (`memory/decay.py`) | Evicts stale facts via `C(t)=C₀·e⁻ˡᵃᵐᵇᵈᵃ·t` | `DecaySweeper.sweep()` | `Database`, `DomainPolicy` | Daemon maintenance loop | Deletes/archives stale fact rows |
 | `DeterministicValidationEngine` (`validation/engine.py:192`) | Binary PASS/FAIL: schema → AST → patch → drift → tests | `validate()` (`validation/engine.py:215`) | `AstSecurityScanner`, `SchemaValidator`, `UnifiedDiffValidator`, `WorkspaceSnapshot`, optional `PytestRunner`/`Sandbox` | `CriticValidatorAdapter` (`runtime.py:116`) | Runs tests in sandbox (only check that executes code) |
@@ -152,7 +152,7 @@ Agent.handle (reasoning.py)
 API POST /signals (api/app.py:172)
   → SignalRepository.record() (signals.py:173)
     → cold_lake_signals row (+ CAS blob if oversized)
-Daemon ingestion loop (daemon.py:252)
+Daemon ingestion loop (daemon.py:929)
   → MemoryCreator.run_batch() (memory/creator.py)
     → claim_unprocessed signals
     → FactRepository.add_fact / upsert_entity (memory/facts.py:844, :373)

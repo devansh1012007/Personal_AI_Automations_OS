@@ -505,8 +505,8 @@ class Daemon:
             CHANNEL_UNCONFIGURED,
             DECISION_TASK_CREATED,
             IntakePolicy,
-            StaticRuleMatcher,
             build_digest,
+            build_rule_matcher,
             evaluate,
             next_digest_run,
             should_push,
@@ -515,10 +515,15 @@ class Daemon:
         from paa.ledger.events import LedgerEvent
 
         when = now if now is not None else datetime.now(UTC)
+        # #431 declared the rules in ``PAA_AMBIENT__RULES`` and #425 ran the
+        # loop; without this the uninjected default was an empty matcher and
+        # every configured rule was ignored — each trigger refused as
+        # ``refused_no_matching_rule``. The injected matcher stays the seam
+        # tests and embeddings use; the operator's rows are the product's.
         matcher = (
             self._ambient_rule_matcher
             if self._ambient_rule_matcher is not None
-            else StaticRuleMatcher()
+            else build_rule_matcher(settings)
         )
         policy = (
             self._ambient_policy

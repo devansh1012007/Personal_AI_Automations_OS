@@ -52,7 +52,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 
 1. **README quick-start walk**: `uv pip install -e ".[dev]"` (dev extra includes api/tui/attest — chat/serve/verify all work; `paa` script entry pyproject.toml:104) → `paa init` (writes 6 keys; scaffold offer printed not run) → `paa doctor` (all rows traced) → `paa submit` → `paa ledger <id>` → `paa recover` → `paa serve`. Friction points recorded as F-17-01, F-17-03, F-17-11.
 2. **`paa serve`**: `_settings_or_refuse` (src/paa/cli/main.py:1417-1432) → `_resolve_bind_host` loopback double-door (src/paa/cli/main.py:1320-1359) → runtime build → `Daemon.start` (boot recovery then 5 supervised loops) → uvicorn config/serve → `finally: daemon.stop(); rt.close()`; KeyboardInterrupt → "shutting down". No pid/lock anywhere (F-17-05).
-3. **Daemon loops**: dispatch claim/ack/nack (daemon.py:163-184), ingestion + embedding drain (173–191), maintenance preview-then-delete discipline (351–483), reflection lock-serialized after prune (212–264), allocation gated default-off (266–311).
+3. **Daemon loops**: dispatch claim/ack/nack (daemon.py:175-196), ingestion + embedding drain (173–191), maintenance preview-then-delete discipline (351–483), reflection lock-serialized after prune (212–264), allocation gated default-off (266–311).
 4. **`paa init`**: settings refusal → runtime built *before* any write → checklist in roadmap order → per-entry env-vs-.env precedence → append/replace writers (`_format_value` quoting, header, blank-line rule) → OSError caught → scaffold offer. Exit contract 0/1/2.
 5. **`paa doctor`**: live substrate rows (type names of rt.db/vector/graph/queue/router), sandbox `diagnose()`-before-isolation ordering, mandate basis counts via `events_since(limit=100_000)`, chat-model registry lookup (env-or-dotenv key check — F-17-01), mcp token env, Textual presence probe with markup escape.
 6. **Task surface**: submit (mandate explicit, PaaError→1, run outcome printed, **no exit on failed outcome** — F-17-04), run/status/ledger (hex-spelling coercion via `correlation_id_uuid`), rollback (0/1/2 contract, RollbackRefused→2), gate, recover (boot sweep, no prompt).
@@ -126,7 +126,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed (absence) / likely (damage)
 - Category: correctness / operations
 - Component: cli/main.py serve + daemon.py
-- Location: src/paa/cli/main.py:1149-1219 (serve: settings → bind → build → `daemon.start()` → uvicorn); src/paa/daemon.py:104-126 (start/stop — no lock, no pid file; repo-wide grep for pidfile/flock/lockf finds only `recorder/record.py:442` and Docker).
+- Location: src/paa/cli/main.py:1149-1219 (serve: settings → bind → build → `daemon.start()` → uvicorn); src/paa/daemon.py:110-137 (start/stop — no lock, no pid file; repo-wide grep for pidfile/flock/lockf finds only `recorder/record.py:442` and Docker).
 - Root cause: the daemon was written as an in-process component of one `paa serve`; the only accidental guard against two instances is uvicorn's port collision, which any change of `PAA_API_PORT`/`--port` bypasses.
 - Trigger: operator starts `paa serve` twice (second terminal, different port, or systemd + manual).
 - Expected: a second instance refuses with "already running (pid X)" or takes over via a lock, per the skill's daemon-lifecycle checklist.
@@ -140,7 +140,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: correctness / ux
 - Component: api/app.py
-- Location: src/paa/api/app.py:86-120 (`status="ok"` hardcoded at :83); src/paa/daemon.py:146-148 (a crashed loop logs `daemon.loop_crashed` and is restarted — nothing records it anywhere the API reads).
+- Location: src/paa/api/app.py:86-120 (`status="ok"` hardcoded at :83); src/paa/daemon.py:157-159 (a crashed loop logs `daemon.loop_crashed` and is restarted — nothing records it anywhere the API reads).
 - Root cause: health reports static backend type names and panel data; there is no channel from the daemon's supervision state into the response.
 - Trigger: dispatch loop crash-looping (e.g. queue backend down); queued tasks pile up while `/health` returns 200 ok with a rising `open_tasks`.
 - Expected: at minimum a `degraded` status or a `daemon` field when a supervised loop is failing.
@@ -298,7 +298,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Component: cli/main.py
 - Location: src/paa/cli/main.py:280-496 (rollback acts immediately; its safety is the journal + idempotency stated at :280–293).
 - Trigger: the skill's destructive-ops checklist (recover/drain/prune/rollback).
-- Expected: for the one command whose whole job is settling effects, a `--dry-run` (report what would settle) costs little and matches the daemon's own preview-then-delete discipline (daemon.py:394-425).
+- Expected: for the one command whose whole job is settling effects, a `--dry-run` (report what would settle) costs little and matches the daemon's own preview-then-delete discipline (daemon.py:415-446).
 - Actual: recover/drain/prune answers are fine (recover re-runs the standard boot sweep; drain is claim-based; prune is daemon-only with a preview-first tick), but rollback has no preview.
 - Recommended fix: add `--dry-run` reusing the refusal-style reporting.
 - Missing test: n/a (enhancement).

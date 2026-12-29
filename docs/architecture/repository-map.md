@@ -127,8 +127,7 @@ responsibility and the files it contains. All paths are repository-relative.
 | `paa observe` | `src/paa/cli/observe.py:136` | `observe`: run a CLI under observation, leave a T1 bundle (SPEC 2 W7) |
 | `paa chat` | `src/paa/cli/chat.py:334` | the chat surface — TUI, or `--plain` (SPEC 2 W4) |
 | `paa mcp serve` | `src/paa/cli/mcp.py:163` | stdio MCP server (SPEC 2 W4) |
-| API factory | `src/paa/api/app.py:58` | `create_app(runtime)` |
-| Programmatic runtime | `src/paa/runtime.py:1406` | `Runtime.build()` |
+| Programmatic runtime | `src/paa/runtime.py:1432` | `Runtime.build()` |
 | API factory | `src/paa/api/app.py:60` | `create_app(runtime)` |
 | Daemon | `src/paa/daemon.py:80` | `Daemon(runtime)` |
 

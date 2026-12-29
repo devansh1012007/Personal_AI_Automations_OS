@@ -15,6 +15,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
   must be an absolute `http(s)` URL and, with the door enabled, loopback unless
   `PAA_ALLOW_NON_LOOPBACK=1` is set — the API bearer travels to it.
 
+- The daemon's ambient loop reads the configured trigger rules when no matcher is injected: `Daemon(rt)`
+  in the CLI injected nothing, so the default was an empty matcher and every trigger was refused as
+  `refused_no_matching_rule` even with `PAA_AMBIENT__RULES` set. The default is now built from the settings
+  rows; an empty `rules` keeps the nothing-runs-until-configured posture (cross-PR fix for #431 + #425).
 - Ambient trigger rules are configurable (ADR-0061 §6): `PAA_AMBIENT__RULES` takes a JSON list of
   rule rows (`rule_id`, `channel`, `mandate_template_ref`, optional `sender` — `null` matches
   every allowlisted sender — and `requires_approval`), and `paa.ambient.intake.build_rule_matcher`

@@ -9,8 +9,8 @@ Verified against `src/paa/ledger/recovery.py`, `src/paa/ledger/store.py`,
 | Trigger | Entry | File |
 |---|---|---|
 | CLI | `paa recover` | `cli/main.py:309` → `Runtime.boot_recovery()` |
-| Service start | `paa serve` → `Daemon.start()` | `daemon.py:121` |
-| Runtime build | `Runtime.build(run_recovery=True)` (default) | `runtime.py:1238` |
+| Service start | `paa serve` → `Daemon.start()` | `daemon.py:127` |
+| Runtime build | `Runtime.build(run_recovery=True)` (default) | `runtime.py:1264` |
 
 All lead to `ChiefOrchestrator.boot()` → `RecoveryEngine.boot_sweep()`.
 
@@ -135,7 +135,7 @@ sequenceDiagram
 
 ## What the daemon does next
 
-The daemon dispatch loop (`daemon.py:177`) claims the re-queued messages and
+The daemon dispatch loop (`daemon.py:189`) claims the re-queued messages and
 runs each via `Runtime.run(cid)`, which re-projects and resumes at
 `resume_step_index` (`src/paa/pipelines/builtin.py:964`, `replay.py` `completed_steps`).
 
