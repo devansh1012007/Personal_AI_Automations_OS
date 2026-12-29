@@ -88,3 +88,27 @@ Q5 [nice-to-know] Run trail branch ops/20261229-issues: merge a SUMMARY into mai
 - WAVE 0 COMPLETE: 8/8 reports on disk (7 DONE, INV-07 PARTIAL). RECONCILE next: merge-order disagreement — INV-08 says #290 → #304 → #311 → #416 → #303; INV-07 says #307 → #303 → #304 → #311 → #290 → #416; BOTH put #416 (PR #550) LAST. Operator Q5 must settle the rest.
 - STALE STATE WARNING: main moved to `151ba09c` (PR #575 dependabot, uv.lock/pyproject only) after our clone → all PRs are BEHIND under strict protection; PR #550 head is now `c0bf18b8` (one commit past our local ref). Next session: `git fetch origin` FIRST, re-read ledger, then update every worktree branch from main before any implementation.
 - BASELINE (main 8eeaf897, dev shape, CI addopts): full pytest finished → 11240 passed 270 skipped 2 xfailed 3 warnings pytest exit=0  (file: baseline/pytest-main-full.txt). Compare every gate against this; any new failure is a regression.
+
+## PHASE 2 — Synthesis (2026-12-29, after operator decisions D1–D5)
+STATE CHANGE since Wave 0: main moved 8eeaf897 → 151ba09c → 69f76506 (integrate/batch-3 = PR #577 merged 08:32Z).
+PR #550 (→#416) was MERGED into main via batch-3 → session/load is on main; issue #416 still OPEN and still in the target search.
+=> #416 gets a NEW follow-up PR on branch fix/416-acp-session-resume (the only way to keep one PR per issue; deviation from D1 noted).
+PRs #558 (#303) and #548 (#304) are now DIRTY (behind main) — must re-merge main + regenerate README STATUS before implementation.
+CI queue drained (0 queued/0 running) → bundle-verify (trusted) can post again. gh reinstalled in /tmp (host recycled); venvs intact.
+
+| Task | Issue | PR | Worktree / branch | Class | Depends on | Wave |
+|---|---|---|---|---|---|---|
+| T-307 | #307 listing surface | NEW | wt/fix-307-listing-surface · fix/307-listing-surface | SURFACE | none | 1 |
+| T-290 | #290 opencode probe | NEW | wt/fix-290-opencode-probe · fix/290-opencode-probe-hygiene | SURFACE | none | 1 |
+| T-304 | #304 write/terminal residual | #548 extend | wt/fix-304-acp-residual · fix/304-acp-write-terminal-residual | SURFACE | main re-merge | 1 |
+| T-311 | #311 claude-agent-acp bridge pin | NEW | wt/fix-311-claude-acp-bridge · fix/311-claude-code-acp-bridge-pin | DEEP-lite (security; design note first) | #290 merged first (order) | 1 (impl) |
+| T-416 | #416 vendor session resume | NEW follow-up | wt/fix-416-session-load · fix/416-acp-session-resume | DEEP (thread engine) | wave 2; design first | 2 |
+| T-303 | #303 codex-acp binding | #558 extend | wt/fix-303-codex-acp · fix/303-codex-acp-adapter | DEEP | #311 pin seam, #416 segment field | 2/3 |
+MERGE ORDER (D5 + INV-08 hard constraints): #307 → #290 → #304 → #311 → #416 → #303. Each later PR: merge main, `scripts/status.py --write`, keep both CHANGELOG bullets.
+UNIFIED DESIGN: ONE segment field `Segment.vendor_session_id` + ONE additive journal key `vendor_session_id` (T-416 defines; T-303 reuses — do not add acp_session_id/native_session_id).
+T-311 D2 choice: option (a) — package_digest = npm tarball sha256 (provenance pin) + resolver checks installed package.json name/version + hashes installed entry files from a repo-owned manifest (hmac.compare_digest); known_bypass_paths names node_modules/ + spawned Claude CLI; tier T1.
+## Wave 1 (T-307, T-290, T-304, T-311) — cycle: IMPL → gate → REV+TREV → IMPR → re-gate → delta review → OPT → close
+- WAVE_BASE_SHA: origin/main 69f76506 (+ per-branch merge of main)
+- Agents: W1-IMPL-307/290/304/311 (parallel, 4 = cap)
+- Pre-mortem: (1) reports predate main's move → every path:line must be re-verified (in briefs); (2) README STATUS + CHANGELOG collisions → regenerate per branch, orchestrator merges; (3) harness.py edited by 3 branches in different regions → order + re-merge; (4) status (--check) forgotten → checklist item 1 in brief; (5) disk 5.7G fine.
+- Status: DISPATCHING

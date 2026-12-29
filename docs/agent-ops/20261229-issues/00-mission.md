@@ -59,3 +59,10 @@ for schemas; mandatory independent review after every atomic phase + final revie
 
 ## Pre-existing uncommitted changes (never touch)
 none (`git status --porcelain` clean on main and all worktrees at start).
+
+## Decisions (operator, 2026-12-29, via question dialog — binding)
+- D1 PR strategy: EXTEND the three existing partial PRs (#558→#303, #548→#304, #550→#416) to full scope on their own branches; switch bodies Refs→Closes. One PR per issue.
+- D2 #303 adapter: official @agentclientprotocol/codex-acp 2.18.0 — real version+digest pins; session/load ids stored on the segment; standard token_usage updates for budget; exec row kept as fallback; PR notes the issue's wording describes the savid Go adapter.
+- D3 #311 bridge: successor @agentclientprotocol/claude-agent-acp 0.120.1 (not the deprecated @zed-industries package); real sha256 pins.
+- D4 #304 basis: documentation + fake-agent mediation test; row stays "unverified"; PR states the live posture is unverified. (No live opencode run; no client write/terminal mediation in this PR.)
+- D5 merge order (orchestrator default, operator may override): #307 → #290 → #304 → #311 → #303 → #416. Each later PR re-merges main and regenerates the README STATUS block after the previous one merges.
