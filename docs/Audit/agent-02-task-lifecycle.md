@@ -133,8 +133,8 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: roadmap gap
 - Component: thread/engine + thread/record + cli/thread
-- Location: src/paa/thread/record.py:71-80 (`ThreadStatus`); src/paa/thread/engine.py:451-457 (`_refuse_closed` guards CLOSED); src/paa/cli/thread.py:209-467 (verbs: new/run/swap/show/list — no close); grep: `ThreadStatus.CLOSED` is set nowhere in `src/`
-- Root cause: `closed` (and `paused`) exist in the vocabulary and the engine refuses segments on them, but nothing in the engine or CLI performs the transition; the only way to reach CLOSED is hand-editing the JSON file (as `tests/thread/test_engine.py:368-380` itself must do to test the guard). `PAUSED` is documented as unset by design (src/paa/thread/record.py:71-75); `CLOSED` is not — its docstring presents it as an enforced state.
+- Location: src/paa/thread/record.py:71-80 (`ThreadStatus`); src/paa/thread/engine.py:453-459 (`_refuse_closed` guards CLOSED); src/paa/cli/thread.py:209-467 (verbs: new/run/swap/show/list — no close); grep: `ThreadStatus.CLOSED` is set nowhere in `src/`
+- Root cause: `closed` (and `paused`) exist in the vocabulary and the engine refuses segments on them, but nothing in the engine or CLI performs the transition; the only way to reach CLOSED is hand-editing the JSON file (as `tests/thread/test_engine.py:450-462` itself must do to test the guard). `PAUSED` is documented as unset by design (src/paa/thread/record.py:71-75); `CLOSED` is not — its docstring presents it as an enforced state.
 - Trigger: an operator who wants to retire a thread ("terminal tasks cannot acquire new work" — the invariant this package should own for threads).
 - Expected: a `paa thread close <id>` verb (ledger row + status flip) so the refusal is reachable.
 - Actual: threads are open forever; the protection against further segments exists only for hand-edited records.
@@ -149,7 +149,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Component: thread/engine + thread/journal
 - Location: src/paa/thread/engine.py:571-583 (journal `segment_started` → `open_segment` → `save_thread`); 470–504 (`_close_dangling` reads `thread.last_open_segment()` from the file, never the ledger); docstring claim at src/paa/thread/journal.py:141-147
 - Root cause: the engine journals STARTED *before* persisting the segment to the file (ledger-before-effect, correct), but the recovery that closes a crash-dangled segment scans the *file*, not the lineage. A crash in the window between the ledger append and `save_thread` leaves a STARTED row with no matching ENDED row forever: the next touch finds no open segment in the file and opens a new one.
-- Trigger: process kill between `journal.segment_started` (src/paa/thread/engine.py:926) and `save_thread` (src/paa/thread/engine.py:945).
+- Trigger: process kill between `journal.segment_started` (src/paa/thread/engine.py:1054) and `save_thread` (src/paa/thread/engine.py:1079).
 - Expected: recovery reconciles from the ledger — the package's own stated invariant ("the ledger is the truth… the file is a projection", `thread/__init__.py:30-34`; journal.py's claim that the open segment "is only recoverable because the row came first").
 - Actual: recovery trusts the projection; the dangling ledger row survives permanently and `paa ledger <thread-id>` shows a stint that never ended. No work is lost and nothing re-executes, so impact is audit hygiene only.
 - Recommended fix: derive dangling segments from the lineage (STARTED without ENDED per `segment_id`) in `_close_dangling`, or surface the mismatch in `paa doctor`.
@@ -160,7 +160,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: consistency
 - Component: thread/engine
-- Location: src/paa/thread/engine.py:213-220 (docstring: "Stateless between calls… so two processes… cannot corrupt each other"); 291–392 (`load` → mutate → `save_thread`, no locking or version check); src/paa/thread/record.py:144-158 (`open_segment`'s duplicate-id refusal only sees the in-memory copy)
+- Location: src/paa/thread/engine.py:215-222 (docstring: "Stateless between calls… so two processes… cannot corrupt each other"); 291–392 (`load` → mutate → `save_thread`, no locking or version check); src/paa/thread/record.py:144-158 (`open_segment`'s duplicate-id refusal only sees the in-memory copy)
 - Root cause: every engine method is load-modify-write over `<id>.json` with no file lock, no `updated_at` compare-and-swap, and no coordination through the ledger. Two concurrent `run_segment` calls on the same thread both load the record, both journal their own STARTED rows (distinct segment ids — the duplicate-id guard cannot catch them), both spawn harnesses into the same workspace, and the second `save_thread` silently overwrites the first — one segment (and its packet pointer) vanishes from the file while its ledger rows remain.
 - Trigger: two CLI invocations (`paa thread run` ×2) on one thread; or a crashed process's replacement overlapping a retry.
 - Expected: either a lock/CAS on the record (refuse the second writer) or detection of the lost update on next load (ledger rows vs file rows disagree).
