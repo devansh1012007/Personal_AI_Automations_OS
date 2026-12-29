@@ -159,6 +159,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
   expected outcome, and `0` only when all 50 match. The module docstring and the report it
   regenerates both promised that gate, but `main()` returned `None`, so the process exited `0` on
   a red corpus (#354).
+- The six agent-ops scripts (`acp_live_smoke`, `harness_conformance_report`, `routing_corpus_eval`,
+  `routing_eval`, `routing_corpus_gen`, `record_demo`) derive the repository root from their own
+  location instead of a hardcoded developer checkout, so they run from any clone.
+  `scripts/record_demo.py` writes its `paa-record-demo/` artifact under `<repo>/download/` — a
+  git-ignored directory, since the artifact is regenerable — or under the parent directory
+  `--out DIR` names (#355).
 - `paa record run` looks a bare harness name up on your `PATH` when the sandbox cannot find it
   (process-isolation backend only), and a command missing from the sandbox `PATH` now says so
   instead of only "failed to start sandboxed session process" (#133).

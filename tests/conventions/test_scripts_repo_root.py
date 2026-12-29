@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,11 @@ SCRIPTS = (
     "scripts/routing_corpus_gen.py",
     "scripts/record_demo.py",
 )
+# Any home-directory path, POSIX or Windows — not only the one checkout the
+# #355 sweep happened to find. The six names above pin the ``__file__`` spelling
+# for the scripts the issue named; this holds the whole directory to the rule,
+# so a seventh script with a different developer's path baked in cannot land green.
+_HOME_PATH = re.compile(r"/(?:home|Users)/[A-Za-z0-9_.-]+/")
 
 
 @pytest.mark.parametrize("rel_path", SCRIPTS)
@@ -29,6 +35,21 @@ def test_script_has_no_hardcoded_checkout_path(rel_path: str) -> None:
     )
     assert "Path(__file__).resolve().parents[1]" in text, (
         f"{rel_path} must resolve REPO via Path(__file__).resolve().parents[1]"
+    )
+
+
+def test_no_script_hardcodes_a_home_directory_path() -> None:
+    """Every script under ``scripts/``, not only the six issue #355 named."""
+    scripts = sorted((REPO_ROOT / "scripts").rglob("*.py"))
+    assert scripts, "expected scripts to contain at least one .py file"
+    offenders = [
+        f"{path.relative_to(REPO_ROOT)}: {match.group(0)}"
+        for path in scripts
+        if (match := _HOME_PATH.search(path.read_text(encoding="utf-8"))) is not None
+    ]
+    assert not offenders, (
+        "scripts hardcode a home-directory path — derive the repository root from "
+        f"__file__ instead: {offenders}"
     )
 
 

@@ -6,6 +6,11 @@ through the real proxy subprocess, does one unmediated effect, meets a
 denial, and exits cleanly. The artifact keeps the flight record, its
 observe bundle, the attested bundle, the PR body, and the flipped-byte
 refusal that proves the chain is not decorative.
+
+The repository root is derived from this file's own location, so the script
+runs from any clone. The artifact is written under ``<repo>/download/`` by
+default (git-ignored — it is regenerable) or under the parent directory
+``--out DIR`` names.
 """
 
 from __future__ import annotations
@@ -92,13 +97,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> None:
-    import sys as _sys
-
     global DEMO
     args = _parse_args(argv)
     DEMO = args.out.resolve() / "paa-record-demo"
 
-    _sys.path.insert(0, str(REPO / "src"))
+    sys.path.insert(0, str(REPO / "src"))
     os.environ["PAA_SANDBOX__BACKEND"] = "subprocess"
     from paa.config import reset_settings_cache
 
