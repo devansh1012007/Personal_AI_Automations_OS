@@ -230,10 +230,10 @@ class Daemon:
         for msg, outcome in zip(messages, outcomes, strict=True):
             if not isinstance(outcome, BaseException):
                 continue
-            # Only settlement itself can reach here: the per-message
-            # handler catches every run failure and nacks its own
-            # message, so what lands in ``outcomes`` is an ack/nack
-            # refusal from the queue substrate.
+            # Only a settlement refusal or a cancellation can reach here:
+            # the per-message handler catches every run failure and nacks
+            # its own message, so what lands in ``outcomes`` is the queue
+            # refusing an ack/nack, or the batch task itself being cancelled.
             log.error(
                 "daemon.batch_settlement_failed",
                 message_id=msg.id,
