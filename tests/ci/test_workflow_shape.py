@@ -358,7 +358,7 @@ class TestTheTrustedGate:
         assert "github.event.pull_request.base.sha" not in _code_text(WORKFLOW)
         assert f"path: {TRUSTED_CHECKOUT_DIR}" in text
         assert "persist-credentials: false" in text
-        # Full history kept for the trusted checkout.
+        # fetch-depth 0 predates #366 (the event-time base.sha needed it); kept.
         assert "fetch-depth: 0" in text
 
     def test_the_trusted_checkout_holds_the_real_action_files(self):
@@ -395,6 +395,21 @@ class TestTheInterfaceDoc:
         assert "The exit-code contract (§6.3)" in doc
         assert "VERIFIED_WITH_WARNINGS" in doc
         assert "POLICY_REJECTED" in doc
+
+    def test_the_trusted_ref_prose_names_the_live_default_branch_head(self):
+        # #366 moved the trusted checkout from the event-time
+        # `pull_request.base.sha` to the default branch's live head. The two
+        # documents that state where the trust boundary lives must describe
+        # the mechanism the workflow runs, not the one the issue retired.
+        for path in (INTERFACE_DOC, ACTION_README):
+            doc = path.read_text(encoding="utf-8")
+            where = str(path.relative_to(REPO_ROOT))
+            assert "event-time tip" not in doc, (
+                f"{where} still describes the pre-#366 trusted ref"
+            )
+            assert "the live head of the base repository's default branch" in doc, (
+                f"{where} must name the trusted ref the workflow checks out"
+            )
 
 
 class TestTheNamedSkipVocabulary:
