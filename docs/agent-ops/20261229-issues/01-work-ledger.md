@@ -40,3 +40,17 @@ Q5 [nice-to-know] Run trail branch ops/20261229-issues: merge a SUMMARY into mai
 - README STATUS block (scripts/status.py --check) and Build-status table counts are regenerated per PR → guaranteed conflicts; CHANGELOG per PR.
 - npm reachable: @agentclientprotocol/codex-acp latest 2.18.0; @zed-industries/claude-code-acp latest 0.16.2 (sha512 integrity present; sha256 of tarball computable).
 - Baseline on main 8eeaf897: ruff 0 / mypy 0 (334 files) / status OK / full pytest NOT completed (killed at 39% at step limit; rerun).
+
+### Wave 0 batch A results (final)
+- W0-INV-01 #290 DONE → report complete. (a) banner out of details DONE, (b) single which+realpath pin, same path probed+exec'd DONE,
+  (c) PARTIAL: no identity check before spawn (in-place replacement undetected; shebang interpreter resolved on sandbox PATH at spawn).
+  Residual leak: `__cause__` from `evals/harnesses.py:185` carries the banner; sibling leaks `thread/harness.py:638`, `evals/harnesses/opencode.py:164-170`.
+  Baseline `tests/acp/test_opencode_probe.py` + `test_opencode_adapter.py` → 20 passed. PR #290 must add: identity re-check before spawn, cause-chain redaction, regression tests.
+- W0-INV-02 #303 DONE → report complete. PR #558: pins None/verified=False; session ids on segment + raw-event/usage MISSING; exec row kept.
+  codex.py hashes `dist/index.js` (Node bundle), not the Rust binary; version pin never checked at runtime; real `codex` from floating `@openai/codex ^0.180.0`.
+  FACTS (re-computed, matched registry): npm tarball sha256 f48fb195…ceb13; dist/index.js sha256 7ea64aff…7301f; codex 0.180.0 linux-x64 binary sha256 046cfe6d…ec51b.
+  Ran here: `codex-acp --version` → 2.18.0; `codex --version` → codex-cli 0.180.0. The official adapter has NO _codex/rawEvent/accountUsage/nativeSessionId (those are the savid Go adapter);
+  2.18.0 supports session/load and standard token_usage/usage_update. Structural gap: thread engine runs bindings as one-shot subprocesses (stdin DEVNULL) → row not runnable as a segment; PR duplicates #311 pin fields.
+  OPERATOR DECISIONS NEEDED: which adapter (official @agentclientprotocol/codex-acp vs savid Go); approval_mode value; add a second digest over the resolved `codex` binary.
+- W0-INV-03 #311, W0-INV-04 #307: reports partial on disk — RE-RUN both next session.
+- Baseline full pytest: killed at 39% (step limit) — rerun next session; ruff/mypy/status baseline are recorded in 00-mission.md.
