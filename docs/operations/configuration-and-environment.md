@@ -9,17 +9,19 @@ read from the current working directory.
 **explicit kwargs > environment (`PAA_*`) > `.env` file > defaults**
 (`config.py:7`). `get_settings()` is `lru_cache`d (`config.py:527`); callers
 that change `PAA_HOME` must call `reset_settings_cache()` (`config.py:1667`).
+(`config.py:7`). `get_settings()` is `lru_cache`d (`config.py:1800`); callers
 
 ## Two-layer .env reading
 
 `.env` is read by **two** layers:
 1. **pydantic-settings** for `PAA_*` settings fields (`config.py:267`).
 2. **`dotenv_value(name)`** (`config.py:1677`) for variables that are *not*
+1. **pydantic-settings** for `PAA_*` settings fields (`config.py:1544`).
    settings fields — chiefly each provider's API key, named per registry row
    (`registry.ProviderSpec.api_key_env`). It parses `.env` **without** writing
    to `os.environ` (which would inject every `PAA_*` line into the process,
    including test runs). Environment still wins; `reset_dotenv_cache()` exists
-   for tests that chdir (`config.py:539`).
+   for tests that chdir (`config.py:1811`).
 
 ## `paa init` — the guided way to write this file
 

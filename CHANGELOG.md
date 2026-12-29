@@ -15,6 +15,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
   must be an absolute `http(s)` URL and, with the door enabled, loopback unless
   `PAA_ALLOW_NON_LOOPBACK=1` is set — the API bearer travels to it.
 
+- Ambient trigger rules are configurable (ADR-0061 §6): `PAA_AMBIENT__RULES` takes a JSON list of
+  rule rows (`rule_id`, `channel`, `mandate_template_ref`, optional `sender` — `null` matches
+  every allowlisted sender — and `requires_approval`), and `paa.ambient.intake.build_rule_matcher`
+  builds the matcher from them. Empty by default, so an enabled module with an allowlisted sender
+  still refuses every trigger with `refused_no_matching_rule` until a rule is declared. A row with a
+  duplicate or blank `rule_id`, an unknown channel, or an empty, whitespace-only or padded
+  identity fails at config load (#431).
+
 ### Security
 
 - The RPC pipeline host compares the run nonce with `secrets.compare_digest` over the
