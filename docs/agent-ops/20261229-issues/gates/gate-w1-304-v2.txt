@@ -1,0 +1,11 @@
+# Gate v2 (local, branch fix/304 @ 74bf9b98, after improvement) — 2026-12-29T12:41:57Z
+ruff: All checks passed!
+mypy: Success: no issues found in 337 source files
+status: status: README.md block matches the generated block
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+11574 passed, 273 skipped, 2 xfailed, 4 warnings in 1547.08s (0:25:47)
+pytest exit=0

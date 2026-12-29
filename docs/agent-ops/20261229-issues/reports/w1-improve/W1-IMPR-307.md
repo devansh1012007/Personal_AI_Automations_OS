@@ -1,11 +1,11 @@
 <!-- ORCH-DIGEST:START -->
 agent: W1-IMPR-307 | role: IMPR | task: W1-IMPR-307 | issue: #307
-status: DONE (conventions suite launched in the background at report time; result in §6 — read /tmp/impr-307/conventions.txt if the line is absent)
-code_commits: 4762f551, 32bb588c, 29e25a18, c716f673 (branch fix/307-listing-surface, base bf432a3c) | files_changed: 11 (src/paa/api/{app,listing,schemas}.py, src/paa/tui/chat/{app,plain}.py, tests/api/test_listing.py, tests/tui/{test_plain,test_chat_app}.py, README.md, CHANGELOG.md, docs/interfaces/api-reference.md, docs/modules/chat.md)
-tests: added 11 (tests/api/test_listing.py 21 -> 32 incl. 1 parametrized x2), added 4 in tests/tui (3 plain, 1 Rich), changed 5 existing pins strengthened; scoped run: pytest tests/api/test_listing.py tests/tui/test_plain.py tests/tui/test_chat_app.py -> 181 passed; + tests/api/test_auth.py + test_mandate_api.py -> 223 passed; ruff 0 / mypy 0 on the 5 src files + 3 test files; scripts/status.py --check -> block matches (11,765 tests)
+status: DONE (ORCH follow-up answered: the 21 blank-line citations re-pointed by reading, full conventions suite run to completion -> 277 passed, §10)
+code_commits: 4762f551, 32bb588c, 29e25a18, c716f673, b7d43cad (branch fix/307-listing-surface, base bf432a3c, clean tree) | files_changed: 14 (src/paa/api/{app,listing,schemas}.py, src/paa/tui/chat/{app,plain}.py, tests/api/test_listing.py, tests/tui/{test_plain,test_chat_app}.py, README.md, CHANGELOG.md, docs/interfaces/api-reference.md, docs/modules/chat.md, docs/Audit/{FINDINGS_REGISTER,agent-17-cli-api-acp,agent-18-chat-tui,agent-20-performance}.md)
+tests: added 11 (tests/api/test_listing.py 21 -> 32 incl. 1 parametrized x2), added 4 in tests/tui (3 plain, 1 Rich), changed 5 existing pins strengthened; scoped run: pytest tests/api/test_listing.py tests/tui/test_plain.py tests/tui/test_chat_app.py -> 181 passed; + tests/api/test_auth.py + test_mandate_api.py -> 223 passed; FULL pytest tests/conventions -q -p no:cacheprovider -> 277 passed, exit 0 (§10); ruff 0 / mypy 0 on the 5 src files + 3 test files; scripts/status.py --check -> block matches (11,765 tests)
 findings: BLOCKER 0 | MAJOR 4 (all FIXED) | MINOR 9 (8 FIXED, 1 FIXED-by-wording) | NIT 12 (9 FIXED, 3 DEFERRED)
 verdict: n/a (improver)
-ownership_violations: none (write-set = the #307 files + schemas.py; nothing else touched)
+ownership_violations: none (write-set = the #307 files + schemas.py + the four docs/Audit files the ORCH follow-up added for the citation repair; no source touched after 4762f551)
 deferred_dependencies: none blocking — one FINDING: the shared row shaper's proper home is src/paa/tui/chat/render.py (outside the write-set), it lives at plain.py EOF for now
 out_of_scope_findings: 6 (§7)
 least_confident_about: the Textual stream drops its #msg-stream node when a hostile lineage exists before the screen mounts (worked around in the test by landing the lineage after setup; cause not diagnosed — §7.6)
@@ -28,9 +28,9 @@ W1-IMPL-307; AGENTS.md (573 lines). Scratch under `/tmp/impr-307/` only.
 | # | Sev | Finding | Disposition | Where |
 |---|---|---|---|---|
 | R-307-001 | MINOR | `policy_version` described as an object | FIXED — docstring and api-reference now say sha256 hex string; the scalar set is named | `listing.py` docstring, `api-reference.md:113-118` |
-| R-307-002 | MINOR | `/health` block stale, duplicated citations | FIXED by reading the lines: `app.py:169` (the `@app.get("/health")`), `schemas.py:195` (`class HealthResponse`), `app.py:175` (`open_task_correlations(runtime.ledger, limit=None)`) | `api-reference.md:25-26, :40` |
+| R-307-002 | MINOR | `/health` block stale, duplicated citations | FIXED by reading the lines: `app.py:169` (the `@app.get("/health")`), `app.py:175` (`open_task_correlations(runtime.ledger, limit=None)`), and `schemas.py:196` (`class HealthResponse` — 195 in c716f673, corrected in b7d43cad, §10) | `api-reference.md:25-26, :40` |
 | R-307-003 | MINOR | `/tasks` limit cap unpinned (G21) | FIXED — `test_the_tasks_limit_returns_exactly_limit_newest_rows` + matched-not-scanned twin | `test_listing.py` |
-| R-307-004 | MINOR | `requester` bound asymmetric with the submission edge | FIXED — `MandateRequestBody.id` `max_length=256` (line-neutral in schemas.py); compat checked: no test or client sends an id over 256 (`[RAN grep]`); pinned by `test_a_filed_requester_id_is_always_selectable` | `schemas.py:53` |
+| R-307-004 | MINOR | `requester` bound asymmetric with the submission edge | FIXED — `MandateRequestBody.id` `max_length=256` (NOT line-neutral: my docstring edit added one line, 382 -> 383 — the claim in the 4762f551 message was wrong; per ORCH no source was touched afterwards and the 13 `schemas.py` citations in api-reference.md were re-pointed, §10); compat checked: no test or client sends an id over 256 (`[RAN grep]`); pinned by `test_a_filed_requester_id_is_always_selectable` | `schemas.py:53` |
 | R-307-005 | NIT | "Only /health stays open" | FIXED, line-neutral in app.py: "Only /health and FastAPI's own OpenAPI pages stay open" | `app.py:16-19`, `:149-151` |
 | R-307-006 | NIT | CHANGELOG redaction over-broad | FIXED both ways: the listing now redacts requester and role (so the claim is true), and the bullet names the fields exactly | `listing.py`, `CHANGELOG.md` |
 | R-307-007 | NIT | `_mandated` hand-rolls the grant payload | DEFERRED (not ≤5 lines to convert the shared helper; the NEW two-grant and conjunction pins write grants through the real `Mandate.granted_payload()` emitter instead, which is where drift would bite) | — |
@@ -101,7 +101,9 @@ TREV's number and is pinned on both surfaces.
   `status_code=401, headers={"WWW-Authenticate": "Bearer"}` at `:157`. `[RAN diff]` lines ≥77
   identical except those four.
 - `src/paa/api/schemas.py` — `id: str = Field(min_length=1, max_length=256)` in place; docstring
-  says why (line-neutral: api-reference cites `:111`, `:118`, `:195`).
+  says why — in ONE line more than before (382 -> 383; I intended and claimed line-neutral and was
+  wrong: every line below 43 moved by one, which is what blanked the 13 `schemas.py` citations in
+  api-reference.md). Repaired in docs only (§10), no source touched after 4762f551.
 - `src/paa/tui/chat/plain.py` — `from rich.cells import cell_len`; both renderers call
   `listing_row(..., indent="  ", width=self._console.width)`; EOF: `LISTING_TEXT_WIDTH = 32`,
   `_FLATTEN` translate table, `_one_line`, `listing_row`, `__all__ += [...]`.
@@ -132,7 +134,7 @@ shaper did not exist; the pre-fix forged-row and ESC breaks are TREV's measured 
 ## 6. Commands and results
 `[RAN ruff check` on 5 src + 3 test files -> `All checks passed!`] `[RAN mypy` on the 5 src files
 -> `Success: no issues found`] `[RAN scripts/status.py --check -> README.md block matches the
-generated block]` `[RAN pytest tests/conventions -q -p no:cacheprovider -o addopts=]` — was still RUNNING when this report was closed (no failure through ~45% of 277; the import-sweep subprocess tests are the slow tail) — result file `/tmp/impr-307/conventions.txt`; the orchestrator's full gate covers it. `[RAN diff]
+generated block]` `[RAN .venv/bin/python -m pytest tests/conventions -q -p no:cacheprovider -> 277 passed, exit 0 at b7d43cad]` (an earlier background attempt on c716f673 never completed and is not evidence; the orchestrator's run there FAILED — 21 blank-line citations, §10). `[RAN diff]
 of app.py ≥77 vs HEAD~4: only the four edited lines differ`. mypy on `src/paa/api/app.py` was not
 re-run separately after the docstring reflow (string-only edits; ruff clean).
 
@@ -144,7 +146,8 @@ re-run separately after the docstring reflow (string-only edits; ruff clean).
 3. `docs/operations/configuration-and-environment.md:248` "token for the mutating endpoints" — stale (O5).
 4. `tests/api/test_auth.py:66-80` docstring/parametrisation omit `/tasks`, `/gates` (O6) — NEED for its owner.
 5. `api-reference.md` other pre-existing rotted `app.py` citations (`:60`, `:111`, `:259`, `:282`,
-   `:443`, `:701`; `schemas.py:52/53` for `TaskRequestBody`) — a sweep.
+   `:443`, `:701`) — a sweep. (The 13 `schemas.py` citations in the same file were rotted too — 10 of
+   them pointed at a neighbouring model — and are now corrected in b7d43cad, §10.)
 6. In `test_chat_app.py` the hostile lineage breaks the Textual screen mount when it exists
    BEFORE `run_test()` (`#msg-stream` never appears, no exception recorded; `[UNKNOWN]` cause).
    Worked around by landing the lineage after setup — which is the realistic order, but the
@@ -163,4 +166,49 @@ Reversal: revert `4762f551` → 5 API pins + the Rich/plain one-line and width p
 - The Textual pin depends on setup order (§7.6) — passes 3x locally; if it flakes, look there first.
 - The Build-status row is hand-maintained and will drift with other W1 PRs (api/cli counts).
 - `console.md`'s three pre-rotted `chat/app.py` anchors are left as found (outside the write-set).
-- The conventions suite result was not yet in when this report was closed — read §6's file.
+- The Audit citations now name where the code lives today; they were already rotted before this PR
+  (e.g. `action_quit` was cited at `:1310-1313` while it lives at `:2215-2218`), so the repair fixed
+  more than the PR's own shift. The lock still only sees blank lines — the remaining rot is §7.5's sweep.
+
+## 10. Conventions repair (ORCH follow-up, blocking for publish)
+
+`[RAN pytest tests/conventions/test_docs_references.py::test_every_referenced_line_is_not_blank at
+c716f673]` → **21** citations on a blank line, not five; every one re-pointed by reading the target
+(`[RAN after] 11 passed`, then `[RAN full suite] 277 passed`). No source changed (commit `b7d43cad`,
+five docs files, 21 lines). Two distinct causes:
+
+(a) The PR's own one-line shifts — `chat/app.py` (+1 import at `:87`, paid back only at the renderers
+~`:1520`) and `chat/plain.py` (+1 import at `:44`) — moved every line between by one. The Audit docs
+cite code far below those points; most had ALSO drifted earlier. Each now names where the cited code
+is (read, not re-numbered):
+
+| Document:line | Old citation | What it names | New citation (read at the line) |
+|---|---|---|---|
+| docs/Audit/FINDINGS_REGISTER.md:291 | `src/paa/tui/chat/app.py:758-762` | `except Exception` → `chat.stream.mark_cancelled()` | `:1152-1157` |
+| docs/Audit/FINDINGS_REGISTER.md:294 | `src/paa/tui/chat/app.py:539-585` | `_scan_session_turns` | `:903-949` |
+| docs/Audit/FINDINGS_REGISTER.md:296 | `src/paa/tui/chat/app.py:791-817` | `_stream_buf` sink and flush | `:1241-1264` |
+| docs/Audit/agent-17-cli-api-acp.md:261 | `docs/interfaces/api-reference.md:169-181` | "Authentication: None … absent by design (single-user, loopback)" | `:261-275` (heading `:261`, "None. The API is single-user" `:263`, "absent by design (single-user, loopback)" `:275`) |
+| docs/Audit/agent-18-chat-tui.md:55 | `plain.py:278` (bare name) | the `--plain` Ctrl+C path | `src/paa/tui/chat/plain.py:498-510` (qualified; `except KeyboardInterrupt:` `:498` … `return` `:510`) |
+| docs/Audit/agent-18-chat-tui.md:115 | `src/paa/tui/chat/plain.py:458-476` | one sanitizer retained for the streamed turn | `:622-662` (`sanitizer = TerminalSanitizer()` `:622`, `sanitizer.finish()` `:662`) |
+| docs/Audit/agent-18-chat-tui.md:255 | `src/paa/tui/chat/app.py:1310-1313` | `action_quit` awaits `_stop_turn()` then `self.exit()` | `:2215-2218` |
+| docs/Audit/agent-20-performance.md:158 | `src/paa/tui/chat/app.py:137-140` | `_RESUME_WINDOW = 500` | `:141` |
+
+(b) My own off-by-one in `src/paa/api/schemas.py`: the `MandateRequestBody` docstring edit in
+4762f551 replaced a one-line sentence with two (382 → 383 lines) while its message and my §4 called it
+line-neutral. That blanked the 13 `schemas.py` citations in `docs/interfaces/api-reference.md`. Per
+the ORCH's "do not change any source" they were re-pointed in the doc — to each named model's `class`
+line, read at the line: `HealthResponse` `:196` (`api-reference.md:26`, `:236`), `TaskRequestBody`
+`:62` (`:46`, `:227`), `TaskSummaryView` `:112` (`:121`), `OpenGateView` `:119` (`:122`),
+`LedgerEventView` `:185` (`:174`, `:235`), `SignalRequest` `:135` (`:191`, `:231`), `SignalResponse`
+`:144` (`:195`, `:232`), `TaskStatusResponse` `:90` (`:219`). Three of those (`:26`, `:121`, `:122`)
+were correct before my +1; the other ten were pre-existing rot (REV O7) that the blank-line check
+had happened not to catch, now corrected.
+
+Correction to my earlier text: the c716f673 commit message and the first version of this report
+claimed `schemas.py` line neutrality and a "/health block cites `schemas.py:195`". Both were wrong
+by one; the report and the doc now say 196. `console.md`'s `chat/app.py:263-269/281/565` anchors
+(§7.2) were already wrong on main and are not cited as fixed.
+
+Commands at head `b7d43cad`: `[RAN pytest tests/conventions -q -p no:cacheprovider -> 277 passed,
+exit 0]`; `[RAN scripts/status.py --check -> README.md block matches the generated block]`;
+`[RAN git status --short -> empty]`.
