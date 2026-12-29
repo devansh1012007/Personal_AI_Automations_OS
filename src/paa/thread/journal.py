@@ -205,6 +205,8 @@ class ThreadJournal:
         duration_ms: float,
         record_run_dir: str | None,
         workspace_state: Mapping[str, Any] | None = None,
+        task_completion: str | None = None,
+        completion_summary: str | None = None,
     ) -> LedgerEvent:
         """Append ``THREAD_SEGMENT_ENDED`` — the stint's outcome row.
 
@@ -238,6 +240,10 @@ class ThreadJournal:
         }
         if workspace_state is not None:
             payload["workspace_state"] = dict(workspace_state)
+        if task_completion is not None:
+            payload["task_completion"] = task_completion
+        if completion_summary is not None:
+            payload["completion_summary"] = completion_summary
         return await self._append(
             EventType.THREAD_SEGMENT_ENDED,
             payload,

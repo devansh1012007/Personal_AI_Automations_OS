@@ -248,10 +248,19 @@ class TestTheSweepEventSession:
         )
         # The snapshot is how a projection reaches the sweep with a session
         # id that was never set: it is replayed as-is, empty string and all.
+        # The empty ``step_attempts`` map is the new-format contract (#323):
+        # a snapshot whose dump lacks the field is a legacy cache miss and
+        # replays from genesis, so a fixture that wants the as-is replay
+        # must carry the field — empty, which is the truth for this lineage.
         await ledger.save_snapshot(
             cid,
             5,
-            {"correlation_id": str(cid), "session_id": "", "phase": "EXECUTING"},
+            {
+                "correlation_id": str(cid),
+                "session_id": "",
+                "phase": "EXECUTING",
+                "step_attempts": {},
+            },
         )
 
         report = await engine(ledger, db).boot_sweep()
@@ -279,10 +288,18 @@ class TestTheSweepEventSession:
         await ledger.append(
             LedgerEvent.create(cid, EventType.EXECUTION_STARTED, payload={"step_index": 0})
         )
+        # The new-format snapshot contract (#323): the empty ``step_attempts``
+        # map makes this a current-format snapshot, replayed as-is — the
+        # empty string and all of the pin below.
         await ledger.save_snapshot(
             cid,
             5,
-            {"correlation_id": str(cid), "session_id": "", "phase": "EXECUTING"},
+            {
+                "correlation_id": str(cid),
+                "session_id": "",
+                "phase": "EXECUTING",
+                "step_attempts": {},
+            },
         )
 
         await engine(ledger, db).boot_sweep()
@@ -315,10 +332,18 @@ class TestTheSweepEventSession:
         await ledger.append(
             LedgerEvent.create(cid, EventType.EXECUTION_STARTED, payload={"step_index": 0})
         )
+        # Same new-format contract as the two pins above: the field is
+        # present and empty, so the snapshot is a hit and the head's session
+        # — not the last event's — is what the sweep reads.
         await ledger.save_snapshot(
             cid,
             5,
-            {"correlation_id": str(cid), "session_id": "", "phase": "EXECUTING"},
+            {
+                "correlation_id": str(cid),
+                "session_id": "",
+                "phase": "EXECUTING",
+                "step_attempts": {},
+            },
         )
 
         await engine(ledger, db).boot_sweep()

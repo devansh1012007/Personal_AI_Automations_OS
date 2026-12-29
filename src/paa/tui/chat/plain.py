@@ -235,11 +235,10 @@ class PlainChat:
         )
         _prime_readline(self._wiring.home)
         # The work door's ASK half (issue #64, M3): when the host bound a
-        # workspace, this surface owns the confirm — a y/N read. The
-        # getattr is the duck-typed fake wiring the tests build (the
-        # journal's own duck-typing rule); a wiring without the door is
-        # just the no-workspace posture.
-        work = getattr(self._wiring.service, "work_tools", None)
+        # workspace, this surface owns the confirm — a y/N read. Reading
+        # ChatService.work_tools directly (issue #432) keeps the contract
+        # typed rather than silently falling back to _deny_confirm on rename.
+        work = self._wiring.service.work_tools
         if work is not None:
             work.bind_confirm(self._confirm_tool_call)
         try:

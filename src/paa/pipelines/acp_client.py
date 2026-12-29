@@ -6,7 +6,12 @@ facade drives it, and the call journal wraps it. PAA spawns a *configured*
 external ACP agent (the ``agent_command`` param, ``shlex``-split — a run
 without one refuses by name, it does not guess an agent) inside the
 sandbox behind a :class:`~paa.sandbox.base.SandboxSession`, and drives
-**one exchange**: initialize, one session, one prompt turn. The mediation
+**one exchange**: initialize, one session, one prompt turn. The session is
+new, or — when the run's ``session_id`` param carries the id a previous
+exchange's result and journal row recorded — the agent's prior session
+resumed over ``session/load`` (#416): the id is the run-to-run handle, and
+every exchange's id lands in the ``acp.exchange`` result so the next run
+can name it. The mediation
 itself — permission asks answered by the deterministic policy, file reads
 answered from the jailed workspace, every ask and read journalled — is
 :class:`paa.acp.client.AcpClient`'s, unchanged; this module is the
@@ -138,8 +143,8 @@ class AcpExchangeFacade:
         self._sandbox = sandbox
         self._journal = journal
         self._workspace = Path(workspace)
-        # The mediation ledger: the run's ledger, handed through so every
-        # mediated ask/read is journalled on the lineages AcpClient mints.
+        # The mediation ledger: the run's ledger, handed through with the
+        # run's correlation id so mediated asks/reads join the run's lineage.
         self._ledger = ledger
         # The deterministic permission policy the agent's asks are answered
         # by. ``None`` means the unattended default: ASK-mode verdicts on an
@@ -201,12 +206,17 @@ class AcpExchangeFacade:
         timeout_s: int = 600,
         memory_mb: int = 512,
         update_sink: Any = None,
+        resume_session_id: str = "",
     ) -> ExchangeOutcome:
         """Spawn the configured agent and drive one exchange, journalled.
 
         PROPOSED lands before the child is spawned (ledger-before-effect,
         the one invariant). The prompt rides the fingerprint by its
         SHA-256, never as text; the result rides by its bounded facts.
+        A non-empty ``resume_session_id`` loads that agent session
+        (``session/load``) instead of creating a new one, and the id being
+        resumed rides the PROPOSED params — a resumed exchange is a fact
+        before it is an exchange.
         ``update_sink`` (optional) receives every streamed update as it
         arrives — the operator's renderer's seam; the journal stays
         hash-only regardless of who watches the stream. A failure inside
@@ -235,6 +245,11 @@ class AcpExchangeFacade:
             "timeout_s": timeout_s,
             "memory_mb": memory_mb,
         }
+        if resume_session_id:
+            # Part of the call's identity: the fingerprint covers it, and
+            # the shape preview renders the id by length and digest only
+            # (the journal's opaque-string rule), never as content.
+            params["resume_session_id"] = resume_session_id
         await self._journal.call_proposed(1, "acp.exchange", params)
         try:
             exchange = await self._drive(
@@ -243,6 +258,7 @@ class AcpExchangeFacade:
                 on_update=on_update,
                 timeout_s=timeout_s,
                 memory_mb=memory_mb,
+                resume_session_id=resume_session_id,
             )
         except BaseException as exc:
             # The FAILED row is shielded: an exchange killed mid-turn must
@@ -290,8 +306,13 @@ class AcpExchangeFacade:
         on_update: Any,
         timeout_s: int,
         memory_mb: int,
+        resume_session_id: str = "",
     ) -> ExchangeOutcome:
         """The exchange itself: :class:`AcpClient`, unchanged, one turn.
+
+        ``resume_session_id`` names the agent session to load; an empty one
+        creates a new session. The loaded id (the agent's echo, or the one
+        requested) is what the exchange reports.
 
         Imported here rather than at module scope: the client front pulls
         the coder journal and the ACP wire kit, and a module that only
@@ -301,11 +322,14 @@ class AcpExchangeFacade:
         and close, with margin — so a wedged agent cannot outlive the
         exchange's own wall clock.
         """
-        from paa.acp.client import AcpClient
+        from paa.acp.client import AcpClient, handshake_timeout_for
 
-        client = AcpClient(tuple(command), policy=self._policy or ToolPermissionPolicy(
-            mode=ToolPermissionMode.ASK
-        ), ledger=self._ledger)
+        client = AcpClient(
+            tuple(command),
+            policy=self._policy or ToolPermissionPolicy(mode=ToolPermissionMode.ASK),
+            ledger=self._ledger,
+            correlation_id=self.correlation_id,
+        )
         await client.start(
             self._sandbox,
             workspace=self._workspace,
@@ -313,8 +337,12 @@ class AcpExchangeFacade:
             memory_mb=memory_mb,
         )
         try:
-            await client.initialize()
-            session_id = await client.new_session()
+            handshake_timeout = handshake_timeout_for(timeout_s)
+            await client.initialize(timeout_seconds=handshake_timeout)
+            if resume_session_id:
+                session_id = await client.load_session(resume_session_id)
+            else:
+                session_id = await client.new_session(timeout_seconds=handshake_timeout)
             stop = await client.prompt(
                 session_id,
                 prompt,
@@ -439,7 +467,9 @@ class AcpClientPipeline:
     task's goal (non-empty — a prompt-less exchange is not an exchange),
     the agent command from the task's ``agent_command`` param
     (``shlex``-split — no shell is involved, so metacharacters stay
-    literal data), the knobs from the remaining params, and the result
+    literal data), the knobs from the remaining params — ``session_id``
+    resumes the agent session a previous run's result recorded instead of
+    creating a new one — and the result
     maps the turn's stop reason onto the pipeline's — ``end_turn`` is
     ``completed``, everything else is ``failed`` *with the stop reason
     riding the metrics*, because a stopped turn is a successful exchange
@@ -462,8 +492,26 @@ class AcpClientPipeline:
             prompt=prompt,
             timeout_s=_int_param(task, "timeout_s", 600),
             memory_mb=_int_param(task, "memory_mb", 512),
+            resume_session_id=self._resume_session_id_from(task),
         )
         return self._result(outcome)
+
+    @staticmethod
+    def _resume_session_id_from(task: PipelineTask) -> str:
+        """The ``session_id`` param as the id to resume; absent or blank
+        means a new session. A non-string is refused by name rather than
+        stringified — an id is the agent's opaque handle, never a number
+        or an object coerced into one."""
+        raw = task.params.get("session_id")
+        if raw is None:
+            return ""
+        if not isinstance(raw, str):
+            raise PaaError(
+                "builtin.acp-client's 'session_id' param must be a string: "
+                "the agent session id a previous exchange recorded",
+                pipeline="builtin.acp-client",
+            )
+        return raw.strip()
 
     def _command_from(self, task: PipelineTask) -> list[str]:
         """The ``agent_command`` param as argv; an unconfigured run refuses."""

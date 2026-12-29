@@ -39,8 +39,8 @@ CRUD over `hot_serving_skill_registry`; idempotent on `(skill_name, version)` +
 content (UNIQUE on `skill_name`; same version + unchanged content = no-op,
 changed content or new version = in-place rewrite).
 `search()`: semantic if vector store supplied, else trigram/`LIKE` + bounded
-Jaccard re-rank; corrupt rows tolerated (logged, returned None) (`skills/registry.py:279`,
-`:445`).
+Jaccard re-rank; corrupt rows tolerated (logged, returned None) (`skills/registry.py:290`,
+`:456`).
 
 ### `usa.py` — UnifiedSkillAdapter
 `dispatch(skill_name, arguments, mode, sandbox, secret_broker, ...)` →
@@ -108,7 +108,7 @@ invalidates handle on exit (`skills/secrets.py:522`). Audit log of accesses/deni
 
 - Unknown/inactive skill or no adapter → `SkillContractError` (`usa.py:168`).
 - Missing permissions → `PermissionDeniedError` (`usa.py:168`).
-- Corrupt registry row → logged, returned as None (`skills/registry.py:445`).
+- Corrupt registry row → logged, returned as None (`skills/registry.py:456`).
 - Adapter invoke exceptions → `ok=False` in `SkillResult` (samples for
   optimiser, `usa.py` docstring).
 

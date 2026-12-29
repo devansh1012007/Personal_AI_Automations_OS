@@ -88,6 +88,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
   favour of the live `docs/Audit/remediation/findings-ledger.csv` (#99).
 - The redirect note left at `docs/plans-and-audits/MCP_AND_PLUGINS.md` by the #99 dedup is trimmed
   to a short pointer to the canonical `docs/MCP_AND_PLUGINS.md` (#289).
+- `paa acp client` prints the agent's ACP session id after every turn (`session id: ...`), and
+  `--session-id <id>` resumes that agent session (`session/load`) instead of creating a new one; an
+  id the agent does not know fails the run instead of silently starting fresh. The `builtin.acp-client`
+  pipeline gets the same handle as a `session_id` param, and every exchange's id rides its
+  `acp.exchange` journal row and result (#416).
 
 ### Fixed
 
@@ -98,6 +103,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
   the cancellation reaches `ChiefOrchestrator.run()`'s caller, no later parent step or sibling runs,
   and the delegation's reservations are released — the propagation the external adapters already
   had (#321).
+- `paa mcp serve`: an unauthenticated request no longer appends a `POLICY_BLOCKED` ledger row
+  per attempt. The first refusal of each `(method, reason)` pair on a connection is journaled,
+  repeats are counted in-process and logged (on the first repeat, then every 100th), and at most
+  16 distinct pairs are journaled per connection, so a token-probing loop cannot flood the ledger
+  (#346).
+- `paa acp serve`: a long-lived connection no longer grows its session table without bound. At
+  most 64 sessions live on one connection; when the connection is full, `session/new` ends the
+  least recently used idle session (`stopped_reason="acp-evicted"`) to make room, and answers
+  `-32002` (`session limit reached`) while every session has a turn in flight rather than
+  disrupting a turn (#347).
+- `@paa/pipeline-client` (the TypeScript SDK): a pipeline child that exits while `initialize()`,
+  `run()` or another request is in flight now fails those requests with a `ConnectionError`
+  instead of leaving them pending forever, a ctx reply written to the dead child's stdin no longer
+  crashes the host on EPIPE, and a child that cannot be spawned is reported the same way instead
+  of killing the host with an unhandled `error` event (#351).
+- `paa_pipeline` (the Python pipeline child SDK): `serve()` no longer dies on a host frame that
+  `json.loads` refuses with something other than a `JSONDecodeError` — an integer past CPython's
+  int-string conversion limit (a plain `ValueError`) or nesting past the scanner's recursion guard
+  (a `RecursionError`). Such a frame is dropped with a one-line note on stderr (its type, never
+  its content) and the loop keeps serving, instead of cancelling the live run and failing every
+  pending ctx call (#352).
+
 - `paa record run` looks a bare harness name up on your `PATH` when the sandbox cannot find it
   (process-isolation backend only), and a command missing from the sandbox `PATH` now says so
   instead of only "failed to start sandboxed session process" (#133).
@@ -130,6 +157,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
 - `paa pipeline run` refuses an explicit `--mode` or `--yes` on any pipeline other than
   `coder.tool-loop` (exit 1, naming the flags) before anything runs; the flags were silently
   ignored there (#353).
+- `SkillRegistry.register` rewrites a same-version skill row when the contract's content changed
+  (a marketplace re-stage of the same version, a re-published `0.1.0`) instead of leaving the old
+  permissions, risk profile, invocation and checksum on the row while the staged files are the
+  new bytes; a corrupt row is healed the same way. Unchanged content is still a no-op that keeps
+  the learned `reliability_weight`, and that path now returns the stored contract (#340).
+- The Docker sandbox backend no longer pins its first `healthcheck()` answer for the process
+  lifetime: a refusal is cached for 10 s and a clean answer for 60 s (both stamped when the probe
+  answers), so a daemon socket blip at boot no longer selects the process backend for a whole
+  `auto` session nor makes every later `run()` raise "docker backend is not available" while
+  Docker is fine (#341).
+- The credential broker refuses two stored credentials that would release under the same
+  environment variable: `env_key` maps `stripe.key` and `stripe_key` to one name, so a consumer
+  asking for both used to get one entry whose value depended on iteration order. `put` and
+  `Broker.release` now refuse such a pair with `CREDENTIAL_ENV_KEY_COLLISION` (naming the other
+  credential and the shared key, never a value); a pair that reached disk by hand is refused at
+  release (#342).
+- `paa backup import` rebuilds the correlation heads by streaming the restored ledger in
+  batches through a keyset cursor (`sequence_id > ? … LIMIT ?`) instead of loading every ledger row
+  into memory at once, so a large restore no longer risks running out of memory at the head-rebuild
+  step after the ledger had already been restored (#344). A non-positive `batch_size` is now
+  refused before the journal, the lock, or any write exists.
+- A step interrupted mid-attempt no longer restarts its attempt numbering when the task is
+  resumed. The next attempt index per step is now folded from the ledger into
+  `TaskProjection.step_attempts`, so the resumed attempt gets a fresh idempotency key instead of
+  colliding with the pre-crash row and being silently suppressed — the loop that re-ran the same
+  attempt on every sweep. A step whose retry budget was already spent fails explicitly on resume,
+  and a replay snapshot written before this change is treated as a cache miss and the lineage is
+  replayed from genesis (#323).
 
 ### Removed
 

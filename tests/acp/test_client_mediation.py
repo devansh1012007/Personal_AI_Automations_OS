@@ -26,6 +26,7 @@ import json
 import os
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -901,3 +902,137 @@ class TestTheWriteResidual:
             assert not (workspace / "out.txt").exists()
         finally:
             await client.close()
+
+
+class TestJournalLineageCorrelation:
+    """Mediated tool calls link to the spawning invocation's correlation_id."""
+
+    @staticmethod
+    def _client(
+        ledger: Any,
+        workspace: Path,
+        *,
+        correlation_id: uuid.UUID | None = None,
+    ) -> AcpClient:
+        client = AcpClient(
+            ("unused-agent",),
+            policy=ToolPermissionPolicy(mode=PermissionMode.BYPASS),
+            ledger=ledger,
+            correlation_id=correlation_id,
+        )
+        client._workspace = workspace
+        return client
+
+    @staticmethod
+    def _ask() -> dict[str, Any]:
+        return {
+            "sessionId": "agent-session-corr",
+            "toolCall": {
+                "toolCallId": "call-corr",
+                "name": "bash",
+                "rawInput": {"command": "git status --short"},
+            },
+            "options": [{"kind": "allow_once", "optionId": "allow-1"}],
+        }
+
+    async def test_provided_correlation_id_links_permission_and_fs_read_events(
+        self, ledger, tmp_path
+    ) -> None:
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        (workspace / "note.txt").write_text("hello")
+        lineage = uuid.uuid4()
+        client = self._client(ledger, workspace, correlation_id=lineage)
+
+        await client._mediate_permission(1, self._ask())
+        await client._serve_fs_read(
+            2,
+            {"sessionId": "agent-session-corr", "path": str(workspace / "note.txt")},
+        )
+
+        proposed = await tool_events(ledger, EventType.TOOL_CALL_PROPOSED)
+        completed = await tool_events(ledger, EventType.TOOL_CALL_COMPLETED)
+        assert len(proposed) == 2
+        assert len(completed) == 2
+        assert {event.correlation_id for event in proposed} == {lineage}
+        assert {event.correlation_id for event in completed} == {lineage}
+
+    async def test_omitted_correlation_id_keeps_fresh_lineage_per_call(
+        self, ledger, tmp_path
+    ) -> None:
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        (workspace / "note.txt").write_text("hello")
+        client = self._client(ledger, workspace)
+
+        await client._mediate_permission(1, self._ask())
+        await client._serve_fs_read(
+            2,
+            {"sessionId": "agent-session-corr", "path": str(workspace / "note.txt")},
+        )
+
+        proposed = await tool_events(ledger, EventType.TOOL_CALL_PROPOSED)
+        assert len(proposed) == 2
+        assert proposed[0].correlation_id != proposed[1].correlation_id
+
+    def test_bind_correlation_id_rejects_conflicting_rebind(self, ledger, tmp_path) -> None:
+        first = uuid.uuid4()
+        second = uuid.uuid4()
+        client = self._client(ledger, tmp_path, correlation_id=first)
+
+        client.bind_correlation_id(first)  # idempotent
+        assert client.correlation_id == first
+
+        with pytest.raises(RuntimeError, match="already bound"):
+            client.bind_correlation_id(second)
+        assert client.correlation_id == first
+
+    async def test_exchange_facade_passes_its_correlation_id_to_acp_client(
+        self, ledger, tmp_path, monkeypatch
+    ) -> None:
+        import paa.acp.client as acp_client_mod
+        from paa.pipelines.acp_client import AcpExchangeFacade
+
+        expected = uuid.uuid4()
+        captured: dict[str, Any] = {}
+
+        class _FakeJournal:
+            run_id = expected
+
+        class _FakeAcpClient:
+            def __init__(self, command: tuple[str, ...], **kwargs: Any) -> None:
+                self.agent_capabilities: dict[str, Any] = {}
+                captured["command"] = command
+                captured.update(kwargs)
+
+            async def start(self, *args: Any, **kwargs: Any) -> None:
+                return None
+
+            async def initialize(self, **kwargs: Any) -> None:
+                return None
+
+            async def new_session(self, **kwargs: Any) -> str:
+                return "sess-1"
+
+            async def prompt(self, *args: Any, **kwargs: Any) -> str:
+                return "end_turn"
+
+            async def close(self) -> None:
+                return None
+
+        monkeypatch.setattr(acp_client_mod, "AcpClient", _FakeAcpClient)
+        fake_journal: Any = _FakeJournal()
+        facade = AcpExchangeFacade(
+            journal=fake_journal,
+            sandbox=SubprocessSandbox(),
+            workspace=tmp_path,
+            ledger=ledger,
+        )
+        await facade._drive(
+            ("agent-bin",),
+            prompt="hello",
+            on_update=None,
+            timeout_s=5,
+            memory_mb=64,
+        )
+        assert captured["correlation_id"] == expected

@@ -158,6 +158,20 @@ class Agent:
         if method == "session/new":
             self.result(request_id, {"sessionId": self._session_id})
             return
+        if method == "session/load":
+            # The resume half of the wire (#416): the one id this agent can
+            # load is its own; anything else is the spec's "resource not
+            # found", and a non-string id is malformed params. The reply is
+            # the spec's LoadSessionResponse — no sessionId field — so the
+            # client keeps the id it asked for.
+            requested = params.get("sessionId")
+            if not isinstance(requested, str) or not requested:
+                self.error(request_id, -32602, "session/load requires a sessionId")
+            elif requested != self._session_id:
+                self.error(request_id, -32002, f"session not found: {requested}")
+            else:
+                self.result(request_id, {})
+            return
         if method == "session/prompt":
             self.run_turn(request_id, params)
             return

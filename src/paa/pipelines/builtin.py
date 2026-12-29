@@ -1034,7 +1034,15 @@ class BuiltinPlanExecuteCritique:
             if self.stages.worker_context_builder is not None:
                 worker_packet = await self._hydrate_worker(state, ctx, index, step)
 
-            for attempt in range(self._max_step_retries + 1):
+            start_attempt = state.step_attempts.get(index, 0)
+            if start_attempt > self._max_step_retries:
+                raise PaaError(
+                    "step already exhausted its retry budget before resume",
+                    step_index=index,
+                    attempt=start_attempt,
+                    retries=self._max_step_retries,
+                )
+            for attempt in range(start_attempt, self._max_step_retries + 1):
                 await self._host.emit(
                     agent_ctx.correlation_id,
                     EventType.EXECUTION_STARTED,

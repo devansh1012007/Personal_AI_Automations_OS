@@ -62,7 +62,7 @@ PLAN_COMPILED → POLICY_CLEARED → EXECUTION_STARTED → (per step)
 EXECUTION_COMPLETED / VALIDATION_FAILED → CRITIQUE_CONCLUDED → MUTATION_COMMITTED`.
 Branches: `POLICY_BLOCKED / SECURITY_VIOLATION` (terminal blocked),
 `AWAITING_HUMAN_ATTESTATION` (parks), `STATE_ROLLBACK_TRIGGERED` (drift → restore).
-`src/paa/core/types.py:129`; `src/paa/ledger/replay.py:150`.
+`src/paa/core/types.py:129`; `src/paa/ledger/replay.py:154`.
 
 ## Permission model
 
@@ -151,7 +151,7 @@ Branches: `POLICY_BLOCKED / SECURITY_VIOLATION` (terminal blocked),
   modality) / SHEDDING (refuse discretionary ingestion, HTTP 429). Control-plane
   streams always accepted. `src/paa/storage/queue/backpressure.py:77`.
 - **Daemon** — Dispatch, ingestion, and maintenance loops over one shared runtime;
-  boot recovery runs first. `src/paa/daemon.py:108`.
+  boot recovery runs first. `src/paa/daemon.py:129`.
 - **Recovery / boot sweep** — Replays open lineages from the ledger (never the
   queue), reconciles the workspace against a checksum manifest, restores drift,
   re-queues resumable tasks, parks human-gated tasks. `src/paa/ledger/recovery.py`.

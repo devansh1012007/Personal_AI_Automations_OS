@@ -105,7 +105,11 @@ def serve(
         "the refusal is the point. Override with PAA_ALLOW_PROCESS_SANDBOX=1.",
     ),
 ) -> None:
-    """Serve PAA's chat loop over stdio as an ACP agent (JSON-RPC 2.0, NDJSON)."""
+    """Serve PAA's chat loop over stdio as an ACP agent (JSON-RPC 2.0, NDJSON).
+
+    Chat-only, no workspace tools: session cwd jails fs/read_text_file reads,
+    but prompt turns do not wire coder file-write, shell, or git tools.
+    """
     from paa.acp.server import ACPServer
     from paa.chat.service import ChatService
     from paa.runtime import Runtime
@@ -224,6 +228,13 @@ def client(
     prompt: str = typer.Option(
         ..., "--prompt", help="The one prompt turn to drive (v1: one turn per run)."
     ),
+    session_id: str = typer.Option(
+        "",
+        "--session-id",
+        help="Resume a prior agent session by the id a previous run printed "
+        "(session/load) instead of creating a new one; the id is printed after "
+        "every run so a later run can continue the agent's thread.",
+    ),
     timeout_s: float = typer.Option(
         120.0, "--timeout", help="Budget on the prompt turn, seconds."
     ),
@@ -254,8 +265,13 @@ def client(
         "Override with PAA_ALLOW_PROCESS_SANDBOX=1.",
     ),
 ) -> None:
-    """Drive one mediated prompt turn through an external ACP agent (the T2 front)."""
-    from paa.acp.client import AcpClient
+    """Drive one mediated prompt turn through an external ACP agent (the T2 front).
+
+    The agent's session id is printed after the turn (``session id: ...``):
+    pass it back with ``--session-id`` to resume that agent session instead
+    of starting a fresh one — the one-door form of #416's multi-turn resume.
+    """
+    from paa.acp.client import AcpClient, handshake_timeout_for
     from paa.coder.permissions import PermissionMode, ToolPermissionPolicy
     from paa.config import get_settings
     from paa.core.errors import PaaError
@@ -280,7 +296,7 @@ def client(
         console.print(f"[red]acp client refused:[/red] {exc}")
         raise typer.Exit(2) from exc
 
-    async def _run() -> str:
+    async def _run() -> tuple[str, str]:
         settings = get_settings()
         # P2-1 at this door: the ``--unattended`` declaration reaches the
         # factory, which refuses the advisory-containment degrade instead of
@@ -302,12 +318,16 @@ def client(
                 async def render(update: dict[str, Any]) -> None:
                     _render_update(console, update)
 
-                await acp.initialize()
-                session_id = await acp.new_session()
+                handshake_timeout = handshake_timeout_for(timeout_s)
+                await acp.initialize(timeout_seconds=handshake_timeout)
+                if session_id:
+                    loaded = await acp.load_session(session_id)
+                else:
+                    loaded = await acp.new_session(timeout_seconds=handshake_timeout)
                 stop = await acp.prompt(
-                    session_id, prompt, on_update=render, timeout_seconds=timeout_s
+                    loaded, prompt, on_update=render, timeout_seconds=timeout_s
                 )
-                return stop
+                return stop, loaded
             finally:
                 # Unconditional teardown: a timeout or a failed turn must
                 # not orphan the agent tree. close() is idempotent and safe
@@ -317,7 +337,7 @@ def client(
             await runtime.close()
 
     try:
-        stop = asyncio.run(_run())
+        stop, live_session_id = asyncio.run(_run())
     except ProcessSandboxRefused as exc:
         console.print(
             f"[red]acp client refused: PROCESS_SANDBOX_UNATTENDED[/red] {exc}"
@@ -331,6 +351,9 @@ def client(
         raise typer.Exit(1) from exc
     colour = "green" if stop == "end_turn" else "yellow"
     console.print(f"[{colour}]stop reason: {stop or 'none'}[/{colour}]")
+    # The id is the resume handle: a later ``--session-id`` run continues
+    # this agent session (session/load) instead of re-priming a new one.
+    console.print(f"[dim]session id: {rich.markup.escape(live_session_id)}[/dim]")
 
 
 @app.command("opencode")
@@ -370,7 +393,7 @@ def opencode(
     variable names are explicitly selected from PAA's fixed allowlist.
 
     The door is pinned to the thread harness registry's verified OpenCode
-    build, currently ==1.19.6 — the pin moves only after ADR-0060 §5's
+    build, currently >=1.19.6,<3.0.0 — the pin moves only after ADR-0060 §5's
     per-installed-version re-verification, so other installed versions are
     refused by name with the install-the-verified-build remedy. The
     verified build of record installs as `npm i -g opencode-ai@1.19.6`

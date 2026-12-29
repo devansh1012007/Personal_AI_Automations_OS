@@ -425,7 +425,8 @@ class TestTheVersionGrammarDoesNotDrift:
             ("==", 0, 179, 0),
         )
         assert parse_version_range(_binding("opencode").version_range) == (
-            ("==", 1, 19, 6),
+            (">=", 1, 19, 6),
+            ("<", 3, 0, 0),
         )
 
 
@@ -606,3 +607,81 @@ class TestThirdPartyAcpBridgePinning:
                 approval_mode="unrestricted",
             )
 
+
+class TestRecordProxyMcpConfig:
+    """Issue #415: ``record_run_dir`` wires verified MCP config doors only."""
+
+    def test_claude_code_passes_mcp_config_only_when_recording(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(harness_module, "_vendor_bin", lambda name: f"/bin/{name}")
+        run_dir = tmp_path / "record" / "run-1"
+
+        plain_argv = _binding("claude-code").command_for(_CONTEXT)
+        assert "--mcp-config" not in plain_argv
+
+        rec_ctx = BindingContext(
+            workspace=_CONTEXT.workspace,
+            thread_id=_CONTEXT.thread_id,
+            segment_id=_CONTEXT.segment_id,
+            record_run_dir=run_dir,
+        )
+        rec_argv = _binding("claude-code").command_for(rec_ctx)
+        assert "--mcp-config" in rec_argv
+        cfg_idx = rec_argv.index("--mcp-config")
+        assert rec_argv[cfg_idx + 1] == str(run_dir / "mcp-servers.json")
+        # The brief stays the trailing prompt slot.
+        assert rec_argv[-1] == harness_module._ONE_SHOT_PROMPT
+
+    def test_opencode_sets_opencode_config_env_only_when_recording(
+        self, tmp_path: Path
+    ) -> None:
+        run_dir = tmp_path / "record" / "run-2"
+
+        plain_env = _binding("opencode").env_for(_CONTEXT)
+        assert "OPENCODE_CONFIG" not in plain_env
+
+        rec_ctx = BindingContext(
+            workspace=_CONTEXT.workspace,
+            thread_id=_CONTEXT.thread_id,
+            segment_id=_CONTEXT.segment_id,
+            record_run_dir=run_dir,
+        )
+        rec_env = _binding("opencode").env_for(rec_ctx)
+        assert rec_env["OPENCODE_CONFIG"] == str(run_dir / "opencode-mcp.json")
+
+    def test_codex_does_not_invent_unverified_mcp_flag(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(harness_module, "_vendor_bin", lambda name: f"/bin/{name}")
+        run_dir = tmp_path / "record" / "run-3"
+        rec_ctx = BindingContext(
+            workspace=_CONTEXT.workspace,
+            thread_id=_CONTEXT.thread_id,
+            segment_id=_CONTEXT.segment_id,
+            record_run_dir=run_dir,
+        )
+        assert _binding("codex").command_for(rec_ctx) == _binding("codex").command_for(
+            _CONTEXT
+        )
+
+    def test_shared_mcp_config_builders_emit_unbuffered_proxy_argv(
+        self, tmp_path: Path
+    ) -> None:
+        import json
+
+        from paa.recorder.core import mcp_servers_config_json, opencode_mcp_config_json
+
+        run_dir = tmp_path / "record" / "run-4"
+        claude_cfg = json.loads(mcp_servers_config_json(run_dir))
+        server = claude_cfg["mcpServers"]["paa-record"]
+        assert server["command"] == sys.executable
+        assert server["args"][:2] == ["-u", "-c"]
+        assert server["args"][-4:] == ["record", "proxy", "--run-dir", str(run_dir)]
+
+        opencode_cfg = json.loads(opencode_mcp_config_json(run_dir))
+        oc_server = opencode_cfg["mcp"]["paa-record"]
+        assert oc_server["enabled"] is True
+        assert oc_server["command"][0] == sys.executable
+        assert oc_server["command"][1] == "-u"
+        assert oc_server["command"][-4:] == ["record", "proxy", "--run-dir", str(run_dir)]

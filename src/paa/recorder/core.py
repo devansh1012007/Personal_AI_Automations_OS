@@ -44,6 +44,7 @@ import asyncio
 import codecs
 import contextlib
 import hashlib
+import json
 import math
 import re
 import select
@@ -84,11 +85,16 @@ from paa.recorder.record import RunRecord
 from paa.sandbox.base import Sandbox, SandboxResult, SandboxSpec
 
 __all__ = [
+    "MCP_SERVERS_CONFIG_NAME",
+    "OPENCODE_MCP_CONFIG_NAME",
     "POLICY_MODES",
     "PolicySpec",
     "RecordOutcome",
     "RecorderCore",
     "child_env_for_run",
+    "mcp_servers_config_json",
+    "opencode_mcp_config_json",
+    "proxy_command_argv",
 ]
 
 #: The recorder's version, stamped on every artifact it writes.
@@ -279,6 +285,80 @@ def child_env_for_run(run_id: str, run_dir: Path, workspace: Path) -> dict[str, 
             f"paa record proxy --run-dir {shlex.quote(str(run_dir))}"
         ),
     }
+
+
+#: File names for generated MCP proxy configs written inside a run dir.
+MCP_SERVERS_CONFIG_NAME = "mcp-servers.json"
+OPENCODE_MCP_CONFIG_NAME = "opencode-mcp.json"
+
+
+#: The proxy grandchild's ``-c`` bootstrap when a caller names no root: the
+#: bare app import, which resolves whatever ``paa`` THIS interpreter's own
+#: install resolves. A caller that knows the tree it scored (the evals
+#: launchers, ``evals/harnesses/``) passes its own rooted ``bootstrap`` — the
+#: one channel no reserved key governs, ``build_child_env`` refusing
+#: ``PYTHONPATH`` in ``spec.env`` (#338).
+UNROOTED_PROXY_BOOTSTRAP = "from paa.cli.main import app; app()"
+
+
+def proxy_command_argv(
+    run_dir: Path | str, bootstrap: str = UNROOTED_PROXY_BOOTSTRAP
+) -> list[str]:
+    """The interpreter argv serving ``paa record proxy --run-dir <dir>``.
+
+    Uses ``sys.executable`` with ``-u`` (issue #370) so the NDJSON protocol
+    stream is never block-buffered, and resolves this checkout's CLI even
+    under a minimal sandbox PATH.
+    """
+    return [
+        sys.executable,
+        "-u",
+        "-c",
+        bootstrap,
+        "record",
+        "proxy",
+        "--run-dir",
+        str(run_dir),
+    ]
+
+
+def mcp_servers_config_json(
+    run_dir: Path | str, bootstrap: str = UNROOTED_PROXY_BOOTSTRAP
+) -> str:
+    """Build the ``mcpServers`` JSON config pointing at the run's proxy.
+
+    Matches the shape ``claude-code`` (``--mcp-config``) and standard MCP
+    clients expect. Carries no secrets — only the proxy command and argv.
+    """
+    argv = proxy_command_argv(run_dir, bootstrap)
+    config = {
+        "mcpServers": {
+            "paa-record": {
+                "command": argv[0],
+                "args": argv[1:],
+            }
+        }
+    }
+    return json.dumps(config)
+
+
+def opencode_mcp_config_json(
+    run_dir: Path | str, bootstrap: str = UNROOTED_PROXY_BOOTSTRAP
+) -> str:
+    """Build OpenCode's ``mcp`` JSON config pointing at the run's proxy.
+
+    OpenCode reads this file from ``OPENCODE_CONFIG`` rather than an argv
+    flag; the config lives in the run dir, never inside the workspace.
+    """
+    config = {
+        "mcp": {
+            "paa-record": {
+                "command": proxy_command_argv(run_dir, bootstrap),
+                "enabled": True,
+            }
+        }
+    }
+    return json.dumps(config, indent=2)
 
 
 @dataclass(slots=True)

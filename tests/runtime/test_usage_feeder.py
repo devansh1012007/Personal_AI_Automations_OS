@@ -470,6 +470,146 @@ class TestRunDoorFeeder:
         assert not [e for e in logs if e["event"] == "runtime.usage"]
 
 
+class _OneRouteOrchestrator:
+    """A submit door whose intake burns exactly one model call.
+
+    The router's intake consult (#404) is the only model call a submit can
+    make; this stub is that call without the classifier — the subject here
+    is the submit door's usage window, not the routing semantics (those
+    live in ``tests/agents/test_orchestrator.py::TestRouterIntake``).
+    """
+
+    def __init__(self, model: Any) -> None:
+        self._model = model
+
+    async def submit(
+        self, request: Any, *, pending_approval: bool = False, correlation_id: Any = None
+    ) -> Any:
+        await self._model.complete_structured(
+            "route", {"type": "object"}, correlation_id=correlation_id
+        )
+        return correlation_id
+
+    async def run(self, correlation_id: Any) -> Any:
+        return SimpleNamespace(phase=TaskPhase.COMMITTED, ok=True)
+
+
+def _submit_stub_runtime(
+    *, recorder: TurnUsageRecorder | None, adapter: RouterModelAdapter
+) -> Runtime:
+    ledger = _StubLedger(uuid.uuid4())
+    return Runtime(
+        settings=Settings(),
+        db=SimpleNamespace(),
+        ledger=ledger,
+        orchestrator=_OneRouteOrchestrator(adapter),
+        recovery=SimpleNamespace(),
+        usage_recorder=recorder,
+    )
+
+
+class TestSubmitDoorFeeder:
+    """The submit door's own usage window — the run door's twin (#404).
+
+    The intake consult burns a model call before any run door exists to
+    attribute it to; without a window the sample falls to the unattributed
+    counter, which is the honest answer for a call with no run to price —
+    but this call has a lineage, minted by the submit door and handed to
+    the orchestrator precisely so the window can open under it.
+    """
+
+    async def test_the_intake_call_is_priced_at_the_door_that_burned_it(self) -> None:
+        """One submit-side model call: one estimator, one block, no leak."""
+        turn = StructuredTurn(
+            payload={"modality": "STANDARD"},
+            usage=TurnUsage(prompt_tokens=100, completion_tokens=50),
+        )
+        recorder = TurnUsageRecorder(prompt_usd_per_mtok=1.0, completion_usd_per_mtok=2.0)
+        adapter = RouterModelAdapter(_StubRouter(turn), usage_recorder=recorder)
+        rt = _submit_stub_runtime(recorder=recorder, adapter=adapter)
+
+        with structlog.testing.capture_logs() as logs:
+            cid = await rt.submit("route me")
+
+        assert cid is not None
+        blocks = [e for e in logs if e["event"] == "runtime.submit_usage"]
+        assert len(blocks) == 1, "the submit door logs its honesty block exactly once"
+        assert blocks[0]["cost_reported_samples"] == 1
+        assert blocks[0]["cost_estimated_usd"] == pytest.approx(200 / 1_000_000)
+        assert blocks[0]["samples_unattributed"] == 0
+        # And the window is gone: the recorder holds no estimator past submit,
+        # so the run door opens a floor of its own — no seeding, ever.
+        assert recorder._estimators == {}
+
+    async def test_a_declined_consult_still_closes_its_empty_window(self) -> None:
+        """No router call, no samples — the block still says so honestly.
+
+        The run door's own rule: a door that released nothing says so
+        instead of passing silently, and the detach bounds the recorder's
+        memory either way.
+        """
+        turn = StructuredTurn(payload={}, usage=None)
+        recorder = TurnUsageRecorder()
+        adapter = RouterModelAdapter(_StubRouter(turn), usage_recorder=recorder)
+        rt = _submit_stub_runtime(recorder=recorder, adapter=adapter)
+
+        with structlog.testing.capture_logs() as logs:
+            await rt.submit("route me")
+
+        blocks = [e for e in logs if e["event"] == "runtime.submit_usage"]
+        assert len(blocks) == 1
+        assert blocks[0]["cost_reported_samples"] == 0
+        assert blocks[0]["samples_unattributed"] == 0
+        assert recorder._estimators == {}
+
+    async def test_no_recorder_leaves_the_submit_door_unchanged(self) -> None:
+        """An injected model adapter owns its own usage story — no window, no block."""
+        turn = StructuredTurn(payload={"answer": 1}, usage=None)
+        adapter = RouterModelAdapter(_StubRouter(turn))
+        rt = _submit_stub_runtime(recorder=None, adapter=adapter)
+
+        with structlog.testing.capture_logs() as logs:
+            await rt.submit("route me")
+
+        assert not [e for e in logs if e["event"] == "runtime.submit_usage"]
+
+    async def test_a_failed_submit_still_closes_its_window(self) -> None:
+        """The window closes on the failure path too, exactly like the run door."""
+
+        class _DyingOrchestrator(_OneRouteOrchestrator):
+            async def submit(
+                self, request: Any, *, pending_approval: bool = False, correlation_id: Any = None
+            ) -> Any:
+                await self._model.complete_structured(
+                    "route", {"type": "object"}, correlation_id=correlation_id
+                )
+                raise RuntimeError("the ledger append died")
+
+        turn = StructuredTurn(payload={}, usage=TurnUsage(prompt_tokens=10, completion_tokens=5))
+        recorder = TurnUsageRecorder(prompt_usd_per_mtok=1.0)
+        adapter = RouterModelAdapter(_StubRouter(turn), usage_recorder=recorder)
+        ledger = _StubLedger(uuid.uuid4())
+        rt = Runtime(
+            settings=Settings(),
+            db=SimpleNamespace(),
+            ledger=ledger,
+            orchestrator=_DyingOrchestrator(adapter),
+            recovery=SimpleNamespace(),
+            usage_recorder=recorder,
+        )
+
+        with (
+            pytest.raises(RuntimeError, match="the ledger append died"),
+            structlog.testing.capture_logs() as logs,
+        ):
+            await rt.submit("route me")
+
+        blocks = [e for e in logs if e["event"] == "runtime.submit_usage"]
+        assert len(blocks) == 1, "a failed submit still closes its estimate"
+        assert blocks[0]["cost_reported_samples"] == 1
+        assert recorder._estimators == {}
+
+
 # ---------------------------------------------------------------------------
 # The queue-dispatched run door — the daemon composition
 # ---------------------------------------------------------------------------

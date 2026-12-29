@@ -82,7 +82,7 @@ Runtime.build()
   └─ ChiefOrchestrator
 ```
 
-`src/paa/runtime.py:1427`.
+`src/paa/runtime.py:1452`.
 
 ### 2. Optional backends degrade; they never raise
 
@@ -93,12 +93,13 @@ Each is attempted inside `_try_vector` / `_try_graph` / `_try_queue` /
 in-process fallback with a logged warning. The runtime must boot on a laptop
 with only core dependencies installed.
 
-`src/paa/runtime.py:1719`, `:1743`, `:1753`, `:2020`.
+`src/paa/runtime.py:1719`, `:1743`, `:1784`, `:2020`.
 
 ### 3. No generative reasoning in the control path
 
-Routing and gating decisions are made by Python, never by a model. A model
-deciding "should this task proceed?" can be prompt-injected into proceeding.
+Routing and gating decisions are made by Python, never by a model. The one
+bounded exception is classification at intake, which cannot gate or refuse. A
+model deciding "should this task proceed?" can be prompt-injected into proceeding.
 LLMs are used for *content* (planning, critique) and never for *control*.
 
 `src/paa/agents/orchestrator.py:9`, `src/paa/agents/policy.py:7`.
@@ -109,7 +110,7 @@ The critic runs deterministic validation first; the model's verdict can only
 downgrade, never upgrade, a failing check. `StructuredOutputError` and AST
 rejections are authoritative. "No model sits in the security loop."
 
-`src/paa/agents/reasoning.py:194`, `src/paa/validation/engine.py:10`.
+`src/paa/agents/reasoning.py:291`, `src/paa/validation/engine.py:10`.
 
 ### 5. Pluggable sandbox with honest containment
 
@@ -146,7 +147,7 @@ TASK_REQUESTED → TASK_QUEUED → CONTEXT_HYDRATED → PLAN_COMPILED
 `README.md:224`. `EXECUTION_COMPLETED` fires **per step**, not per task, and is
 not terminal (`docs/adr/0010`).
 
-Orchestrator phases (`src/paa/agents/orchestrator.py:427`):
+Orchestrator phases (`src/paa/agents/orchestrator.py:437`):
 
 1. `run` — project the lineage; if terminal, return immediately.
 2. `_hydrate` — build the context packet (planner context builder); may park on
@@ -169,7 +170,7 @@ waiters can exist — the RFC's safety property is preserved by construction,
 not by prohibiting peer calls.
 
 `src/paa/agents/base.py:22`, `src/paa/agents/delegation.py:48`,
-`src/paa/agents/orchestrator.py:577`.
+`src/paa/agents/orchestrator.py:745`.
 
 ## Configuration philosophy
 
@@ -198,8 +199,8 @@ These are deliberate, documented, and cited in source:
 | Idempotency key includes `attempt` + `discriminator` | ADR-0008, `src/paa/ledger/events.py:104` | Retries must be possible |
 | Head projection replaces partial recovery index | ADR-0010, `ledger/store.py:48` | Partial index never shrinks |
 | `EXECUTION_COMPLETED` is per-step, not terminal | ADR-0010, `core/types.py:273` | Treating it as terminal skips remaining steps |
-| Optional router; bypassed when a target agent is named | ADR-0011, `src/paa/agents/reasoning.py:323` | Explicit user direction |
-| Peak RSS, not ∫Memory·dt | ADR-0009, `config.py:516` | The RFC's rule is dimensionally wrong |
+| Optional router; bypassed when a target agent is named | ADR-0011, `src/paa/agents/reasoning.py:424` | Explicit user direction |
+| Peak RSS, not ∫Memory·dt | ADR-0009, `config.py:515` | The RFC's rule is dimensionally wrong |
 | 18 memory domains over 6 mechanisms | ADR-0014, `memory/domains.py:79` | Most RFC rows differ only by label |
 
 Full ADR list that exists on disk: `0008`, `0010`, `0015`, `0019`–`0026`,

@@ -132,7 +132,7 @@ class SkillRegistry:
         * **no existing row** — insert.
         * **existing row, same version, unchanged content** — flip
           ``is_active = 1`` and bump ``updated_at`` without churning schema or
-          learned ``reliability_weight``.
+          the learned ``reliability_weight``; the *stored* contract is returned.
         * **existing row, same version, changed content** (or corrupt stored
           row) — rewrite the row in place (matching ``marketplace_packages``
           same-version upsert semantics) so dispatch and risk gates never read
@@ -160,6 +160,11 @@ class SkillRegistry:
             ) as cur:
                 existing = await cur.fetchone()
 
+            # Kept from the same-version compare for the log after the rewrite.
+            # An insert or a version change leaves it empty, and an unchanged
+            # same-version row returns from the block below, so the ``else`` at
+            # the end of the rewrite is reached only with a non-empty ``changed``.
+            changed: tuple[str, ...] = ()
             if existing is not None and str(existing["version"]) == contract.version:
                 existing_contract = _row_to_contract(existing)
                 changed = (
@@ -167,10 +172,11 @@ class SkillRegistry:
                     if existing_contract is None
                     else _changed_content_fields(existing_contract, contract)
                 )
-                if not changed:
+                if existing_contract is not None and not changed:
                     # Same name, version, and content: nothing to rewrite.
                     # Re-activate in case it was deactivated, preserving learned
-                    # reliability_weight.
+                    # reliability_weight — and return the *stored* contract, the
+                    # one whose weight the registry will actually serve.
                     await conn.execute(
                         "UPDATE hot_serving_skill_registry SET is_active = 1, updated_at = ? "
                         "WHERE skill_name = ?",
@@ -181,13 +187,7 @@ class SkillRegistry:
                         skill=contract.skill_name,
                         version=contract.version,
                     )
-                    return contract
-                log.info(
-                    "skills.registry.content_replaced",
-                    skill=contract.skill_name,
-                    version=contract.version,
-                    changed_fields=list(changed),
-                )
+                    return existing_contract
 
             params = (
                 dumps(row["input_schema"]),
@@ -249,6 +249,17 @@ class SkillRegistry:
                         skill=contract.skill_name,
                         from_version=str(existing["version"]),
                         to_version=contract.version,
+                    )
+                else:
+                    # Logged after the rewrite, like ``upgraded`` and ``registered``
+                    # beside it: a write that raises has replaced nothing, and a log
+                    # line claiming otherwise sends an operator reconciling the row
+                    # against the ledger after a replacement that never happened.
+                    log.info(
+                        "skills.registry.content_replaced",
+                        skill=contract.skill_name,
+                        version=contract.version,
+                        changed_fields=list(changed),
                     )
         return contract
 

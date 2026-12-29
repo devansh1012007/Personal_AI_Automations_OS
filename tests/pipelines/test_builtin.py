@@ -17,6 +17,7 @@ What these tests pin that tests/agents/test_orchestrator.py does not:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from typing import Any
@@ -26,7 +27,9 @@ import pytest
 from paa.agents.base import Agent, AgentContext, AgentMessage, AgentResult, MessageType
 from paa.agents.orchestrator import ChiefOrchestrator, TaskRequest
 from paa.core.types import AgentRole, EventType, PermissionMode, new_correlation_id
-from paa.ledger.replay import TaskPhase, TaskProjection
+from paa.ledger.events import LedgerEvent
+from paa.ledger.recovery import RecoveryEngine, RecoveryOutcome
+from paa.ledger.replay import TaskPhase, TaskProjection, project
 from paa.ledger.store import LedgerStore
 from paa.pipelines.base import (
     Capability,
@@ -41,6 +44,8 @@ from paa.pipelines.builtin import (
     StageAgents,
     _ledger_safe,
 )
+from paa.storage.relational.database import Database
+from tests.conftest import RecordingRequeuer
 
 
 class _FakeAgent(Agent):
@@ -556,6 +561,177 @@ class TestSlotSwap:
         assert outcome.phase is TaskPhase.COMMITTED
         events = [e.event_type for e in await ledger.read_correlation(third)]
         assert EventType.CRITIQUE_CONCLUDED in events
+
+
+# ---------------------------------------------------------------------------
+# Issue #323's crash/recovery acceptance: a test that "records at least one
+# failed attempt, resumes the same step, asserts that the subsequent attempt
+# has a higher durable attempt number, increments the projection, and
+# eventually reaches ABANDONED once the configured recovery ceiling is
+# exhausted" — driven through the real retry loop, not just the fold.
+# ---------------------------------------------------------------------------
+
+
+class _DyingWorker(Agent):
+    """A worker whose host process dies mid-retry (the #323 crash).
+
+    ``fail_first`` makes the first call a genuine failed attempt — a
+    structured failure the pipeline records as ``VALIDATION_FAILED``, so the
+    pre-crash history carries the "at least one failed attempt" the issue's
+    acceptance test requires. Every dying call raises ``CancelledError`` —
+    a ``BaseException`` that slips past :meth:`Agent.run`'s ``except
+    Exception`` harness the way a power cut would, so the attempt it kills
+    leaves an ``EXECUTION_STARTED`` behind and no verdict at all: exactly
+    the mid-retry crash the issue describes.
+    """
+
+    def __init__(self, *, fail_first: bool = False) -> None:
+        super().__init__(name=AgentRole.WORKER.value)
+        self.role = AgentRole.WORKER
+        self._fail_first = fail_first
+        self.calls = 0
+
+    async def handle(self, message: AgentMessage, ctx: AgentContext) -> AgentResult[Any]:
+        self.calls += 1
+        if self._fail_first and self.calls == 1:
+            return AgentResult.failure("step 0 failed (exit=1)")
+        raise asyncio.CancelledError
+
+
+async def _step_starts(ledger: LedgerStore, cid: uuid.UUID) -> list[LedgerEvent]:
+    """The lineage's EXECUTION_STARTED rows, in ledger order."""
+    return [
+        e
+        for e in await ledger.read_correlation(cid)
+        if e.event_type is EventType.EXECUTION_STARTED
+    ]
+
+
+class TestCrashRecoveryStepAttempts:
+    async def test_a_crashed_retry_resumes_with_a_higher_durable_attempt_number(
+        self, ledger: LedgerStore
+    ) -> None:
+        """A crash mid-retry must not restart the step's attempt numbering.
+
+        Before #323 the resume re-ran the step from attempt 0, so the
+        resumed ``EXECUTION_STARTED`` collided with the pre-crash row's
+        idempotency key and the append was suppressed — the duplicate-key
+        loop the issue was filed about. The persisted ``step_attempts`` map
+        now offsets the retry loop, so the resumed attempt is a genuinely
+        new row with a fresh key, the projection increments, and the very
+        same step still completes.
+        """
+        orch = _orchestrator(ledger, worker=_DyingWorker(fail_first=True))
+        cid = await orch.submit(TaskRequest(goal="crash mid-retry"))
+        with pytest.raises(asyncio.CancelledError):
+            await orch.run(cid)
+
+        # The failed attempt is recorded (VALIDATION_FAILED, attempt 0);
+        # the crash then killed attempt 1 after its start landed.
+        events = [e.event_type for e in await ledger.read_correlation(cid)]
+        assert EventType.VALIDATION_FAILED in events
+        assert [e.attempt for e in await _step_starts(ledger, cid)] == [0, 1]
+        crashed = await project(ledger, cid)
+        assert crashed.phase is TaskPhase.EXECUTING
+        assert crashed.step_attempts == {0: 2}
+
+        # A snapshot of the crashed state is the durable map the resume
+        # reads first — and the new-format contract (#323) keeps it a cache
+        # hit, not a genesis replay.
+        await ledger.save_snapshot(cid, crashed.state_version, crashed.model_dump(mode="json"))
+
+        orch._pipeline.stages.worker = _FakeAgent(
+            AgentRole.WORKER, {"patch": "", "step_index": 0}
+        )
+        outcome = await orch.run(cid)
+
+        assert outcome.phase is TaskPhase.COMMITTED
+        starts = await _step_starts(ledger, cid)
+        # The resumed attempt number is higher than every durable one
+        # before it, and each row's idempotency key is distinct — the
+        # anti-collision property the whole fix exists to keep.
+        assert [e.attempt for e in starts] == [0, 1, 2]
+        assert len({e.idempotency_key for e in starts}) == 3
+        resumed = await project(ledger, cid)
+        assert resumed.step_attempts == {0: 3}
+        assert resumed.attempts == 3
+
+    async def test_a_crash_loop_reaches_abandoned_once_the_recovery_ceiling_is_exhausted(
+        self, ledger: LedgerStore, db: Database, requeuer: RecordingRequeuer
+    ) -> None:
+        """The crash-loop's end state is ABANDONED, not an infinite requeue.
+
+        Every crash leaves the lineage resumable with one more durable
+        ``EXECUTION_STARTED``, so the task-level attempt count the recovery
+        ceiling reads grows with each drive. Once it reaches the configured
+        ceiling the boot sweep stops re-queueing the doomed step and records
+        ``TASK_ABANDONED`` — the issue's required terminal state.
+        """
+        orch = _orchestrator(ledger, worker=_DyingWorker(fail_first=True))
+        cid = await orch.submit(TaskRequest(goal="crash loop"))
+        for _ in range(2):
+            with pytest.raises(asyncio.CancelledError):
+                await orch.run(cid)
+
+        # One failed attempt recorded, then three durable starts of the
+        # same step: the task-level count the ceiling reads is now 3.
+        assert [e.attempt for e in await _step_starts(ledger, cid)] == [0, 1, 2]
+        assert (await project(ledger, cid)).attempts == 3
+
+        report = await RecoveryEngine(
+            ledger, db, requeuer=requeuer, max_attempts=3
+        ).boot_sweep()
+
+        assert report.scanned == 1
+        assert report.count(RecoveryOutcome.ABANDONED) == 1
+        assert requeuer.calls == [], "an abandoned lineage must not be re-queued"
+        events = [e.event_type for e in await ledger.read_correlation(cid)]
+        assert EventType.TASK_ABANDONED in events
+        state = await project(ledger, cid)
+        assert state.phase is TaskPhase.ABANDONED
+        # The abandon row folds no step attempts: the step's own history
+        # stays exactly what it was.
+        assert state.step_attempts == {0: 3}
+
+    async def test_a_step_that_spent_its_budget_before_resume_fails_on_resume(
+        self, ledger: LedgerStore
+    ) -> None:
+        """The crash-after-last-attempt corner: resume refuses to pay again.
+
+        A step whose final attempt's start landed before the crash has spent
+        its whole budget without any verdict; the pre-resume guard fails the
+        lineage instead of re-running it. The ``EXECUTION_FAILED`` it
+        produces is the task-wide shape — no discriminator, the task-level
+        attempt count — and the fold must keep that count out of the step's
+        map (#323's two counters, held apart).
+        """
+        orch = _orchestrator(ledger, worker=_DyingWorker())
+        cid = await orch.submit(TaskRequest(goal="crash after the last attempt"))
+        for _ in range(3):
+            with pytest.raises(asyncio.CancelledError):
+                await orch.run(cid)
+
+        assert [e.attempt for e in await _step_starts(ledger, cid)] == [0, 1, 2]
+        assert (await project(ledger, cid)).step_attempts == {0: 3}
+
+        # A healthy worker cannot rescue the step: the guard trips before a
+        # fourth attempt is paid for.
+        orch._pipeline.stages.worker = _FakeAgent(
+            AgentRole.WORKER, {"patch": "", "step_index": 0}
+        )
+        outcome = await orch.run(cid)
+
+        assert outcome.phase is TaskPhase.FAILED
+        events = await ledger.read_correlation(cid)
+        (failed,) = [e for e in events if e.event_type is EventType.EXECUTION_FAILED]
+        assert failed.payload["step_index"] == 0
+        assert failed.attempt == 3  # the task-level count, deliberately stale
+        final = await project(ledger, cid)
+        assert final.phase is TaskPhase.FAILED
+        # The task-level count must not become the step's next attempt
+        # number: the failure row carries no step discriminator, so the fold
+        # leaves the step's own history alone.
+        assert final.step_attempts == {0: 3}
 
 
 class TestStageAgents:

@@ -452,13 +452,14 @@ class TestDaemonScheduling:
             "_maintenance_loop",
             "_reflection_loop",
             "_allocation_loop",
+            "_ambient_loop",
         ):
             setattr(daemon, name, _idle)
         with structlog.testing.capture_logs() as logs:
             await daemon.start()
-        assert len(daemon._tasks) == 5
+        assert len(daemon._tasks) == 6
         assert any(
-            entry["event"] == "daemon.started" and entry.get("loops") == 5
+            entry["event"] == "daemon.started" and entry.get("loops") == 6
             for entry in logs
         )
         await daemon.stop()

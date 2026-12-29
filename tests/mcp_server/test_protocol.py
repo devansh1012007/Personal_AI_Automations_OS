@@ -7,10 +7,13 @@ What is pinned here
   ↔ PAA-server loopback is symmetric), server info, tools capability; a
   missing version is invalid params; an unsupported-but-present version gets
   the server's pinned version back (the MCP contract — the client decides).
-* The auth gate: with a token configured, every method before an
-  authenticated handshake is refused ``-32009`` BEFORE anything executes,
-  and every refusal is a ledger event (``POLICY_BLOCKED`` on its own
-  lineage) that never carries the token value.
+* The auth gate: every method before an ``initialize`` handshake is refused
+  ``-32009`` BEFORE anything executes, token configured or not; with a token
+  configured, ``initialize`` itself is refused until the token matches. The
+  first refusal of each ``(method, reason)`` pair is a ledger event
+  (``POLICY_BLOCKED`` on its own lineage) that never carries the token
+  value; repeats are counted in-process, never journaled, and distinct
+  pairs are capped per connection (#346).
 * The error table: parse/request/params/method-not-found, per
   :mod:`paa.mcp.protocol`.
 * Notifications answer nothing; the loop keeps serving after malformed
@@ -55,7 +58,7 @@ from paa.mcp.protocol import (
     read_frame,
     wire_code_for,
 )
-from paa.mcp.server import MCPServer
+from paa.mcp.server import _MAX_AUTH_REFUSALS_PER_CONNECTION, _MAX_REASON_CHARS, MCPServer
 from paa.memory.creator import MemoryCreator
 from tests.mcp_server.conftest import error_code, structured
 
@@ -355,8 +358,6 @@ class TestTokenAuth:
 
     async def test_distinct_method_spray_is_capped_per_connection(self, mcp) -> None:
         """Arbitrary unknown method names before initialize cannot flood the ledger (#346)."""
-        from paa.mcp.server import _MAX_AUTH_REFUSALS_PER_CONNECTION
-
         h = mcp()
         total = _MAX_AUTH_REFUSALS_PER_CONNECTION + 15
         for idx in range(total):
@@ -366,6 +367,24 @@ class TestTokenAuth:
         assert len(refusals) == _MAX_AUTH_REFUSALS_PER_CONNECTION
         assert len(h.server._auth_refusals_journaled) == _MAX_AUTH_REFUSALS_PER_CONNECTION
         assert h.server._auth_refusal_overflow_suppressed == 15
+
+    async def test_overlong_method_is_bounded_in_row_and_key(self, mcp) -> None:
+        """A method over the bound is truncated in the ledger row, and that truncation is the key.
+
+        Two distinct method names sharing a ``_MAX_REASON_CHARS`` prefix are one key
+        to the dedup — so neither an unbounded method value nor unbounded distinct
+        keys can reach the ledger (#346).
+        """
+        h = mcp()
+        prefix = "probe/" + "x" * _MAX_REASON_CHARS  # longer than the bound on its own
+        for suffix in ("one", "two"):
+            response = await h.call(prefix + suffix)
+            assert error_code(response) == AUTH_REQUIRED
+        refusals = await h.refusal_lineages()
+        assert len(refusals) == 1
+        assert refusals[0].payload["method"] == prefix[:_MAX_REASON_CHARS]
+        assert len(h.server._auth_refusals_journaled) == 1
+        assert h.server._auth_refusal_overflow_suppressed == 0
 
     async def test_same_method_distinct_reasons_each_journaled(self, mcp) -> None:
         """Dedup key is ``(method, reason)``: distinct reasons on one method both land (#346)."""

@@ -190,9 +190,9 @@ that is *recorded in the ledger* and *gated by policy*.
 | Models | Runtime → providers | Provider registry and escalation router | Built (plus controlled provider discovery, default-off — src/paa/models/discovery.py:339) |
 | Editors and UIs | Client → PAA | ACP server | Built (v1 — ADR-0053, `paa acp serve` + mediated client) |
 | Lifecycle hooks | Around tool calls, commits, gates | Out-of-process commands, JSON in/out | In-process built; out-of-process planned |
-| Agent harnesses | PAA → agents | ACP client under the sandbox | Built, offline-conformant (interop PR #70: mandate-aware §5.3 dispatcher over internal/ACP/command rows with evidence tiers, §10.3 conformance report, §10.4 routing corpus 50/50; §10.5 credential-backed vendor smoke still owed; .paapkg installer wired into Runtime.build by the 20261221-completion campaign — `_wire_specialists` at src/paa/runtime.py:1222 builds the DB-backed install registry, projects the package-bound manifest rows, and runs the boot orphan sweep, and the build passes its boundary into the orchestrator seam (src/paa/agents/orchestrator.py:248) as `package_trust_boundary` (src/paa/runtime.py:1243); the registry v1 serves the embedded sqlite backend, and PostgreSQL keeps the fail-closed default) |
+| Agent harnesses | PAA → agents | ACP client under the sandbox | Built, offline-conformant (interop PR #70: mandate-aware §5.3 dispatcher over internal/ACP/command rows with evidence tiers, §10.3 conformance report, §10.4 routing corpus 50/50; §10.5 credential-backed vendor smoke still owed; .paapkg installer wired into Runtime.build by the 20261221-completion campaign — `_wire_specialists` at src/paa/runtime.py:1247 builds the DB-backed install registry, projects the package-bound manifest rows, and runs the boot orphan sweep, and the build passes its boundary into the orchestrator seam (src/paa/agents/orchestrator.py:248) as `package_trust_boundary` (src/paa/runtime.py:1268); the registry v1 serves the embedded sqlite backend, and PostgreSQL keeps the fail-closed default) |
 | Front-half systems (event intake, dispatch) | Their executor → PAA | **PAA as an Executor behind a port**: they hand over a ticket and mandate; PAA contains, verifies, and records | Planned; feasibility unverified |
-| Event sources | Source → PAA | Triggers with idempotent identity | Built, minimal (PR #46: `TRIGGER_RECEIVED`/`ELIGIBILITY_DECIDED`, the intake guard — ADR-0061; channels config-gated) |
+| Event sources | Source → PAA | Triggers with idempotent identity | Guard-only v1 library (PR #46: `TRIGGER_RECEIVED`/`ELIGIBILITY_DECIDED`, intake guard — ADR-0061; the intake half — guard/channels/digest/schedule — has zero production callers outside `src/paa/ambient/` and no live intake loop, `FileWatchAdapter.poll()` stub at src/paa/ambient/channels.py:395; the notification half is wired into the daemon/orchestrator push producers per #433) |
 | Event export | Ledger → observers | JSONL, OpenTelemetry | JSONL shipped (`paa ledger export`, envelope `paa-export/1` — src/paa/ledger/export.py:9); the OpenTelemetry event channel is planned (OTLP span tracing ships separately — src/paa/observability/tracing.py:11) |
 | Custom agentic loops | Strategy replacement | `Pipeline` + `RuntimeContext` | Built (pipelines platform, ADR-0050..0052, 0055) |
 
@@ -241,7 +241,7 @@ trustworthy.*
 - **Mandate events**: `MANDATE_GRANTED` / `MANDATE_REFUSED` (with policy version) are
   done — every task records *why it was allowed* (`ledger/mandate.py`, ADR-0046).
   `TRIGGER_RECEIVED` and `ELIGIBILITY_DECIDED` (with strength and matched rules)
-  landed with the 2026-12-18 campaign (ADR-0061 — src/paa/core/types.py:578-580).
+  landed with the 2026-12-18 campaign as a guard-only v1 library with no production producer yet (ADR-0061 — src/paa/core/types.py:578-580).
 - Asynchronous tool calls with cancellation: done (`coder/loop.py` stops running work
   and writes the cancellation event); accepting new input mid-run is still open.
 - Drive a task with a real frontier model end to end.

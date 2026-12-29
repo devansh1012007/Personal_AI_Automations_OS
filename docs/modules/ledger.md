@@ -87,7 +87,7 @@ pair) could not enter inside v=1, so the field additions and the version
 bump landed in the same commit, and the golden rows in
 `tests/ledger/test_coder_events.py:67` are the tripwire. Readers branch on
 `v` and accept 1 and 2 forever; the replay fold keys phase off event type,
-not payload shape (`ledger/replay.py:150`), so a mixed v1/v2 lineage
+not payload shape (`ledger/replay.py:154`), so a mixed v1/v2 lineage
 replays, stores and `verify_chain`s unchanged. `canonical_json` and the
 ADR-0008 discriminator scheme are untouched.
 
@@ -156,16 +156,16 @@ Snapshots: `save_snapshot`/`load_snapshot` (`ledger/store.py:450`) checkpoint a
 `TaskProjection` (`ledger/replay.py:89`) is the derived read model. `TaskPhase`
 (`ledger/replay.py:35`) is the coarse lifecycle position (`CREATED`…`ABANDONED`).
 
-`apply_event()` (`ledger/replay.py:171`) is pure and total: never raises on unknown
-events (records them in `unknown_events`). `_PHASE_MAP` (`ledger/replay.py:150`) maps
+`apply_event()` (`ledger/replay.py:175`) is pure and total: never raises on unknown
+events (records them in `unknown_events`). `_PHASE_MAP` (`ledger/replay.py:154`) maps
 each `EventType` to a phase; event-specific state (plan steps, policy decision,
 attempts, completed steps, tokens) applied in the `match` block.
 
 `EXECUTION_COMPLETED` fires per step and updates `completed_steps`; the phase
-stays `EXECUTING` until all steps are done (`ledger/replay.py:240`). This is ADR-0010
+stays `EXECUTING` until all steps are done (`ledger/replay.py:267`). This is ADR-0010
 — treating `EXECUTION_COMPLETED` as terminal would skip remaining steps.
 
-`project()` (`ledger/replay.py:543`) loads a snapshot (if compatible) then replays
+`project()` (`ledger/replay.py:634`) loads a snapshot (if compatible) then replays
 from that version.
 
 ### `recovery.py` — crash recovery
@@ -201,11 +201,11 @@ from that version.
 
 | Component | Relationship | Why it connects | Source |
 |---|---|---|---|
-| `ChiefOrchestrator` | calls `LedgerStore.append` | Emits every state transition | `src/paa/agents/orchestrator.py:410` |
-| `Runtime.build` | constructs `LedgerStore`, `RecoveryEngine` | Composition root | `runtime.py:1439` |
+| `ChiefOrchestrator` | calls `LedgerStore.append` | Emits every state transition | `src/paa/agents/orchestrator.py:420` |
+| `Runtime.build` | constructs `LedgerStore`, `RecoveryEngine` | Composition root | `runtime.py:1464` |
 | `RecoveryEngine` | uses `LedgerStore`, `Database` | Replay and reconcile | `recovery.py:1142` |
-| `replay.project` | reads `LedgerStore.read_correlation` | Build TaskProjection | `ledger/replay.py:607` |
-| `replay.project` | reads `LedgerStore.read_correlation` | Build TaskProjection | `ledger/replay.py:607` |
+| `replay.project` | reads `LedgerStore.read_correlation` | Build TaskProjection | `ledger/replay.py:698` |
+| `replay.project` | reads `LedgerStore.read_correlation` | Build TaskProjection | `ledger/replay.py:698` |
 | `API /ledger/{id}` | calls `read_correlation` | Explainability endpoint | `api/app.py:304` |
 | `CLI paa ledger` | calls `read_correlation` + `verify_chain` | Terminal explainability | `cli/main.py:454` |
 | `Database` | used by `LedgerStore` | SQLite persistence | `storage/relational/database.py:111` |
@@ -213,7 +213,7 @@ from that version.
 ## Runtime behavior
 
 - Initialized by `Runtime.build()`; `boot_recovery()` runs at startup
-  (`runtime.py:1419`).
+  (`runtime.py:1444`).
 - All writes are async, inside `Database.transaction()` (`BEGIN IMMEDIATE`).
 - Termination: append returns the sealed event; no long-running loop.
 

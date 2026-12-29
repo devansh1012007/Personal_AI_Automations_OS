@@ -36,9 +36,9 @@ streamed transcript. Observing a harness's full flight is the recorder's job
 and serve), which is the part it is accountable for, and does not pretend to
 see inside the agent.
 
-v1-minimal: initialize, one session, one turn at a time, streamed updates,
-cancel. No ``session/load``, no modes, no elicitation, no terminals — an
-agent that asks for those gets ``-32601``, the honest unknown method.
+v1-minimal: initialize, session/new, session/load, one turn at a time,
+streamed updates, cancel. No modes, no elicitation, no terminals — an agent
+that asks for those gets ``-32601``, the honest unknown method.
 """
 
 from __future__ import annotations
@@ -47,6 +47,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import math
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -64,6 +65,7 @@ from paa.acp.protocol import (
     METHOD_NOT_FOUND,
     METHOD_REQUEST_PERMISSION,
     METHOD_SESSION_CANCEL,
+    METHOD_SESSION_LOAD,
     METHOD_SESSION_NEW,
     METHOD_SESSION_PROMPT,
     PROTOCOL_VERSION,
@@ -85,9 +87,11 @@ from paa.coder.permissions import (
     ToolPermissionPolicy,
 )
 from paa.core.errors import SandboxError
-from paa.ledger.events import canonical_json
+from paa.core.types import EventType
+from paa.ledger.events import LedgerEvent, canonical_json
 from paa.ledger.store import LedgerStore
 from paa.mcp.protocol import MAX_CONTENT_LENGTH
+from paa.models.base import redact
 from paa.sandbox.base import (
     IsolationLevel,
     Sandbox,
@@ -96,7 +100,7 @@ from paa.sandbox.base import (
     SandboxSpec,
 )
 
-__all__ = ["AcpClient", "UpdateSink"]
+__all__ = ["AcpClient", "UpdateSink", "handshake_timeout_for"]
 
 log = structlog.get_logger(__name__)
 
@@ -107,11 +111,34 @@ CLIENT_NAME: Final = "paa-acp-client"
 
 #: Per-call budget on one request/response exchange. The prompt turn's own
 #: budget is the caller's (a turn legitimately runs long); this is the
-#: handshake/session-exchange clock.
+#: handshake/session-exchange clock for standalone callers.
 _DEFAULT_TIMEOUT: Final = 10.0
+
+#: Upper bound on the derived ``initialize`` / ``session/new`` budget when
+#: computed from a caller's turn budget (issue #420). Wide enough for cold
+#: external-agent startup without letting a long turn hang the handshake.
+_MAX_HANDSHAKE_TIMEOUT: Final = 30.0
+
+
+def handshake_timeout_for(turn_timeout_seconds: float) -> float:
+    """Derive the ``initialize`` / ``session/new`` timeout from a turn budget."""
+    value = float(turn_timeout_seconds)
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError(
+            f"turn_timeout_seconds must be positive and finite, got {turn_timeout_seconds!r}"
+        )
+    return min(_MAX_HANDSHAKE_TIMEOUT, value)
 
 #: Ledger refusal reasons are bounded, exactly as the MCP server bounds its own.
 _MAX_REASON_CHARS: Final = 200
+
+#: Streamed ``session/update`` kinds that are journalled in bounded form
+#: (issue #417). All other update kinds (notably ``agent_message_chunk``
+#: transcript chunks) stay excluded from the ledger per ADR-0046/ADR-0053.
+_TOOL_UPDATE_KINDS: Final = frozenset({"tool_call", "tool_call_update"})
+_MAX_UPDATE_FIELD_CHARS: Final = 128
+_MAX_UPDATE_TITLE_CHARS: Final = 160
+_OBSERVED_PAYLOAD_VERSION: Final = 1
 
 #: The permission-option kinds that carry an approval, and the reject kinds
 #: an allow verdict fails closed onto when the agent offered no allow door.
@@ -158,12 +185,16 @@ class AcpClient:
     and a permission reply can never interleave bytes.
     """
 
+    _ledger: LedgerStore | None = None
+    _tool_update_frames: int = 0
+
     def __init__(
         self,
         command: tuple[str, ...] | list[str],
         *,
         policy: ToolPermissionPolicy,
         ledger: LedgerStore | None = None,
+        correlation_id: uuid.UUID | None = None,
     ) -> None:
         self._command = tuple(command)
         self._policy = policy
@@ -172,6 +203,9 @@ class AcpClient:
         # one, because an unjournalled mediation is exactly the quiet
         # unrecorded action this front exists to prevent.
         self._ledger = ledger
+        # Optional parent lineage to correlate mediated tool-call events with.
+        # ``None`` preserves the fresh per-call UUID fallback.
+        self._correlation_id = correlation_id
         self._session: SandboxSession | None = None
         self._reader_task: asyncio.Task[None] | None = None
         self._request_tasks: set[asyncio.Task[None]] = set()
@@ -182,6 +216,7 @@ class AcpClient:
         # flood is counted in the log rather than re-observed line by line.
         self._refused_requests = 0
         self._dropped_updates = 0
+        self._tool_update_frames = 0
         # The one-turn-at-a-time rule, enforced: a second concurrent prompt on
         # one session would overwrite the first's update sink (and the first's
         # finally would delete the shared entry). The server front refuses the
@@ -193,6 +228,7 @@ class AcpClient:
         self._write_lock = asyncio.Lock()
         self._buffer = bytearray()
         self._workspace: Path | None = None
+        self._session_id: str | None = None
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -320,7 +356,58 @@ class AcpClient:
         session_id = result.get("sessionId")
         if not isinstance(session_id, str) or not session_id:
             raise AcpError(INVALID_PARAMS, "session/new returned no sessionId")
+        self._session_id = session_id
         return session_id
+
+    async def load_session(
+        self,
+        session_id: str,
+        mcp_servers: list[dict[str, Any]] | None = None,
+        *,
+        timeout_seconds: float = _DEFAULT_TIMEOUT,
+    ) -> str:
+        """``session/load`` to resume an existing agent session.
+
+        Returns the loaded session id (the agent's echoed ``sessionId`` when
+        present, otherwise the requested ``session_id``). Raises
+        :class:`~paa.acp.protocol.AcpError` on missing/invalid ``sessionId``
+        or agent-side refusal, and :class:`TimeoutError` when the call
+        exceeds ``timeout_seconds``.
+
+        The ``cwd`` is always the spawn workspace, exactly as
+        :meth:`new_session` sends it: :meth:`start` fixed the agent's cwd
+        jail and the ``fs/read_text_file`` root to one directory, and a
+        loaded session is not a door around either half — the containment
+        is not separable by an argument.
+        """
+        if not isinstance(session_id, str) or not session_id:
+            raise AcpError(INVALID_PARAMS, "load_session requires a non-empty sessionId")
+        if self._workspace is None:
+            raise RuntimeError("start() before load_session()")
+        reply = await self.call(
+            METHOD_SESSION_LOAD,
+            {
+                "sessionId": session_id,
+                "cwd": str(self._workspace),
+                "mcpServers": list(mcp_servers) if mcp_servers is not None else [],
+            },
+            timeout_seconds=timeout_seconds,
+        )
+        result = _result_of(reply, METHOD_SESSION_LOAD)
+        returned_id = result.get("sessionId")
+        if returned_id is None:
+            self._session_id = session_id
+            return session_id
+        if not isinstance(returned_id, str) or not returned_id:
+            raise AcpError(INVALID_PARAMS, "session/load returned an invalid sessionId")
+        self._session_id = returned_id
+        return returned_id
+
+    @property
+    def session_id(self) -> str | None:
+        """The agent's id for the live session — new or loaded — or ``None``
+        before one exists. The id a later :meth:`load_session` resumes."""
+        return self._session_id
 
     async def prompt(
         self,
@@ -508,8 +595,14 @@ class AcpClient:
             params = message.get("params")
             if not isinstance(params, dict):
                 return
+            summary: dict[str, Any] | None = None
+            if self._ledger is not None:
+                summary = _summarize_tool_update(
+                    params,
+                    frame_count=self._tool_update_frames + 1,
+                )
             sink = self._update_sinks.get(str(params.get("sessionId") or ""))
-            if sink is None:
+            if sink is None and summary is None:
                 return
             if len(self._request_tasks) >= _MAX_AGENT_REQUESTS:
                 # Streamed updates are lossy data: past the bound the honest
@@ -523,9 +616,56 @@ class AcpClient:
                     in_flight=len(self._request_tasks),
                 )
                 return
-            task = asyncio.create_task(self._run_update_sink(sink, params))
+            if summary is not None:
+                self._tool_update_frames += 1
+            task = asyncio.create_task(self._handle_update(sink, params, summary))
             self._request_tasks.add(task)
             task.add_done_callback(self._request_tasks.discard)
+
+    async def _handle_update(
+        self,
+        sink: UpdateSink | None,
+        params: dict[str, Any],
+        summary: dict[str, Any] | None,
+    ) -> None:
+        """Journal a bounded tool-call observation (if any) and forward to ``sink``."""
+        if summary is not None:
+            await self._journal_tool_update(params, summary)
+        if sink is not None:
+            await self._run_update_sink(sink, params)
+
+    async def _journal_tool_update(
+        self, params: dict[str, Any], summary: dict[str, Any]
+    ) -> None:
+        """Append one bounded, redacted ``ACP_TOOL_CALL_OBSERVED`` event.
+
+        Streamed notifications are agent-emitted observations, never
+        PAA-mediated tool executions — they carry no ``TOOL_CALL_PROPOSED``
+        and never claim ``TOOL_CALL_COMPLETED(ok=True)``. Errors are logged,
+        never propagated, so a journal failure cannot kill the update stream.
+        """
+        if self._ledger is None:
+            return
+        try:
+            session_id = _journal_session_id(params)
+            digest = hashlib.sha256(canonical_json(summary).encode("utf-8")).hexdigest()
+            payload: dict[str, Any] = {
+                "v": _OBSERVED_PAYLOAD_VERSION,
+                "session_id": session_id,
+                **summary,
+                "summary_sha256": digest,
+            }
+            await self._ledger.append(
+                LedgerEvent.create(
+                    uuid.uuid4(),
+                    EventType.ACP_TOOL_CALL_OBSERVED,
+                    attempt=0,
+                    discriminator=f"{session_id}:{summary['frame_count']}",
+                    payload=payload,
+                )
+            )
+        except Exception as exc:
+            log.warning("acp.client.tool_update_journal_error", error=str(exc))
 
     async def _run_update_sink(self, sink: UpdateSink, params: dict[str, Any]) -> None:
         """One streamed update to the caller's sink; a sink error is logged,
@@ -725,16 +865,35 @@ class AcpClient:
             result["_meta"] = meta
         return result_response(request_id, result)
 
+    @property
+    def correlation_id(self) -> uuid.UUID | None:
+        """The parent ledger lineage correlated with mediated calls, if set."""
+        return self._correlation_id
+
+    def bind_correlation_id(self, correlation_id: uuid.UUID) -> None:
+        """Attach the spawning invocation's correlation lineage before mediation."""
+        if self._correlation_id is not None and self._correlation_id != correlation_id:
+            raise RuntimeError(
+                f"AcpClient correlation_id already bound to {self._correlation_id}; "
+                f"refusing to rebind to {correlation_id}"
+            )
+        self._correlation_id = correlation_id
+
     def _journal_for(self, ctx: ToolCtx) -> LedgerToolJournal | None:
         """The per-call journal, when a ledger was wired.
 
-        The lineage is fresh per call (uuid) — the MCP server's audit shape:
-        tool-call vocabulary only, so the boot sweep's coder-only exemption
-        holds and no row ever shares a chat session's lineage.
+        When a parent ``correlation_id`` was supplied (directly or bound by an
+        adapter), mediated permission asks and file reads append to that
+        lineage so a single ledger query covers the whole ACP run; each call
+        still carries a freshly minted ``call_id`` in its discriminator. When
+        omitted, a fresh per-call UUID lineage is minted as before.
         """
         if self._ledger is None:
             return None
-        return LedgerToolJournal(self._ledger, uuid.uuid4())
+        lineage = (
+            self._correlation_id if self._correlation_id is not None else uuid.uuid4()
+        )
+        return LedgerToolJournal(self._ledger, lineage)
 
 
 def _journal_session_id(params: dict[str, Any]) -> str:
@@ -754,6 +913,45 @@ def _journal_session_id(params: dict[str, Any]) -> str:
     """
     raw = params.get("sessionId")
     return quote(str(raw) if raw else "acp", safe="")
+
+
+def _truncate_field(value: Any, max_chars: int) -> str | None:
+    """Return a redacted, bounded string representation, or ``None`` if absent."""
+    if value is None:
+        return None
+    text = str(value)
+    if not text:
+        return None
+    scrubbed = redact(text)
+    return scrubbed if len(scrubbed) <= max_chars else scrubbed[: max_chars - 1] + "…"
+
+
+def _summarize_tool_update(
+    params: dict[str, Any], *, frame_count: int
+) -> dict[str, Any] | None:
+    """Extract a bounded summary from a ``tool_call`` / ``tool_call_update`` frame.
+
+    Returns ``None`` for all non-tool update kinds so message chunks and other
+    transcript frames are never journalled (ADR-0046/ADR-0053). Raw inputs,
+    outputs, and content bodies are intentionally excluded.
+    """
+    inner = params.get("update")
+    if not isinstance(inner, dict):
+        return None
+    kind = inner.get("sessionUpdate")
+    if kind not in _TOOL_UPDATE_KINDS:
+        return None
+    raw_tool = inner.get("name")
+    if not raw_tool:
+        raw_tool = inner.get("tool")
+    return {
+        "session_update": kind,
+        "tool_call_id": _truncate_field(inner.get("toolCallId"), _MAX_UPDATE_FIELD_CHARS),
+        "tool": _truncate_field(raw_tool, _MAX_UPDATE_FIELD_CHARS),
+        "title": _truncate_field(inner.get("title"), _MAX_UPDATE_TITLE_CHARS),
+        "status": _truncate_field(inner.get("status"), _MAX_UPDATE_FIELD_CHARS),
+        "frame_count": frame_count,
+    }
 
 
 def _select_permission_option(

@@ -178,10 +178,21 @@ def _print_outcome(outcome: SegmentOutcome, *, as_json: bool, verb: str) -> None
                     "packet_path": str(outcome.packet_path),
                     "exit_code": outcome.exit_code,
                     "timed_out": outcome.timed_out,
-                    "task_completion": "unverified",
+                    "task_completion": (
+                        outcome.completion.status if outcome.completion else "unverified"
+                    ),
                     "completion_note": (
-                        "the harness process result is recorded; PAA does not "
-                        "independently verify that requested deliverables exist"
+                        outcome.completion.summary
+                        if outcome.completion is not None
+                        else (
+                            "the harness process result is recorded; PAA does not "
+                            "independently verify that requested deliverables exist"
+                        )
+                    ),
+                    "completion_checks": (
+                        [c.to_dict() for c in outcome.completion.checks]
+                        if outcome.completion is not None
+                        else []
                     ),
                     "duration_ms": round(outcome.duration_ms, 3),
                     "record_run_dir": (
@@ -208,10 +219,20 @@ def _print_outcome(outcome: SegmentOutcome, *, as_json: bool, verb: str) -> None
         head = f"swapped to {outcome.segment.harness}, {state}"
     else:
         head = f"segment {state} harness={outcome.segment.harness}"
-    console.print(
-        f"[{colour}]{head}[/{colour}] {outcome.duration_ms:.0f} ms "
-        "[dim]task_completion=unverified[/dim]"
-    )
+    comp = getattr(outcome, "completion", None)
+    if comp is None:
+        comp_tag = "[dim]task_completion=unverified[/dim]"
+    elif comp.status == "verified":
+        comp_tag = f"[green]task_completion=verified[/green] [dim]({comp.summary})[/dim]"
+    elif comp.status == "failed":
+        comp_tag = f"[red]task_completion=failed[/red] [dim]({comp.summary})[/dim]"
+    else:
+        comp_tag = f"[yellow]task_completion={comp.status}[/yellow] [dim]({comp.summary})[/dim]"
+    console.print(f"[{colour}]{head}[/{colour}] {outcome.duration_ms:.0f} ms {comp_tag}")
+    if comp is not None and comp.checks:
+        for chk in comp.checks:
+            mark = "PASS" if chk.passed is True else ("FAIL" if chk.passed is False else "UNKNOWN")
+            console.print(f"  [{mark}] {chk.kind} {chk.target}: {chk.detail}", markup=False)
     console.print(
         f"[dim]packet: {_short(outcome.segment.packet_sha256)}… "
         f"({outcome.packet_path})[/dim]"
@@ -221,8 +242,13 @@ def _print_outcome(outcome: SegmentOutcome, *, as_json: bool, verb: str) -> None
 
 
 def _exit_code_of(outcome: SegmentOutcome) -> int:
-    """``0`` only for a clean, untimed-out exit — the observe/record rule."""
-    return 0 if outcome.exit_code == 0 and not outcome.timed_out else 1
+    """``0`` only for a clean, untimed-out exit whose declared completion contract passed."""
+    if outcome.exit_code != 0 or outcome.timed_out:
+        return 1
+    comp = getattr(outcome, "completion", None)
+    if comp is not None and comp.status in ("failed", "unknown"):
+        return 1
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -327,11 +353,43 @@ def thread_run(
         "silent advisory-containment degrade instead of warning (P2-1). "
         "Override with PAA_ALLOW_PROCESS_SANDBOX=1.",
     ),
+    expect_file: list[str] | None = typer.Option(
+        None,
+        "--expect-file",
+        help="Workspace-relative file that must exist and be non-empty after the segment (#381).",
+    ),
+    expect_contains: list[str] | None = typer.Option(
+        None,
+        "--expect-contains",
+        help="Assertion 'rel/path:substring' that must match after the segment (#381).",
+    ),
+    check_cmd: list[str] | None = typer.Option(
+        None,
+        "--check-cmd",
+        help="Verification command to run in the workspace after the segment (#381).",
+    ),
+    require_git_diff: bool = typer.Option(
+        False,
+        "--require-git-diff",
+        help="Require at least one modified or untracked path in git status (#381).",
+    ),
 ) -> None:
     """Run one segment: handoff, contained harness, close."""
 
     from paa.core.errors import PaaError
     from paa.sandbox import ProcessSandboxRefused
+    from paa.thread.completion import CompletionContract
+
+    try:
+        contract = CompletionContract.from_cli(
+            expect_files=expect_file,
+            expect_contains=expect_contains,
+            check_commands=check_cmd,
+            require_git_diff=require_git_diff,
+        )
+    except ValueError as exc:
+        console.print(f"[red]thread refused:[/red] {exc}")
+        raise typer.Exit(2) from exc
 
     async def _do() -> SegmentOutcome:
         engine, rt = await _build_engine(unattended=unattended)
@@ -347,6 +405,7 @@ def thread_run(
                 # would corrupt the payload, and the artifacts carry the
                 # full transcript either way (the record CLI's own rule).
                 quiet=as_json,
+                contract=contract if not contract.is_empty else None,
             )
         finally:
             await rt.close()
@@ -458,7 +517,14 @@ def thread_show(
     console.print(f"[dim]mandate: {_mandate_line(record)}[/dim]")
     console.print(f"[dim]ledger: paa ledger {record.id}[/dim]")
     table = Table(
-        "segment", "harness", "started", "ended", "exit", "packet", "evidence"
+        "segment",
+        "harness",
+        "started",
+        "ended",
+        "exit",
+        "completion",
+        "packet",
+        "evidence",
     )
     for segment in record.segments:
         table.add_row(
@@ -467,6 +533,7 @@ def thread_show(
             segment.started_at,
             segment.ended_at or "[yellow]open[/yellow]",
             "-" if segment.exit_code is None else str(segment.exit_code),
+            segment.task_completion,
             f"{segment.packet_sha256[:8]}…",
             segment.record_run_dir or "-",
         )

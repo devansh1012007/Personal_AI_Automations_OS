@@ -719,11 +719,11 @@ async def serve(
                 continue
             try:
                 message: Any = json.loads(text)
-            except Exception as exc:
-                # ``json.JSONDecodeError`` is a ``ValueError`` subclass; a plain
-                # ``ValueError`` fires on integers past Python's int-string limit
-                # (4300 digits by default), and ``RecursionError`` fires on
-                # deeply nested JSON. Skip the frame rather than killing serve().
+            except (ValueError, RecursionError) as exc:
+                # ``json.loads`` refuses a str three ways, all caught here: the
+                # ``JSONDecodeError`` (a ``ValueError``), the plain ``ValueError`` for
+                # an integer past the int-string limit, ``RecursionError`` for depth.
+                # The tuple is closed on purpose: skip junk, surface decoder defects.
                 if not isinstance(exc, json.JSONDecodeError):
                     try:
                         sys.stderr.write(

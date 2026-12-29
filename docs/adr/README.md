@@ -76,7 +76,7 @@ The records fall into four classes:
 | [0058](0058-p3-section11-recommended-defaults.md) | The §11 nine decisions — the plan's recommended defaults, proposed (owner confirms each) | Direction |
 | [0059](0059-subagent-manifests-dispatcher.md) | Subagent manifests and the deterministic dispatcher | Direction |
 | [0060](0060-external-harness-boundary-honesty.md) | External-harness boundary honesty — the tier cap and the bypass list | Honesty |
-| [0061](0061-ambient-intake-guard.md) | Ambient intake guard — data is never instructions | Security |
+| [0061](0061-ambient-intake-guard.md) | Ambient intake guard — data is never instructions (guard-only v1; no production producer) | Security |
 | [0062](0062-harness-engineer-config-only-v1.md) | The harness engineer — config-scope only in v1 | Direction |
 | [0063](0063-signal-session-column.md) | The chat signal's session column: derived from the payload, backfilled by v10, never the truth (#107) | Direction |
 | [0064](0064-compose-defaults-embeddings-image.md) | The compose default builds the embeddings image; the base stays torch-free (#58) | Direction |

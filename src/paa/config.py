@@ -25,7 +25,7 @@ from dotenv import dotenv_values
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-from paa.core.types import ComplexityModality, PermissionMode
+from paa.core.types import AMBIENT_CHANNELS, ComplexityModality, PermissionMode
 
 if TYPE_CHECKING:
     # Annotation-only: the runtime import lives at the bottom of this module
@@ -1267,6 +1267,41 @@ class TelegramChannelSettings(BaseModel):
     operator_chat_id: str = ""
 
 
+class AmbientTriggerRuleSettings(BaseModel):
+    """One explicit ambient trigger rule config row (ADR-0061 §6).
+
+    Config-side mirror of :class:`paa.ambient.intake.TriggerRule`.
+    Nothing runs unattended until the operator declares a row here and
+    enables the module; an invalid channel or empty identity fails closed
+    at config load time.
+    """
+
+    rule_id: str
+    channel: str
+    mandate_template_ref: str
+    sender: str | None = None
+    requires_approval: bool = False
+
+    @model_validator(mode="after")
+    def _check_rule_fields(self) -> AmbientTriggerRuleSettings:
+        if not self.rule_id.strip() or not self.mandate_template_ref.strip():
+            raise ValueError(
+                "a trigger rule names itself and its mandate template: an "
+                "unnamed rule cannot be refused by name or audited"
+            )
+        if self.sender is not None and not self.sender.strip():
+            raise ValueError(
+                "a trigger rule sender filter must be non-empty or None "
+                "(wildcard); whitespace-only senders cannot match safely"
+            )
+        if self.channel not in AMBIENT_CHANNELS:
+            raise ValueError(
+                f"unknown ambient channel {self.channel!r}; the vocabulary "
+                f"is {sorted(AMBIENT_CHANNELS)}"
+            )
+        return self
+
+
 class AmbientSettings(BaseModel):
     """The ambient intake layer's posture (ADR-0061).
 
@@ -1291,6 +1326,12 @@ class AmbientSettings(BaseModel):
     telegram: TelegramChannelSettings = Field(
         default_factory=TelegramChannelSettings
     )
+
+    #: Explicit trigger rules (ADR-0061 §6: nothing runs until it is a
+    #: config row). Empty by default so even an enabled module with an
+    #: allowlisted sender refuses every trigger with
+    #: ``refused_no_matching_rule`` until the operator declares a rule here.
+    rules: tuple[AmbientTriggerRuleSettings, ...] = ()
 
     #: Wall-clock times (``HH:MM``) the digest goes out. Default twice
     #: daily, morning and evening; the scheduler computes the next tick
@@ -1328,6 +1369,19 @@ class AmbientSettings(BaseModel):
             self.quiet_hours_end,
         ):
             _parse_hhmm(field)
+        return self
+
+    @model_validator(mode="after")
+    def _check_unique_rule_ids(self) -> AmbientSettings:
+        """Reject duplicate ``rule_id`` values so audit attribution stays unambiguous."""
+        seen: set[str] = set()
+        for rule in self.rules:
+            if rule.rule_id in seen:
+                raise ValueError(
+                    f"duplicate ambient trigger rule_id {rule.rule_id!r}; "
+                    "every rule must have a unique identity for auditing"
+                )
+            seen.add(rule.rule_id)
         return self
 
 

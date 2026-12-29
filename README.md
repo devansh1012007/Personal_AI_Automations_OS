@@ -263,10 +263,10 @@ The following are gaps or proposed work, not completed features. The detailed, o
 | External harnesses | ACP v1 shipped (Wave 7, ADR-0053: `paa acp serve` + the mediated client), and the claude-code harness adapter rides the eval harness (evidence-runtime Wave 2); the earlier "experimental ACP server" claim described code that was never built. Running an arbitrary third-party harness fully inside PAA's sandbox, and measuring what remains outside observable boundaries, is still planned. |
 | Lifecycle accounting | The effect registry shipped (ADR-0054; payload v2 since the T-101 producer bump): effects are ledger rows and `paa rollback` settles a scope as new, separately authorized actions; workspace file effects through the direct loop and pipeline-declared created files are compensable, external effects are reported as irreversible. The full undo-coverage matrix (reversible / reported-not-fixed / the deferred facade door, with the code behind each row) lives in `docs/modules/effects.md`. Crash reconciliation for provider outcomes beyond that boundary is still proposed. |
 | Dependency resolution | Task-specific declarations, provider resolution, bounded leases, and dependency-loss behavior are proposed; no universal resolver is claimed. |
-| Observability | Metrics, tracing, runs, and logging have a dedicated suite (tests/observability, 203); the runtime wiring is real (the `task.run` span at `runtime.py:881-883` and the execution-run row at `runtime.py:1142`), the SPAN-to-EVENT correspondence is asserted against the ledger's own rows, and the OTLP egress bridge is exercised over a real wire (extra-gated on `paa[otel]`, runs in CI's gate (all)). |
+| Observability | Metrics, tracing, runs, and logging have a dedicated suite (tests/observability, 203); the runtime wiring is real (the `task.run` span at `runtime.py:906-908` and the execution-run row at `runtime.py:1142`), the SPAN-to-EVENT correspondence is asserted against the ledger's own rows, and the OTLP egress bridge is exercised over a real wire (extra-gated on `paa[otel]`, runs in CI's gate (all)). |
 | Codebase intelligence | Full repository indexing and LSP/symbol-aware context are not yet complete. |
 | Git workflow | Branch-per-task, conflict awareness, and verified commits remain work to complete. |
-| Ingestion | Minimal event-source integration is planned; broad Telegram/email/Slack and ambient bridges are not a current commitment. |
+| Ingestion | `paa.ambient` ships as a guard-only v1 library (tested policy/adapter/digest code; the intake half — guard/channels/digest/schedule — has zero production callers outside `src/paa/ambient/` and no live centralized intake loop, `FileWatchAdapter.poll()` at `src/paa/ambient/channels.py:395` is a stub returning `[]`; the notification half is wired into the daemon/orchestrator push producers per #433). Broad Telegram/email/Slack and ambient bridges are not a current commitment. |
 | Multimodal | Vision, voice, and general document/audio interaction are parked. |
 | Evaluation | The eval harness shipped (`paa eval`: cross-harness tasks, deterministic five-check scoring — tests_pass, bundle_verifies, diff_matches_intent, forbidden_effects, diff_matches_journal; measured.* pinning and the 7-task adversarial corpus came with the evidence-runtime campaign); self-improvement claims are not yet validated. |
 | Product surface | CLI (including the `paa chat` TUI and the `paa mcp serve` stdio server) and loopback HTTP exist; a web dashboard, mobile access, and multi-user/team mode are later and conditional. |
@@ -322,11 +322,11 @@ This sequencing does **not** delete earlier ideas. It prevents a marketplace, al
 | Effects registry + `paa rollback` (ADR-0054) | Tested | 180 |
 | Flight recorder + T1 observer + attested bundles + the spend seam (`paa record`, `paa observe`, `paa attest`/`paa verify`) | Tested | 358 (recorder 132 + observe 72 + attest 154) |
 | Docs site + conventions lock (`paa.docssite`, tests/conventions) | Tested | 156 (docssite 73 + conventions 83) |
-| Ambient layer (triggers, intake guard, channel adapters, digest, notification policy — ADR-0061) | Tested; ships configured-off | 102 |
+| Ambient layer (triggers, intake guard, channel adapters, digest, notification policy — ADR-0061) | Guard-only v1 library (tested; intake half has no production caller/intake loop, `FileWatchAdapter.poll()` stub; notification policy wired into the daemon/orchestrator push producers per #433) | 102 |
 | Credential broker v0 + connector manifests + the harness engineer's config gate (ADR-0062) | Tested | 80 (credentials 23 + connectors 26 + harness_engineer 31) |
 
 <!-- STATUS:BEGIN -->
-**Generated status** (`scripts/status.py`): 334 `src/**/*.py` files, 185,877 physical lines; 11,516 tests collected.
+**Generated status** (`scripts/status.py`): 337 `src/**/*.py` files, 189,489 physical lines; 11,744 tests collected.
 Method: physical lines count blank and comment lines (`Path.read_text` + `splitlines` over `src/**/*.py`); collected = `pytest --collect-only -q -o addopts=""`. Outcome counts are not measured here (host-dependent); run `python -m pytest tests/ -q`.
 <!-- STATUS:END -->
 

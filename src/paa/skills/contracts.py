@@ -638,7 +638,7 @@ class SkillContract(BaseModel):
 
     @property
     def key(self) -> str:
-        """Idempotency key for registration: name plus version."""
+        """``name@version``. Registration is idempotent on it only when content is unchanged."""
         return f"{self.skill_name}@{self.version}"
 
     @property

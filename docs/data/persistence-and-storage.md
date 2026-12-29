@@ -83,7 +83,7 @@ Write-once intake for raw external events:
   `release` (back to `unprocessed` only if currently `processing`).
 
 Consumers: API `POST /signals` (`api/app.py:333`), daemon ingestion loop
-(`daemon.py:239` → `MemoryCreator`).
+(`daemon.py:261` → `MemoryCreator`).
 
 ## 3. Vector — `src/paa/storage/vector/`
 
@@ -101,7 +101,7 @@ Embeddings (`models/embeddings.py` → `storage/vector/embeddings.py`):
 
 Collections (`store.py`): `ACTIVE_FACTS` and `RFC_COLLECTIONS`.
 
-Consumers: `Runtime._try_vector` (`runtime.py:1719`), `MemoryCreator` (embeds
+Consumers: `Runtime._try_vector` (`runtime.py:1652`), `MemoryCreator` (embeds
 new facts, `creator.py:1516`), context gatherer semantic search
 (`context_agents.py:191`).
 
@@ -112,7 +112,7 @@ new facts, `creator.py:1516`), context gatherer semantic search
 - Explicit `"kuzu"`: raises `ImportError` if kuzu absent.
 - `"sqlite"`: always succeeds (recursive CTE traversal).
 
-Consumers: `Runtime._try_graph` (`src/paa/runtime.py:1679`), context builder graph
+Consumers: `Runtime._try_graph` (`src/paa/runtime.py:1665`), context builder graph
 neighbours (`context_agents.py:206`, bounded by `graph_hops` from modality
 profile).
 
@@ -134,7 +134,7 @@ Configuration: `StorageSettings.backend_queue`, `StorageSettings.redis_url`
 SHEDDING decision on queue depth; control-plane streams always accepted.
 
 Consumers: `Runtime` (`src/paa/runtime.py:549`), `ChiefOrchestrator.submit` enqueues
-(`src/paa/agents/orchestrator.py:334`), daemon dispatch claims (`daemon.py:159`),
+(`src/paa/agents/orchestrator.py:344`), daemon dispatch claims (`daemon.py:159`),
 recovery requeue (`recovery.py:1333`), API backpressure gate
 (`api/app.py:206`).
 
@@ -154,13 +154,13 @@ recovery requeue (`recovery.py:1333`), API backpressure gate
 Every optional-backend factory (`_try_vector`, `_try_graph`, `_try_queue`,
 `get_blob_store`) catches `Exception` and returns `None`/fallback with a logged
 warning — never raises for a missing optional backend in `auto` mode
-(`runtime.py:1719`–`:1753`). The runtime must boot on a laptop with only core
+(`runtime.py:1652`–`:1675`). The runtime must boot on a laptop with only core
 dependencies installed (`AGENTS.md:60`).
 
 Degradation impact:
 - No vector → context gatherer semantic search returns `[]` (`context_agents.py:263-267`).
 - No graph → graph neighbours returns `[]` (`context_agents.py:412-422`).
-- No queue → orchestrator submit skips enqueue (`src/paa/agents/orchestrator.py:300`); daemon dispatch sleeps (`daemon.py:182`).
+- No queue → orchestrator submit skips enqueue (`src/paa/agents/orchestrator.py:310`); daemon dispatch sleeps (`daemon.py:204`).
 - No S3 → cold lake uses local CAS (`storage/coldlake/__init__.py:70`).
 
 ## 8. Consistency and parity
@@ -178,7 +178,7 @@ Degradation impact:
 - Task projections are derived by replay; snapshots are a cache optimisation
   (`ledger/replay.py:93`).
 - Queue (Redis) is volatile; the ledger is authoritative for recovery
-  (`recovery.py:11`, `src/paa/agents/orchestrator.py:826`).
+  (`recovery.py:11`, `src/paa/agents/orchestrator.py:833`).
 
 ## Related documents
 

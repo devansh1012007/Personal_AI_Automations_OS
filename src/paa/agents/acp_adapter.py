@@ -40,8 +40,11 @@ makes every permission ask and file read an auditable row) *and* the run
 reached an answer inside it — a session was created and a prompt came back.
 Anything shorter is **T1** observed.
 
-v1 deferrals, stated plainly: one turn per invocation (the client's own
-v1-minimal surface — no ``session/load``, no modes, no elicitation); the
+v1 deferrals, stated plainly: one turn per invocation on a fresh session
+(the adapter's own rule — the client speaks ``session/load``, but this
+adapter does not yet thread a segment's recorded id into it; the resume
+doors today are ``paa acp client --session-id`` and the ``builtin.acp-client``
+pipeline's ``session_id`` param), no modes, no elicitation; the
 child's streamed transcript is observed as a bounded preview and never
 persisted (the recorder's job) — but the *whole observed stream* is
 attested by a running digest: one sha256 over ``canonical_json`` of every

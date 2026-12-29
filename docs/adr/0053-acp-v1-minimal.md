@@ -169,3 +169,21 @@ its own tests and its own honesty about what the front actually drives),
 but the two structural decisions — the shared framing kit and the jailed,
 policy-mediated file answers — should not move at all; reverting either
 reopens the drift and the sideways door this record exists to close.
+
+## Amendment 2026-12-28 (#416): the client front's subset widened by `session/load`
+
+§1's "implemented subset" is now true of the server front only. The client
+front additionally speaks `session/load` (`AcpClient.load_session`): it
+sends the spec's three required params (`sessionId`, `cwd`, `mcpServers`),
+`cwd` is always the spawn workspace — the same directory `start()` fixed as
+the agent's cwd jail and the `fs/read_text_file` root, so a loaded session
+cannot move either half of the containment — and the result keeps the
+requested id when the agent's `LoadSessionResponse` carries none (the
+spec-compliant shape). Two doors reach it: `paa acp client --session-id`
+(prints the id after every run) and the `builtin.acp-client` pipeline's
+`session_id` param (every exchange's id rides its journal row and result).
+The subagent adapter (`paa.agents.acp_adapter`) still runs one turn per
+invocation on a fresh session — its own v1 rule, no longer the client's —
+until a thread segment carries the agent's id to resume. The server front
+is unchanged: an editor asking it for `session/load`, modes or elicitation
+still hears `-32601`, exactly as §1 and the Consequences say.

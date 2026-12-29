@@ -7,9 +7,9 @@ enforces backpressure.
 Two properties are non-negotiable and shape the whole design:
 
 **No generative reasoning in the control path.** Routing decisions are made by
-Python, never by a model. A model deciding "should this task proceed?" is a
-model that can be prompt-injected into proceeding. The orchestrator uses LLMs
-for *content* (planning, critique) and never for *control*.
+Python, never by a model. The one bounded exception is classification at intake, which cannot gate
+or refuse. A model deciding "should this task proceed?" is a model that can be prompt-injected into
+proceeding. The orchestrator uses LLMs for *content* (planning, critique) and never for *control*.
 
 **Ledger before side effect.** Every phase writes its event before the work it
 describes. A crash between the event and the work is recoverable — replay
@@ -247,6 +247,7 @@ class ChiefOrchestrator:
         subagent_registry: SubagentRegistry | None = None,
         package_trust_boundary: PackageTrustBoundary | None = None,
         thread_engine: Any = None,
+        fact_repository: FactRepository | None = None,
     ) -> None:
         self._ledger = ledger
         self._queue = queue
@@ -280,6 +281,15 @@ class ChiefOrchestrator:
         # dispatches as it always has.
         self._package_trust_boundary = package_trust_boundary
         self._thread_engine = thread_engine
+        # The memory hub's recall door, injected rather than constructed: the
+        # same FactRepository the coder's ``recall_facts`` tool reads, so an
+        # external child's prompt and a coder recall run through one door
+        # instead of two recall ladders that can drift. The orchestrator holds
+        # the door, not the relational substrate behind it. ``None`` — the
+        # honest default for a hand-wired host — is "this orchestrator was not
+        # wired to the memory hub", and the child prompt composes from the
+        # lineage packet and the goal alone, never a raise.
+        self._fact_repository = fact_repository
         self._agent_manifest_ids: dict[str, str] = {}
 
         self._agents: dict[str, Agent] = {}
@@ -427,7 +437,11 @@ class ChiefOrchestrator:
     # -- submission --------------------------------------------------------
 
     async def submit(
-        self, request: TaskRequest, *, pending_approval: bool = False
+        self,
+        request: TaskRequest,
+        *,
+        pending_approval: bool = False,
+        correlation_id: uuid.UUID | None = None,
     ) -> CorrelationId:
         """Record a new task and return its lineage key.
 
@@ -448,9 +462,32 @@ class ChiefOrchestrator:
         discriminator minted by the same answered-ordinal scheme
         :meth:`open_gate_with_id` uses, so ``clear_human_gate`` →
         ``_readmit_lineage`` is the one door that re-admits the lineage.
+
+        The one bounded exception is classification (issue #404): when the
+        caller named no target agent and chose no modality, and enough
+        agents are registered for routing to be a real choice, the
+        registered :class:`~paa.agents.reasoning.TaskRouter` is consulted
+        here and its modality and decomposition are journaled on the
+        ``TASK_REQUESTED`` record before ``TASK_QUEUED`` is emitted. The
+        consult is bounded classification, not execution — and it fails
+        open to the deterministic heuristic when the router declines or
+        cannot answer, so this method still always succeeds.
+
+        ``correlation_id`` lets the runtime's submit door mint the lineage
+        key itself (so it can open a usage window around this call); every
+        other caller leaves it ``None`` and this method mints one.
         """
-        correlation_id = new_correlation_id()
+        # ``CorrelationId(...)`` narrows the caller's plain ``uuid.UUID`` to
+        # the typed id this method returns (the docstring's last paragraph).
+        correlation_id = CorrelationId(
+            correlation_id if correlation_id is not None else new_correlation_id()
+        )
         modality = request.modality or self._classify(request)
+        # The router consult precedes the first event on purpose: every
+        # event in the lineage then carries the classified modality, and a
+        # crash mid-consult leaves no events at all — the cleanest
+        # recoverable state, because the caller holds no id and retries.
+        modality, routing = await self._route_request(correlation_id, request, modality)
 
         # The mandate is the lineage's head event: the authority is
         # recorded before the request it authorises, so a task's first
@@ -493,6 +530,16 @@ class ChiefOrchestrator:
             # before the field existed replay identically. The lineage is
             # the truth: Runtime.run reads this back to dispatch.
             payload["request"]["pipeline"] = request.pipeline
+        # The routing record is the orchestrator's own word about who
+        # classified this request. It is popped before the conditional write
+        # so caller metadata cannot forge one — the same rule the canonical
+        # fields above follow: a request the router never classified
+        # journals nothing, and no metadata entry can claim it did. Written
+        # only when the router was consulted, so pre-router events replay
+        # byte-identically.
+        payload["request"].pop("routing", None)
+        if routing is not None:
+            payload["request"]["routing"] = routing
 
         await self.emit(
             correlation_id,
@@ -559,16 +606,137 @@ class ChiefOrchestrator:
         )
         return correlation_id
 
+    async def _route_request(
+        self, correlation_id: uuid.UUID, request: TaskRequest, heuristic: ComplexityModality
+    ) -> tuple[ComplexityModality, dict[str, Any] | None]:
+        """Consult the registered router at intake (issue #404, ADR-0011).
+
+        The call site the router used to lack: it was constructed and
+        registered and never invoked, and the four-keyword heuristic in
+        :meth:`_classify` below was the only classifier that ever ran.
+        This method is the wiring — invoked from :meth:`submit` before the
+        first event of the lineage, so the classified modality rides every
+        event and the decomposition is durable on the ``TASK_REQUESTED``
+        record before ``TASK_QUEUED`` is emitted.
+
+        Bypasses, the router's own and intake-side:
+
+        * the caller named a ``target_agent`` (ADR-0011: already routed);
+        * the caller chose a ``modality`` (already classified — one decision
+          already made, the same reasoning as naming an agent);
+        * the router declines via ``should_route`` — fewer than
+          ``min_agents`` eligible, routing is overhead;
+        * no router is registered (tests, hand-wired hosts).
+
+        Every bypass — and a router that fails or answers nothing the
+        runtime can use — fails open to ``heuristic``, the modality
+        :meth:`_classify` already picked, and journals no routing record:
+        the ``TASK_REQUESTED`` payload stays byte-identical to a
+        pre-router submit, so events from before this wiring replay
+        identically.
+
+        The consult context deliberately carries ``heuristic`` as its
+        modality: the router's no-model paths echo the context's modality
+        back, so a model-less router returns exactly the guess it was
+        handed (fail-open by construction — ``modality`` below is then the
+        heuristic's own answer) while a model-backed one replaces it with a
+        real classification.
+
+        The returned routing record journals who classified (``source``)
+        and, when the router actually decomposed the goal into more than
+        one sub-request, the ``sub_requests`` fan-out — one part is not a
+        decomposition, and journaling ``[goal]`` would be noise, not
+        evidence.
+
+        Eligible agents are the in-process registry minus the router
+        itself: every registered agent is delegation-addressable by name
+        (``mediate_delegation`` resolves this registry), and the router is
+        the classifier, not a target.
+        """
+        # Inline import on purpose — the ``_context_for`` precedent: this
+        # module keeps no reasoning.py edge at module scope, and the
+        # import runs once per submit, not per step.
+        from paa.agents.reasoning import TaskRouter
+
+        router = next(
+            (agent for agent in self._agents.values() if isinstance(agent, TaskRouter)),
+            None,
+        )
+        if router is None:
+            return heuristic, None
+        eligible = [name for name in self._agents if name != router.name]
+        if (
+            request.modality is not None
+            or not router.should_route(
+                target_agent=request.target_agent, eligible_agents=len(eligible)
+            )
+        ):
+            return heuristic, None
+
+        profile = MODALITY_PROFILES[heuristic]
+        ctx = AgentContext(
+            correlation_id=correlation_id,
+            session_id=request.session_id,
+            modality=heuristic,
+            permission_mode=self._mode,
+            policy_profile=self._policy_profile,
+            tokens_budget=profile.token_ceiling,
+        )
+        message = AgentMessage(
+            task_id=uuid.uuid4(),
+            correlation_id=correlation_id,
+            session_id=request.session_id,
+            sender=self.name,
+            recipient=router.name,
+            intent=MessageType.TASK_REQUEST,
+            payload={"goal": request.goal, "eligible_agents": eligible},
+        )
+        result = await router.run(message, ctx)
+        if not result.ok or not isinstance(result.value, dict):
+            # Fail-open: a router that cannot answer is a degraded
+            # classifier, not a refused submission — the heuristic keeps
+            # the intake cheap-and-always-succeed contract.
+            log.warning(
+                "orchestrator.router_unavailable",
+                correlation_id=str(correlation_id),
+                error=str(result.error),
+            )
+            return heuristic, None
+        value = result.value
+        try:
+            modality = ComplexityModality(str(value["modality"]))
+        except (KeyError, ValueError):
+            # An answer naming no modality the runtime knows is not an
+            # answer: fail open rather than refusing the submit over a
+            # classifier.
+            modality = heuristic
+        sub_requests = [
+            part
+            for part in (value.get("sub_requests") or [])
+            if isinstance(part, str) and part.strip()
+        ]
+        routing: dict[str, Any] = {}
+        source = value.get("source")
+        if isinstance(source, str) and source:
+            routing["source"] = source
+        if len(sub_requests) > 1:
+            routing["sub_requests"] = sub_requests
+        if not routing:
+            # An answer with nothing journalable: the modality still applies,
+            # but the record would be an empty claim.
+            return modality, None
+        return modality, routing
+
     def _classify(self, request: TaskRequest) -> ComplexityModality:
         """Pick a modality without calling a model.
 
         A deliberately crude heuristic. The RFC gives no classification rule,
-        and a wrong guess is cheap to correct — the planner can escalate — so
-        spending a model call here would be poor value. A registered
-        TaskRouter *could* be delegated to at this site, but no in-tree caller
-        names one: wiring a router into task intake is a composition-root
-        decision (the runtime's construction site is the seam), not something
-        this heuristic performs.
+        and a wrong guess is cheap to correct — the planner can escalate —
+        so this is the *fallback*, not the classifier of record: when the
+        choice is real (no target agent, no explicit modality, enough
+        eligible agents) :meth:`_route_request` consults the registered
+        TaskRouter and its answer wins; this heuristic then only seeds the
+        consult context the router's no-model paths echo back.
         """
         goal = request.goal.lower()
         if request.target_agent and len(goal) < 80:
@@ -696,6 +864,13 @@ class ChiefOrchestrator:
         )
 
         try:
+            # #412's review: the run door marks the lineage's worker jail
+            # un-evictable for this run's duration — the mirror of the release
+            # the finally below performs — so the LRU cap cannot delete a
+            # mid-run lineage's idle jail between worker calls. First
+            # statement of the try for the same reason the release is the
+            # finally's: one seam, both halves, no path between them.
+            _retain_worker_scratch(self, agent_ctx.correlation_id)
             async with self._drive_span(agent_ctx):
                 await self._pipeline.run(task, self._facade(agent_ctx))
                 # The pipeline's PipelineResult (status/summary/metrics) is
@@ -996,16 +1171,16 @@ class ChiefOrchestrator:
                     "expertise": decision.expertise,
                     "required_capabilities": sorted(required),
                     # Spec §5.1, additive keys only (every key above is
-                    # unchanged for replay): the grant's remaining steps
-                    # *after* this child's reservation was taken (evidence
-                    # the reserve happened before launch), the exercised
-                    # delegated domains and the reconciled spend
-                    # enforcement — journalled before the child runs.
+                    # unchanged for replay). budget_remaining_steps: the
+                    # ledger's remaining view *after* this child's own
+                    # reservation — total - committed charges - active
+                    # reservations, this child's included (the reserve
+                    # happened before launch). reserved_steps: this child's
+                    # own steps_needed reservation. None when unbudgeted.
                     "budget_remaining_steps": (
-                        budget_ledger.remaining
-                        if budget_ledger is not None
-                        else None
+                        budget_ledger.remaining if budget_ledger is not None else None
                     ),
+                    "reserved_steps": steps_needed if budget_ledger is not None else None,
                     "delegated_write_domains": tuple(
                         sorted(exercised.child_write_domains)
                     ) if _delegated_domains_expressed(seed) else (),
@@ -1520,6 +1695,24 @@ class ChiefOrchestrator:
         self._dispatch_mandates.pop(correlation_id, None)
         self._budget_ledgers.pop(correlation_id, None)
         self._live_delegated_children.pop(correlation_id, None)
+        # Issue #412: the worker's per-lineage scratch jail rides the same
+        # discard — the run that owned this lineage is over, so the fallback
+        # jail a workspace-less step ran in goes with the rest of the
+        # per-lineage state instead of living in ``WorkerCell._scratch`` (and
+        # on disk) for the process lifetime. This is the *closing* half of
+        # the seam: the run's opening retain is ``_retain_worker_scratch``,
+        # taken at the run door's start, so the release below also drops the
+        # mid-run protection it armed. The worker is reached through
+        # the registry and checked by type because a host may register any
+        # Agent under ``worker`` (the fakes in this module's own tests do),
+        # and only the WorkerCell owns scratch to release; the inline import
+        # mirrors ``_context_for``'s, keeping this module free of a
+        # module-scope edge to reasoning.py for one seam.
+        from paa.agents.reasoning import WorkerCell
+
+        worker = self._agents.get("worker")
+        if isinstance(worker, WorkerCell):
+            worker.release_scratch(str(correlation_id))
 
     async def _dispatch_mandate_seed(
         self, correlation_id: uuid.UUID
@@ -1890,21 +2083,132 @@ class ChiefOrchestrator:
             return declared
         return ""
 
-    @staticmethod
-    def _child_task_prompt(payload: dict[str, Any]) -> str:
+    async def _child_task_prompt(
+        self, payload: dict[str, Any], ctx: AgentContext
+    ) -> str:
         """The bounded instruction one external child is driven with.
 
-        The delegated payload's own ``goal`` when it carries one; otherwise
-        the canonical JSON of the payload, bounded. The prompt is the
-        child's work order, not an authority grant — the context the
-        adapters receive is host-minted around it.
+        The child's work order, not an authority grant — the context the
+        adapters receive is host-minted around it. Composed from three
+        ingredients, so an external child starts with the context an
+        internal stage would instead of a bare goal string:
+
+        1. the delegation payload's ``goal`` (the canonical JSON of the
+           payload, bounded, when it carries none — the legacy fallback,
+           unchanged);
+        2. the lineage's hydrated context packet
+           (:meth:`_child_context_packet`) — the *same* ``CONTEXT_HYDRATED``
+           material the in-process planner's message carries
+           (``pipelines/builtin.py`` sends ``state.context_packet`` as the
+           planner's ``context``), rendered through
+           :func:`_child_packet_lines`;
+        3. a bounded recall over the memory hub for the goal
+           (:meth:`_child_recalled_facts`), rendered through
+           :func:`_child_fact_lines`.
+
+        No parent session turns are attached — the packet carries what the
+        gatherer selected, and transcript reach is deliberately not invented
+        here. Everything is bounded and deterministic: the packet renders at
+        most :data:`_CHILD_PACKET_ELEMENTS` elements of at most
+        :data:`_CHILD_ELEMENT_CHARS` chars, the recall at most
+        :data:`_CHILD_RECALL_FACTS` facts, and the composed prompt at most
+        :data:`_CHILD_PROMPT_CHARS` chars. A lineage with no packet and no
+        recalled facts degrades to the bare goal — the pre-context shape,
+        honestly, not a padded imitation of it.
         """
         goal = payload.get("goal")
-        if isinstance(goal, str) and goal.strip():
-            return goal
-        from paa.ledger.events import canonical_json
+        goal_text = goal.strip() if isinstance(goal, str) else ""
+        if not goal_text:
+            from paa.ledger.events import canonical_json
 
-        return canonical_json(payload)[:_CHILD_PROMPT_CHARS]
+            return canonical_json(payload)[:_CHILD_PROMPT_CHARS]
+        packet = await self._child_context_packet(ctx)
+        packet_lines = _child_packet_lines(packet)
+        fact_lines = _child_fact_lines(await self._child_recalled_facts(goal_text), packet_lines)
+        if not packet_lines and not fact_lines:
+            return goal_text
+        sections = [goal_text]
+        if packet_lines:
+            sections.append(
+                "PARENT CONTEXT (the lineage's hydrated context packet, top "
+                f"{_CHILD_PACKET_ELEMENTS} elements):\n"
+                + "\n".join(f"- {line}" for line in packet_lines)
+            )
+        if fact_lines:
+            sections.append(
+                "RECALLED MEMORY (the memory hub's bounded recall for the "
+                f"goal, top {_CHILD_RECALL_FACTS} facts):\n"
+                + "\n".join(f"- {line}" for line in fact_lines)
+            )
+        return "\n\n".join(sections)[:_CHILD_PROMPT_CHARS]
+
+    async def _child_context_packet(self, ctx: AgentContext) -> dict[str, Any] | None:
+        """The lineage's hydrated context packet, as the planner's stage reads it.
+
+        ``state.context_packet`` is the ``CONTEXT_HYDRATED`` payload the
+        pipeline journaled — one source for the internal planner's message
+        and the external child's prompt, so the two cannot drift apart in
+        what they know. A lineage that never hydrated (SIMPLE modality, a
+        hand-driven delegation) carries ``None``, and the caller degrades
+        honestly.
+
+        Degrade, never raise — the rule the recall rung below states, for
+        the read it guards: this projection is a ledger read awaited after
+        the ``SUBAGENT_CHILD_STARTED`` row is journaled and outside the
+        adapter try that writes the terminal fate, so an outage here would
+        refuse the delegation with a started row and no terminal fate — the
+        exact outcome the guarded rungs exist to prevent. A read that
+        fails costs the prompt its packet section, never the delegation
+        its child.
+        """
+        from paa.models.base import redact
+
+        try:
+            state = await self.project(ctx.correlation_id)
+        except Exception as exc:
+            log.warning("orchestrator.child_packet_degraded", error=redact(str(exc)))
+            return None
+        packet = state.context_packet
+        if isinstance(packet, dict):
+            return packet
+        return None
+
+    async def _child_recalled_facts(self, goal: str) -> list[Fact]:
+        """A bounded recall over the memory hub for one goal.
+
+        The coder's door, not a second ladder: resolve the goal as an
+        entity first, then fall back to the keyword text search — the same
+        :class:`~paa.memory.facts.FactRepository` rungs ``recall_facts``
+        walks, with confidence decayed at read time. No vector fallback and
+        no retention touch: the vector tier is the coder tool's model-facing
+        luxury, while this recall composes a prompt the adapter may still
+        refuse to deliver, and touching ``last_queried_at`` for facts a
+        child may never read would reset decay clocks for unread facts
+        (the REV R-W2-001 rule the context builders follow).
+
+        Degrade, never raise: a repository outage costs the prompt its fact
+        section, never the delegation its child. ``None`` — no injected
+        repository — is an unwired hub, and costs the same section.
+        """
+        repository = self._fact_repository
+        if repository is None:
+            return []
+        from paa.models.base import redact
+
+        try:
+            entity = await repository.resolve_entity(goal)
+            if entity is not None:
+                facts = await repository.query_facts(
+                    entity_id=entity.id, limit=_CHILD_RECALL_FACTS
+                )
+            else:
+                facts = await repository.search_facts_by_text(
+                    goal, limit=_CHILD_RECALL_FACTS
+                )
+        except Exception as exc:
+            log.warning("orchestrator.child_recall_degraded", error=redact(str(exc)))
+            return []
+        return facts[:_CHILD_RECALL_FACTS]
 
     async def _link_child_thread(
         self,
@@ -2128,7 +2432,7 @@ class ChiefOrchestrator:
             mandate=mandate,
             obligations=decision.enforcement,
             adapter_kind=adapter_kind,
-            task_prompt=self._child_task_prompt(payload),
+            task_prompt=await self._child_task_prompt(payload, ctx),
             timeout_s=decision.enforcement.wall_clock_limit_s,
             env_release=self._release_env_for(manifest),
             task_context=workspace_str,
@@ -2482,7 +2786,7 @@ class ChiefOrchestrator:
 # docs-references lock pins every cited line non-blank — adding an import
 # to the block at the top would shift every citation below it.
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
     from datetime import datetime
 
     from paa.agents.budget import BudgetLedger
@@ -2496,6 +2800,7 @@ if TYPE_CHECKING:
     )
     from paa.config import AllocatorSettings
     from paa.ledger.store import LedgerStore
+    from paa.memory.facts import Fact, FactRepository
     from paa.pipelines.rpc_contracts import GateRequest
     from paa.sandbox.base import Sandbox
 
@@ -2777,9 +3082,10 @@ def _grant_bounded_mode(live: PermissionMode, recorded: str | None) -> Permissio
 # ---------------------------------------------------------------------------
 # External-child helpers (W2, interop spec §5.2/§5.4)
 #
-# These five helpers and the placeholder below sit at the file's very tail
+# These helpers and the placeholder below sit at the file's very tail
 # for the docs-lock reason the class-tail blocks state: content above this
-# point is line-cited by docs/, and only the tail is free to grow.
+# point is line-cited by docs/, and only the tail is free to grow. (W2's
+# five; the prompt-composition half #408 added below — same rule.)
 # ---------------------------------------------------------------------------
 
 #: The named refusal the unregistered-adapter placeholder raises. It rides
@@ -2794,6 +3100,17 @@ ADAPTER_NOT_REGISTERED = "ADAPTER_NOT_REGISTERED"
 _CHILD_PROMPT_CHARS = 4000
 _CHILD_DETAIL_CHARS = 300
 
+#: The composition bounds of the child prompt's context halves (#408): the
+#: lineage's hydrated packet renders at most ``_CHILD_PACKET_ELEMENTS``
+#: elements of at most ``_CHILD_ELEMENT_CHARS`` chars each, and the memory
+#: hub's recall contributes at most ``_CHILD_RECALL_FACTS`` facts. Together
+#: with the 4000-char prompt bound above, an over-large packet or hub cannot
+#: inflate the work order past what the child's own argv/prompt channel
+#: carries — the ledger-payload rule applied to the work order itself.
+_CHILD_PACKET_ELEMENTS = 8
+_CHILD_ELEMENT_CHARS = 240
+_CHILD_RECALL_FACTS = 5
+
 
 def _child_now_iso() -> str:
     """The wall-clock instant a child journal row carries (UTC, milliseconds)."""
@@ -2806,6 +3123,61 @@ def _child_detail(message: str, reason: Any = None) -> str:
     """One bounded line for a child journal row's ``detail`` field."""
     text = message if reason is None else f"{message} ({reason})"
     return text[:_CHILD_DETAIL_CHARS]
+
+
+def _child_packet_lines(packet: Mapping[str, Any] | None) -> list[str]:
+    """Render the lineage packet's delivered elements as bounded prompt lines.
+
+    The packet is the ``CONTEXT_HYDRATED`` payload (the gatherer's own
+    ``model_dump``), so its ``elements`` are already in the gatherer's
+    priority order — the order the internal planner's message carries them
+    in, preserved here so the two halves of one lineage agree on what
+    mattered. Only the ``content`` a reader reads is rendered; the packet's
+    routing metrics describe the *parent's* pipeline decision, not the
+    child's work, and a mis-fed metric would be noise the child cannot act
+    on. Tolerant of every malformed shape a hand-written payload can hold —
+    a non-list, a non-mapping element, a blank content — each skipped, never
+    a raise: the packet is enrichment, and enrichment must not refuse the
+    delegation.
+    """
+    if not isinstance(packet, dict):
+        return []
+    elements = packet.get("elements")
+    if not isinstance(elements, list):
+        return []
+    lines: list[str] = []
+    for element in elements[:_CHILD_PACKET_ELEMENTS]:
+        if not isinstance(element, dict):
+            continue
+        content = element.get("content")
+        if not isinstance(content, str) or not content.strip():
+            continue
+        lines.append(content.strip()[:_CHILD_ELEMENT_CHARS])
+    return lines
+
+
+def _child_fact_lines(facts: Sequence[Fact], packet_lines: Sequence[str]) -> list[str]:
+    """Render the bounded memory recall as prompt lines, deduplicated.
+
+    Each fact renders as its natural-language statement with the decayed
+    read-time confidence (``Fact.statement``'s subject-predicate-object form —
+    the same rendering the embedding text uses). A fact whose statement
+    already appears verbatim among the packet lines is dropped: the hot tier
+    of the packet and the recall door read the same table, and handing the
+    child the same line twice under two headings is padding, not context.
+    The dedup is exact-match and honest about its limit — a packet line
+    truncated at ``_CHILD_ELEMENT_CHARS`` no longer equals the full
+    statement, so a long duplicate survives as a truncated twin.
+    """
+    seen = set(packet_lines)
+    lines: list[str] = []
+    for fact in facts[:_CHILD_RECALL_FACTS]:
+        statement = " ".join(fact.statement.split())[:_CHILD_ELEMENT_CHARS]
+        if not statement or statement in seen:
+            continue
+        seen.add(statement)
+        lines.append(f"{statement} (confidence {fact.confidence:.2f})")
+    return lines
 
 
 def _delegated_domain_digest(domains: list[str]) -> str:
@@ -3323,3 +3695,25 @@ def _spawn_fate(
     if result.exit_state == "spawn_refused":
         _abandon_child_budget(orchestrator, child_ctx)
     return _child_terminal_fate(result)
+
+
+def _retain_worker_scratch(orchestrator: Any, correlation_id: uuid.UUID) -> None:
+    """Mark the run's lineage active in the worker's scratch bookkeeping.
+
+    The run door's opening half of the #412 seam whose closing half — the
+    jail's release — rides ``_discard_dispatch_lineage_state``: the
+    worker's fallback jail for a workspace-less task lives between worker
+    calls for the run's duration (awaiting the critic, the ledger emit, a
+    retry), so the run marks it un-evictable until the same ``finally``
+    that discards the lineage's dispatch state releases it. Module-level
+    and at the file's tail, mirroring ``_abandon_child_budget``'s shape,
+    because the dispatch-authority region above is pinned by the docs'
+    line citations and this module keeps its tail as the insertion zone.
+    Reached through the registry and checked by type for the same reason
+    the discard is: only the WorkerCell owns scratch to retain.
+    """
+    from paa.agents.reasoning import WorkerCell
+
+    worker = orchestrator._agents.get("worker")
+    if isinstance(worker, WorkerCell):
+        worker.retain_scratch(str(correlation_id))
