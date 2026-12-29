@@ -152,6 +152,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
 
 ### Fixed
 
+- A plan step that names an agent (``agent: "coding"``, or a registered manifest id) executes on
+  that agent through the host's delegation mediation, paying the manifest capability checks, the
+  budget reservation and the recursion guard. It used to run on the worker stage whatever the step
+  said, and an unresolvable name is now the step's recorded failure instead of a silent worker
+  substitution (#403, PR #466).
 - In chat, Esc on a tool confirmation now declines the request and closes the dialog
   without cancelling the turn (#316).
 - Cancelling a run while it awaits an in-process (internal) subagent now stops the run: the
