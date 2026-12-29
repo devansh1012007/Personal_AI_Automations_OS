@@ -21,7 +21,7 @@ to `MUTATION_COMMITTED`. All paths verified against `src/paa/agents/orchestrator
    (`refactor`, `implement`, `build`, `debug`, `fix`) → `COMPLEX`; `migrate`/`redesign`
    → `MAX`; target agent + short goal → `SIMPLE`; else `STANDARD`.
 3. Emit `TASK_REQUESTED` (`emit()`, `src/paa/agents/orchestrator.py:422`) → `LedgerStore.append()`
-   (`ledger/store.py:143`) → row in `system_state_ledger`, head projection upserted.
+   (`ledger/store.py:145`) → row in `system_state_ledger`, head projection upserted.
 4. Apply backpressure (`_apply_backpressure()` — may degrade modality if queue
    deep, `src/paa/agents/orchestrator.py:436`; `backpressure.py:77`).
 5. Emit `TASK_QUEUED`.
