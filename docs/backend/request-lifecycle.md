@@ -103,7 +103,7 @@ else (budget exhausted):
 
 `EXECUTION_COMPLETED` fires **per step**, not per task, and is not terminal
 (`ADR-0010`). After each step, the orchestrator re-projects
-(`src/paa/pipelines/builtin.py:1395`).
+(`src/paa/pipelines/builtin.py:1433`).
 
 ## Phase 6 — Commit
 

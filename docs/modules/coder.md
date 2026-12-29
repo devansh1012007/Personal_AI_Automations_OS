@@ -158,7 +158,7 @@ Custom commands from `.md` files with `$ARGUMENTS`/`$1`..`$9` substitution.
 | `AgentLoop` → `HookRegistry` | `fire()` | Hooks pre/post tool | `coder/loop.py:320`, `:447` |
 | `AgentLoop` → `Session` | record turns | Transcript persistence | `coder/loop.py:204` |
 | runtime tools → `Runtime.submit/run` | drive tasks | Ledger writes | `coder/runtime_tools.py:290`, `:329` |
-| `cli/coder.py` → `CoderAgent.build` | compose | `paa agent` CLI | `cli/coder.py:284` |
+| `cli/coder.py` → `CoderAgent.build` | compose | `paa agent` CLI | `cli/coder.py:333` |
 
 ## Runtime behavior
 
@@ -175,7 +175,7 @@ Custom commands from `.md` files with `$ARGUMENTS`/`$1`..`$9` substitution.
 - Hook raising → logged, treated as non-block (`hooks.py:96`).
 - Tool execution exception → recorded as error result, loop continues
   (`coder/loop.py:246`).
-- `PaaError` from agent turn → reported cleanly at CLI (`cli/coder.py:287`).
+- `PaaError` from agent turn → reported cleanly at CLI (`cli/coder.py:503`).
 
 ## Modification impact
 
