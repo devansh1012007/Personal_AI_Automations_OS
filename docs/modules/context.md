@@ -62,7 +62,7 @@ reproducibility (`context_agents.py` module docstring).
 | `WorkerContextBuilder` → `BoundedContextGatherer` | `compile_worker_packet()` | Pack worker packet (dispatched by the execute stage before each step) | `context_agents.py:544` |
 | `Gatherer` → `TokenBudget` | `try_consume` | Enforce ceiling | `gatherer.py` |
 | `ChiefOrchestrator` → planner context builder | `handle()` | Hydrate phase (the worker builder is dispatched per execution step by the execute stage) | `src/paa/pipelines/builtin.py:1221` |
-| `BuiltinPlanExecuteCritique` → `WorkerContextBuilder` | `handle()` | Hydrate one worker packet before each execution step | `src/paa/pipelines/builtin.py:1452` |
+| `BuiltinPlanExecuteCritique` → `WorkerContextBuilder` | `handle()` | Hydrate one worker packet before each execution step | `src/paa/pipelines/builtin.py:1437` |
 
 ## Runtime behavior
 

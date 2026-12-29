@@ -84,7 +84,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: correctness / reliability
 - Component: cli/acp.py + acp/client.py
-- Location: src/paa/cli/acp.py:198-219 (`acp.close()` only on the success path, outside any try/finally); src/paa/acp/client.py:442-470 (`call()` raises `TimeoutError`, nothing torn down); src/paa/sandbox/subprocess_backend.py:871,1065 (`start_new_session=True` — the child is a detached session leader, so parent exit kills nothing).
+- Location: src/paa/cli/acp.py:198-219 (`acp.close()` only on the success path, outside any try/finally); src/paa/acp/client.py:472-500 (`call()` raises `TimeoutError`, nothing torn down); src/paa/sandbox/subprocess_backend.py:871,1065 (`start_new_session=True` — the child is a detached session leader, so parent exit kills nothing).
 - Root cause: the CLI's `_run()` has `finally: await runtime.close()` but the `AcpClient` (owning the SandboxSession) is not closed in that finally; `close()` is reached only when `initialize`/`new_session`/`prompt` all return.
 - Trigger: `paa acp client -- <agent> --prompt "…" --timeout 5` against any agent that takes longer than the budget (or whose pipe breaks mid-handshake).
 - Expected: the CLI tears the session down (whole-tree kill, the C5.2 contract ADR-0053 §5 relies on) before exiting nonzero.
@@ -154,7 +154,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: consistency / security (defense-in-depth)
 - Component: cli/observe.py vs cli/record.py
-- Location: src/paa/cli/observe.py:41-60 + 174–186 (`_RESERVED_CHILD_ENV` refuses PATH/LD_PRELOAD/… with exit 2); src/paa/cli/record.py:182-188 (parses `--env` with no reserved check); src/paa/recorder/core.py:257-258 (`env = child_env_for_run(...); env.update(child_env)` — user keys override the sandbox-built env).
+- Location: src/paa/cli/observe.py:41-60 + 174–186 (`_RESERVED_CHILD_ENV` refuses PATH/LD_PRELOAD/… with exit 2); src/paa/cli/record.py:182-188 (parses `--env` with no reserved check); src/paa/recorder/core.py:557-558 (`env = child_env_for_run(...); env.update(child_env)` — user keys override the sandbox-built env).
 - Root cause: the two wrap doors were written with different validation; the recorder's core does not re-impose the reserved set.
 - Trigger: `paa record run --env LD_PRELOAD=/tmp/x -- some-harness`.
 - Expected: the same refusal both surfaces describe ("the sandbox owns PATH, HOME, temp and loader variables").
@@ -168,7 +168,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: consistency
 - Component: cli (cross-command)
-- Location: refusal→2: thread.py:271-273,318–320,361–363,386–388; eval.py:73-75,132–159,192–194; improve.py:169-173,233–235; src/paa/cli/record.py:246-253,315-320,377-379; observe.py:197-204,201–203; attest.py:194-206,230–242; pipeline publish (main.py:2025-2032). refusal→1: main.py:268-270 (submit mandate), main.py:368-374 (ledger anomaly), skills.py:160-163; usage→1: coder.py:161-214 (unknown mode/modality/missing prompt — undocumented), src/paa/cli/pipeline.py:156-209 (`--set` errors→1 where `new` documents usage=2), chat.py:364-370 (--console/--plain conflict→2).
+- Location: refusal→2: thread.py:271-273,318–320,361–363,386–388; eval.py:73-75,132–159,192–194; improve.py:169-173,233–235; src/paa/cli/record.py:246-253,315-320,377-379; observe.py:197-204,201–203; attest.py:194-206,230–242; pipeline publish (main.py:2025-2032). refusal→1: main.py:268-270 (submit mandate), main.py:368-374 (ledger anomaly), skills.py:160-163; usage→1: coder.py:175-276 (unknown mode/modality/missing prompt — undocumented), src/paa/cli/pipeline.py:156-209 (`--set` errors→1 where `new` documents usage=2), chat.py:364-370 (--console/--plain conflict→2).
 - Root cause: each wave set its own local contract (some documented in docstrings and pinned by tests — rollback 0/1/2 in src/paa/cli/main.py:506-536; thread "observe/record rule" in thread.py:31-33), but no shared rule was ever stated for the whole CLI, and `paa agent` never states one.
 - Trigger: any script branching on exit codes across commands.
 - Expected: one stated convention (e.g. typer's 2=usage; 1=refused/failed subject) in the CLI's module docstring, honored everywhere.
@@ -183,7 +183,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Category: ux
 - Component: cli/main.py
 - Location: src/paa/cli/main.py:170 (`mod = ComplexityModality(modality.upper()) if modality else None` — unguarded inside `_do()`).
-- Root cause: the enum coercion was never given the treatment `paa agent --modality` gets (coder.py:132-141 catches and names the valid values).
+- Root cause: the enum coercion was never given the treatment `paa agent --modality` gets (coder.py:248-257 catches and names the valid values).
 - Trigger: `paa submit "x" --modality STANDRD`.
 - Expected: `unknown modality 'STANDRD' — expected one of SIMPLE, STANDARD, COMPLEX, MAX`, exit 1 (or 2).
 - Actual: `ValueError: 'STANDRD' is not a valid ComplexityModality` traceback.

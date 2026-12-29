@@ -18,7 +18,7 @@ the CLI and API are both thin edges over the same `Runtime` object
 | `paa recover` | `cli/main.py:309` | Runs the post-crash boot sweep |
 | `paa doctor` | `cli/main.py:354` | Reports which backends/sandbox are actually live, plus the chat model, MCP token env and TUI extra |
 | `paa serve [host] [port]` | `cli/main.py:668` | Starts FastAPI API + background daemon over one shared runtime |
-| `paa agent "prompt"` | `src/paa/cli/coder.py:45` | Tool-using coder loop over the runtime |
+| `paa agent "prompt"` | `src/paa/cli/coder.py:113` | Tool-using coder loop over the runtime |
 | `paa memory <subcommand>` | `cli/main.py:1622` | Facts/search/signals/drain/world-model reads over the memory subsystem |
 | `paa chat` | `src/paa/cli/chat.py:334` | The chat surface — Textual TUI, or `--plain` (SPEC 2 W4) |
 | `paa mcp serve` | `src/paa/cli/mcp.py:163` | Stdio MCP server exposing memory + chat as tools (SPEC 2 W4) |
