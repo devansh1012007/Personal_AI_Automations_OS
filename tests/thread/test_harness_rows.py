@@ -132,6 +132,7 @@ class TestTheRealRowsExist:
             ("codex", "CLI posture: -s workspace-write"),
             ("opencode", "approval posture: unverified"),
             ("opencode-acp", "approval posture: unverified"),
+            ("codex-acp", "approval posture: unverified"),
         ],
     )
     def test_every_real_row_discloses_acp_write_terminal_residual(
@@ -150,7 +151,12 @@ class TestTheRealRowsExist:
         # criterion with "opencode acp" alone.
         assert "posture:" in joined
 
-        manifest = shipped_registry().get(name)
+        registry = shipped_registry()
+        if name not in registry.ids():
+            # Unverified placeholder rows (e.g. codex-acp) intentionally have no shipped manifest.
+            assert not binding.verified
+            return
+        manifest = registry.get(name)
         manifest_joined = "\n".join(manifest.known_bypass_paths)
         assert "fs.readTextFile" in manifest_joined
         assert "writes and terminals are unmediated" in manifest_joined

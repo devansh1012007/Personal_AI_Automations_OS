@@ -230,3 +230,49 @@ async def test_a_loaded_session_resumes_across_client_processes(
         assert raised.value.code == RESOURCE_NOT_FOUND
     finally:
         await second.close()
+
+
+def test_opencode_cli_passes_string_session_id_not_option_info(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``paa acp opencode`` forwards a real string ``session_id`` to ``client()`` (#416)."""
+    from typer.testing import CliRunner
+
+    from paa.cli import acp as acp_cli
+
+    captured: list[dict[str, Any]] = []
+
+    def fake_client(**kwargs: Any) -> None:
+        captured.append(kwargs)
+
+    monkeypatch.setattr(
+        "paa.acp.opencode.resolve_opencode_acp_command",
+        lambda: ("/usr/bin/opencode", "acp"),
+    )
+    monkeypatch.setattr(acp_cli, "client", fake_client)
+
+    runner = CliRunner()
+    res_default = runner.invoke(
+        acp_cli.app,
+        ["opencode", "--prompt", "hello", "--workspace", str(tmp_path)],
+    )
+    assert res_default.exit_code == 0, res_default.output
+    assert len(captured) == 1
+    assert captured[0]["session_id"] == ""
+    assert isinstance(captured[0]["session_id"], str)
+
+    res_resume = runner.invoke(
+        acp_cli.app,
+        [
+            "opencode",
+            "--prompt",
+            "follow up",
+            "--workspace",
+            str(tmp_path),
+            "--session-id",
+            "sess-123",
+        ],
+    )
+    assert res_resume.exit_code == 0, res_resume.output
+    assert len(captured) == 2
+    assert captured[1]["session_id"] == "sess-123"

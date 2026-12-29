@@ -962,7 +962,8 @@ CODEX_ACP = HarnessBinding(
         ),
         (
             "ACP client advertises fs.readTextFile only; writes and terminals are unmediated "
-            "unless the agent asks permission"
+            "unless the agent asks permission (approval posture: unverified — codex-acp is "
+            "unpinned and unverified, #303, #304)"
         ),
         "network egress: the model API and any URL a tool fetches leave unmediated",
     ),
