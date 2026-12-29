@@ -52,8 +52,8 @@ Who runs the gates is a property of the **caller**, not the trigger:
   and a local `uses: ./path` action resolves from the job workspace, so a
   naive wiring would execute PR-authored gate code against PR-authored
   evidence. The thin workflow counters the main vector: it checks out the
-  trusted ref (the event-time tip of the PR's base branch, or `github.sha` on
-  a dispatch) into `paa-verify-trusted/` and runs
+  trusted ref (the live head of the base repository's default branch, or
+  `github.sha` on a dispatch) into `paa-verify-trusted/` and runs
   `uses: ./paa-verify-trusted/.github/actions/paa-verify` — this action's
   PR-authored copy is never executed. The honest residual: the workflow *file*
   itself is still PR-authored on that trigger, so a pull request that edits
@@ -74,8 +74,8 @@ loud skip** — the detection step's name, a line in `$GITHUB_STEP_SUMMARY`, and
 a job log line — never silent, never a fake green:
 
 - **Gate absent on the base ref (bootstrap).** The trusted checkout is the
-  event-time tip of the PR's base branch, so the pull request that INTRODUCES
-  this action cannot run it — its base predates it and GitHub's own error is
+  live head of the default branch, so the pull request that INTRODUCES this
+  action cannot run it — that branch predates it and GitHub's own error is
   "Can't find 'action.yml' … under `paa-verify-trusted/.github/actions/
   paa-verify`". The skip says so: *the trusted paa-verify gate is not on the
   base ref yet — introduced by this branch; it enforces from the next pull
