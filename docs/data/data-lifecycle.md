@@ -239,11 +239,11 @@ provided by ledger idempotency, not the queue.
 
 ## 7. Configuration data lifecycle
 
-`Settings` is built once (`get_settings()`, `lru_cache`d, `config.py:527`).
+`Settings` is built once (`get_settings()`, `lru_cache`d, `config.py:1800`).
 `.env` is read from CWD at construction; provider API keys resolved via
-`dotenv_value` without touching `os.environ` (`config.py:1654`). `PAA_HOME`
+`dotenv_value` without touching `os.environ` (`config.py:1751`). `PAA_HOME`
 changes require `reset_settings_cache()`. `ensure_directories()` creates all
-state directories (`config.py:1571-1575`).
+state directories (`config.py:1741-1745`).
 
 ## 8. Summary of persistence boundaries
 

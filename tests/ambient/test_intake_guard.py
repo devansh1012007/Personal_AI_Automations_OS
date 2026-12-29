@@ -1003,6 +1003,24 @@ class TestRuleMatcherFromConfig:
                 "sender": "   ",
             },
             {"rule_id": "r", "channel": "slack", "mandate_template_ref": "m"},
+            # A padded identity is a rule that can never fire: the id is what
+            # the ledger records, the sender is compared to the adapter's
+            # authenticated id, the ref is looked up in the template registry
+            # — all verbatim. Refused at load, not at the trigger it misses.
+            {"rule_id": " r ", "channel": "telegram", "mandate_template_ref": "m"},
+            {"rule_id": "r", "channel": "telegram", "mandate_template_ref": " m "},
+            {
+                "rule_id": "r",
+                "channel": "telegram",
+                "mandate_template_ref": "m",
+                "sender": " 111",
+            },
+            {
+                "rule_id": "r",
+                "channel": "telegram",
+                "mandate_template_ref": "m",
+                "sender": "111 ",
+            },
         ],
     )
     def test_invalid_rule_row_fails_closed_at_load(self, kwargs: dict[str, Any]) -> None:
@@ -1012,3 +1030,28 @@ class TestRuleMatcherFromConfig:
 
         with pytest.raises(ValidationError):
             AmbientTriggerRuleSettings(**kwargs)
+
+    def test_a_padded_sender_is_refused_by_name_with_the_value(self) -> None:
+        """The refusal names the field and shows the padding, so the operator
+        sees why a row that looks right to the eye was not loaded."""
+        from pydantic import ValidationError
+
+        from paa.config import AmbientTriggerRuleSettings
+
+        with pytest.raises(ValidationError, match=r"trigger rule's sender .*' 111'"):
+            AmbientTriggerRuleSettings(
+                rule_id="r", channel="telegram", mandate_template_ref="m", sender=" 111"
+            )
+
+    def test_exact_identities_still_load(self) -> None:
+        """Only surrounding whitespace is refused: a rule id with an inner
+        space, and a sender id that begins with a digit, load unchanged."""
+        from paa.config import AmbientTriggerRuleSettings
+
+        row = AmbientTriggerRuleSettings(
+            rule_id="ops morning digest",
+            channel="telegram",
+            mandate_template_ref="ambient/telegram-ops",
+            sender="111",
+        )
+        assert (row.rule_id, row.sender) == ("ops morning digest", "111")
