@@ -505,6 +505,61 @@ def test_paa_init_builds_the_base_the_embed_image_derives_from() -> None:
     )
 
 
+def _paa_uid_gid(dockerfile: Path) -> tuple[str, str]:
+    """The ``uid:gid`` a Dockerfile creates its ``paa`` user with, as strings.
+
+    The ``--gid`` may name the group rather than numbering it; ``groupadd``
+    accepts the group name and its flags in any order (``--gid 10001 paa`` and
+    ``paa --gid 10001`` are equally legal), so the groupadd line is matched
+    first and the ``--gid <n>`` and group-name tokens are extracted from it
+    independently — never by assuming one rides before the other.
+    """
+    label = dockerfile.relative_to(REPO_ROOT).as_posix()
+    text = "\n".join(
+        line
+        for line in dockerfile.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    )
+    useradd_matches = re.findall(
+        r"^\s*(?:RUN\s+|&&\s*)useradd\b([^\n]*)",
+        text,
+        re.MULTILINE,
+    )
+    assert len(useradd_matches) == 1, (
+        f"expected exactly one useradd line in {label}, found {useradd_matches!r}"
+    )
+    useradd_args = useradd_matches[0]
+    uid_match = re.search(r"--uid[= ](\d+)\b", useradd_args)
+    assert uid_match is not None, (
+        f"{label} useradd line declares no numeric --uid: {useradd_args!r}"
+    )
+    uid = uid_match.group(1)
+
+    gid_arg_match = re.search(r"--gid[= ](\S+)", useradd_args)
+    assert gid_arg_match is not None, (
+        f"{label} useradd line declares no --gid: {useradd_args!r}"
+    )
+    gid_token = gid_arg_match.group(1)
+    if gid_token.isdigit():
+        return uid, gid_token
+    groupadd_lines = re.findall(r"\bgroupadd\b[^\n]*", text)
+    naming_the_group = [
+        line
+        for line in groupadd_lines
+        if re.search(rf"(?:\s|=){re.escape(gid_token)}(?:\s|\\|$)", line)
+    ]
+    assert len(naming_the_group) == 1, (
+        f"expected exactly one groupadd for group {gid_token!r} in "
+        f"{label}, found {groupadd_lines!r}"
+    )
+    groupadd_gid_match = re.search(r"--gid[= ](\d+)\b", naming_the_group[0])
+    assert groupadd_gid_match is not None, (
+        f"groupadd for group {gid_token!r} declares no numeric --gid: "
+        f"{naming_the_group[0]!r}"
+    )
+    return uid, groupadd_gid_match.group(1)
+
+
 def test_paa_init_chown_matches_dockerfile_paa_uid_and_gid() -> None:
     """``paa-init`` must chown ``/data`` to the exact uid:gid ``Dockerfile`` creates.
 
@@ -515,55 +570,7 @@ def test_paa_init_chown_matches_dockerfile_paa_uid_and_gid() -> None:
     without the other, ``paa`` loses write access to its own state directory
     and crash-loops with ``PermissionError`` at boot (issue #364).
     """
-    dockerfile_text = "\n".join(
-        line
-        for line in (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines()
-        if not line.lstrip().startswith("#")
-    )
-    useradd_matches = re.findall(
-        r"^\s*(?:RUN\s+|&&\s*)useradd\b([^\n]*)",
-        dockerfile_text,
-        re.MULTILINE,
-    )
-    assert len(useradd_matches) == 1, (
-        f"expected exactly one useradd line in Dockerfile, found {useradd_matches!r}"
-    )
-    useradd_args = useradd_matches[0]
-    uid_match = re.search(r"--uid[= ](\d+)\b", useradd_args)
-    assert uid_match is not None, (
-        f"Dockerfile useradd line declares no numeric --uid: {useradd_args!r}"
-    )
-    expected_uid = uid_match.group(1)
-
-    gid_arg_match = re.search(r"--gid[= ](\S+)", useradd_args)
-    assert gid_arg_match is not None, (
-        f"Dockerfile useradd line declares no --gid: {useradd_args!r}"
-    )
-    gid_token = gid_arg_match.group(1)
-    if gid_token.isdigit():
-        expected_gid = gid_token
-    else:
-        # ``groupadd`` accepts the group name and its flags in any order
-        # (``--gid 10001 paa`` and ``paa --gid 10001`` are equally legal), so
-        # the groupadd line is matched first and the ``--gid <n>`` and
-        # group-name tokens are extracted from it independently — never by
-        # assuming one rides before the other.
-        groupadd_lines = re.findall(r"\bgroupadd\b[^\n]*", dockerfile_text)
-        naming_the_group = [
-            line
-            for line in groupadd_lines
-            if re.search(rf"(?:\s|=){re.escape(gid_token)}(?:\s|\\|$)", line)
-        ]
-        assert len(naming_the_group) == 1, (
-            f"expected exactly one groupadd for group {gid_token!r} in "
-            f"Dockerfile, found {groupadd_lines!r}"
-        )
-        groupadd_gid_match = re.search(r"--gid[= ](\d+)\b", naming_the_group[0])
-        assert groupadd_gid_match is not None, (
-            f"groupadd for group {gid_token!r} declares no numeric --gid: "
-            f"{naming_the_group[0]!r}"
-        )
-        expected_gid = groupadd_gid_match.group(1)
+    expected_uid, expected_gid = _paa_uid_gid(REPO_ROOT / "Dockerfile")
 
     init_code = "\n".join(
         line
@@ -583,6 +590,35 @@ def test_paa_init_chown_matches_dockerfile_paa_uid_and_gid() -> None:
         f"paa-init chowns /data to {chown_uid}:{chown_gid}, but Dockerfile "
         f"creates paa with {expected_uid}:{expected_gid} — the runtime "
         "container would crash-loop with PermissionError on /data (issue #364)"
+    )
+
+
+@pytest.mark.parametrize(
+    "derived",
+    [
+        pytest.param(REPO_ROOT / "deploy" / "worker" / "Dockerfile", id="base_worker"),
+        pytest.param(REPO_ROOT / "deploy" / "toolbox" / "Dockerfile", id="toolbox"),
+    ],
+)
+def test_derived_images_declare_the_daemon_paa_uid_and_gid(derived: Path) -> None:
+    """The worker and toolbox images create ``paa`` at the daemon's own uid:gid.
+
+    Both derived images say so in their own words: the worker runs the plan
+    steps that write the workspace mount the daemon owns (``/data/workspaces``
+    is ``paa:paa`` in the server topology), and the toolbox runs the MCP
+    servers and plugins against the same workspace convention. Each one
+    restates the base ``Dockerfile``'s ``useradd`` literals by hand, so a uid
+    change to one that does not reach the others leaves the derived container
+    writing a directory owned by a user it is not — the same PermissionError
+    class issue #364 pinned for ``paa-init``, one image further out.
+    """
+    daemon_uid, daemon_gid = _paa_uid_gid(REPO_ROOT / "Dockerfile")
+    derived_uid, derived_gid = _paa_uid_gid(derived)
+    assert (derived_uid, derived_gid) == (daemon_uid, daemon_gid), (
+        f"{derived.relative_to(REPO_ROOT).as_posix()} creates paa with "
+        f"{derived_uid}:{derived_gid}, but the daemon's Dockerfile creates paa "
+        f"with {daemon_uid}:{daemon_gid} — the derived container would write "
+        "daemon-owned workspaces as another user (issue #364)"
     )
 
 
