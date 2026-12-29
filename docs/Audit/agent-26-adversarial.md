@@ -197,7 +197,7 @@ Builder/verifier split is careful: observed vs asserted rows, blob-backed citati
 - Confidence: confirmed
 - Category: reliability
 - Component: storage/queue + daemon
-- Location: src/paa/storage/queue/sqlite_backend.py:341-381 and redis_backend.py:429+ (implementations), grep-verified zero callers in src; src/paa/config.py:700 (`visibility_timeout_seconds=300`); src/paa/daemon.py:175-196 (claims a batch of 4, then runs them sequentially)
+- Location: src/paa/storage/queue/sqlite_backend.py:429-477 and redis_backend.py:429+ (implementations), grep-verified zero callers in src; src/paa/config.py:700 (`visibility_timeout_seconds=300`); src/paa/daemon.py:175-196 (claims a batch of 4, then runs them sequentially)
 - Root cause: The claim/ack contract depends on a reaper that is never scheduled; a task running longer than 300 s leaves its sibling claims expired, and a consumer that dies mid-run leaves its own claim expired — with no path back to `ready` until process restart (and even then only via the ledger sweep, not the queue).
 - Trigger: Any task exceeding 300 s while others are claimed; any consumer death.
 - Expected: `reclaim_expired` runs periodically (the backend docstrings describe it as the crash-recovery path and the poison-message ceiling).
