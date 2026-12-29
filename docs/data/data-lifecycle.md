@@ -209,7 +209,7 @@ on `channel`+`external_id`) → row in `cold_lake_signals`; oversized payloads
 offloaded to CAS blobs (`cold_lake/blobs/<sha>/<sha>.zst`) with `cas://` stub.
 
 ### Consumption
-Daemon ingestion loop (`daemon.py:194`) → `MemoryCreator.run_batch()` claims
+Daemon ingestion loop (`daemon.py:173`) → `MemoryCreator.run_batch()` claims
 `unprocessed` signals → creates facts/entities → marks signals `processed`,
 `malformed`, or `quarantined`.
 
@@ -228,10 +228,7 @@ re-enqueues recovered lineages (`recovery.py:1333`).
 ### Consumption
 Daemon `_claim_and_run()` claims messages (`queue.claim`), runs each via
 `Runtime.run(cid)`, then `ack` on success or `nack` on failure
-(`daemon.py:171`).
-Daemon `_claim_and_run()` claims messages (`queue.claim`), runs the claimed
-batch's messages concurrently via `Runtime.run(cid)` (#406), then `ack` on
-success or `nack` on failure (`daemon.py:203`).
+(`daemon.py:150`).
 
 ### Failure / dead letter
 `max_delivery_attempts` (default 3); exhausted messages go to

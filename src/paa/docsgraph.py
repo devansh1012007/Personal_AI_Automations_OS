@@ -84,7 +84,7 @@ EXCLUDED_DIRECTORIES: dict[str, str] = {
     "docs/plans": (
         "dated proposals — a plan discusses references as findings rather than "
         "citing them (this task's own plan quotes 'cli/main.py:208' and "
-        "'daemon.py:61' as the blank-line references it found), and a plan "
+        "'daemon.py:74' as the blank-line references it found), and a plan "
         "belongs to the run that wrote it"
     ),
 }

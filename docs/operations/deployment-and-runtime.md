@@ -51,47 +51,44 @@ FastAPI app over it (`cli/main.py:803`).
 
 ## Daemon loops
 
+`Daemon(runtime)` (`src/paa/daemon.py:77`):
+- Boot recovery first, before any new work is accepted (`src/paa/daemon.py:121`).
 - Dispatch loop (0.5s): claims `StreamName.ORCHESTRATOR_CORE` messages, runs via
-  `runtime.run(cid)`, `ack`/`nack` (`src/paa/daemon.py:237`).
-`Daemon(runtime)` (`src/paa/daemon.py:66`):
-- Boot recovery first, before any new work is accepted (`src/paa/daemon.py:108`).
-- Dispatch loop (0.5s): claims `StreamName.ORCHESTRATOR_CORE` messages, runs the
-  batch's lineages concurrently via `runtime.run(cid)`, `ack`/`nack`
-  (`src/paa/daemon.py:203`).
+  `runtime.run(cid)`, `ack`/`nack` (`src/paa/daemon.py:216`).
 - Ingestion loop (1.0s): `MemoryCreator.run_batch(limit=25)` drains signals
-  into hot serving (`src/paa/daemon.py:248`). After each batch it also drains
-  the pending-embedding backlog (`src/paa/daemon.py:263`).
+  into hot serving (`src/paa/daemon.py:252`). After each batch it also drains
+  the pending-embedding backlog (`src/paa/daemon.py:267`).
 - Maintenance loop (6h): `MemoryCurator.run_maintenance` — decay, prune-edges,
-  consolidate, orphans, reconcile-vectors, analyze (`src/paa/daemon.py:268`,
+  consolidate, orphans, reconcile-vectors, analyze (`src/paa/daemon.py:272`,
   `src/paa/memory/curator.py:176`). This is the **runbook home** for the
   curator: first-tick preview, snapshot, and rollback live here (see
   *Memory curation* below); `docs/modules/daemon.md` and
   `docs/modules/memory.md` link to it.
-- Supervised: one loop crashing doesn't stop others (`src/paa/daemon.py:159`).
-- Cooperative shutdown via `asyncio.Event` (`src/paa/daemon.py:136`).
+- Supervised: one loop crashing doesn't stop others (`src/paa/daemon.py:138`).
+- Cooperative shutdown via `asyncio.Event` (`src/paa/daemon.py:117`).
 
 ## Memory curation (authoritative runbook)
 
 The daemon maintenance loop runs the full curator
-(`src/paa/daemon.py:302`, `src/paa/memory/curator.py:176`), not a bare decay
+(`src/paa/daemon.py:294`, `src/paa/memory/curator.py:176`), not a bare decay
 sweep. It fires once per `maintenance_interval` (6h default): the loop sleeps
 one interval first, so the first tick runs ~6h after boot
-(`src/paa/daemon.py:308`).
+(`src/paa/daemon.py:300`).
 
 **First tick is a dry-run preview; the second deletes.** The first tick runs
 with `dry_run=True` — counts are logged, nothing is deleted — and only a
 clean, complete, error-free preview consumes the flag so the *next* tick
-actually deletes (`src/paa/daemon.py:596`,
-`src/paa/daemon.py:666`). Watch `daemon.curation_started` and
+actually deletes (`src/paa/daemon.py:801`,
+`src/paa/daemon.py:649`). Watch `daemon.curation_started` and
 `daemon.curation_completed(dry_run=True)` for the would-delete counts
-(`src/paa/daemon.py:635`, `src/paa/daemon.py:662`). A budget stop or a
+(`src/paa/daemon.py:639`, `src/paa/daemon.py:666`). A budget stop or a
 phase error keeps the daemon in preview (the safe direction) and logs
 `daemon.curation_preview_incomplete` loudly — that is not a stuck daemon,
 it is the liveness trap firing because one phase is erroring; fix the phase
-rather than disabling preview (`src/paa/daemon.py:653`).
+rather than disabling preview (`src/paa/daemon.py:657`).
 
 **Snapshot before the first deleting tick.** The daemon wires the decay-eviction
-archive writer (`_archive_writer`, `src/paa/daemon.py:436`): evicted facts are
+archive writer (`_archive_writer`, `src/paa/daemon.py:440`): evicted facts are
 compressed to one-line `memory_eviction` signals in the cold lake *before*
 deletion (the retention wave's F-2 fix), degrading to no summary only when the
 lake itself is unavailable (`daemon.archive_writer_unavailable`). A snapshot
@@ -116,7 +113,7 @@ retention clocks — `use_count`/`last_queried_at` reset on replay.
 **Backlog watch (no throttle dial).** `drain_pending_embeddings` moves one
 batch of 100 per call (`src/paa/memory/creator.py:1875`) and the daemon
 drain-calls back-to-back while signals keep arriving
-(`src/paa/daemon.py:263`), so a large backlog drains at embedder speed with
+(`src/paa/daemon.py:267`), so a large backlog drains at embedder speed with
 no rate dial — observe `memory.embedding_drain` `pending_count`
 (`src/paa/memory/creator.py:1656`) for backlog size and batch/indexed
 progress. If ingestion starves under a backlog, the backlog size and the

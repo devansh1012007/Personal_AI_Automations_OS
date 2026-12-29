@@ -22,6 +22,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
   still refuses every trigger with `refused_no_matching_rule` until a rule is declared. A row with a
   duplicate or blank `rule_id`, an unknown channel, or an empty, whitespace-only or padded
   identity fails at config load (#431).
+- The daemon runs an ambient intake loop (ADR-0061) — one of its seven supervised loops, with the
+  watchdog (#433) — but only while
+  `PAA_AMBIENT__ENABLED=true` — off (the default) it returns without polling an adapter, writing a
+  ledger row or touching the network. Every polled trigger is journalled (`TRIGGER_RECEIVED`, then
+  `ELIGIBILITY_DECIDED` on the same deterministic lineage, so a redelivered trigger id dedupes)
+  before anything is sent; a needs-approval decision is pushed through the Telegram adapter under
+  the quiet-hours and push gates, and the digest is folded at `PAA_AMBIENT__DIGEST_TIMES` and sent
+  to the operator chat, its window advancing only on a confirmed delivery (#425).
 
 ### Security
 

@@ -15,7 +15,7 @@ about each one:
 * **the line exists** — the cited line is not past the end of the file;
 * **the cited line is not blank** — a blank line is almost always a wrong
   reference, because a reference is written to point at *something*. This is
-  how ``cli/main.py:208`` and ``daemon.py:61`` were found: both cited a blank
+  how ``cli/main.py:208`` and ``daemon.py:74`` were found: both cited a blank
   line, and the sentence around each was about a different line entirely.
 
 It is a **lock**, not a report: it runs in the suite, so a stale reference
@@ -39,7 +39,7 @@ sent to by the repository itself.
 ``docs/plans/``
     A plan is a **dated proposal**, and it discusses references as *findings*
     rather than citing them — the plan for this very task quotes
-    ``cli/main.py:208`` and ``daemon.py:61`` as the two blank-line
+    ``cli/main.py:208`` and ``daemon.py:74`` as the two blank-line
     references it found, which is the opposite of a citation. A plan also
     belongs to the run that wrote it, not to the task that sweeps the docs.
 
