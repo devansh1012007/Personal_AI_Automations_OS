@@ -33,13 +33,14 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
 import pytest
 import structlog.testing
 
+import paa.daemon as daemon_module
 from paa.config import Settings, reset_settings_cache
 from paa.core.types import PermissionMode
 from paa.daemon import Daemon
@@ -164,6 +165,7 @@ class TestClaimedBatchRunsConcurrently:
         every message when one fails; the per-task handler keeps the
         good messages' acks landing independently of the failure.
         """
+        import paa.storage.queue.sqlite_backend as sqlite_backend
         from paa.storage.relational.database import utc_now
 
         fail_cid = str(uuid4())
@@ -179,6 +181,14 @@ class TestClaimedBatchRunsConcurrently:
                 raise RuntimeError("this task always fails")
 
         monkeypatch.setattr(runtime, "run", selective_failure)
+        # The queue substrate's clock, pinned: the F07 delay is an exact
+        # offset off the nack instant, and a frozen ``utc_now`` turns
+        # ``visible_after`` into a deterministic value. Against the real
+        # clock the check below would have one second of wall time to run
+        # in — the delay a first failure rides — which a stalled runner
+        # can spend.
+        frozen = utc_now()
+        monkeypatch.setattr(sqlite_backend, "utc_now", lambda: frozen)
 
         daemon = Daemon(runtime)
         assert await daemon._claim_and_run() == 3
@@ -189,17 +199,19 @@ class TestClaimedBatchRunsConcurrently:
             assert (status, attempts) == ("done", 0), (message_id, status)
 
         # The failing message alone was nacked: back to ready with its
-        # attempt count bumped and a visible_after strictly in the
-        # future (the F07 deferred retry), never dead-lettered on the
-        # first failure.
+        # attempt count bumped and the F07 deferred retry on top — for a
+        # first failure (``attempts=0`` at the claim snapshot) exactly
+        # ``2.0 ** 0`` seconds, never dead-lettered, never visible again
+        # at once.
         status, attempts, visible_after = await _status(runtime, fail_id)
         assert status == "ready", (fail_id, status)
         assert attempts == 1, (fail_id, attempts)
         assert visible_after is not None, (fail_id, "no visible_after stored")
         deferred = datetime.fromisoformat(visible_after)
-        assert deferred > utc_now(), (
-            "the failed task is visible again immediately — its nack rode "
-            "no retry delay, so a dead-letter-bound task hot-loops"
+        assert deferred == frozen + timedelta(seconds=2.0**0), (
+            f"visible again at {deferred.isoformat()}, not the F07 delay "
+            f"({frozen.isoformat()} + 1 s) — the failed task hot-loops "
+            "if its nack rode no retry delay"
         )
 
     async def test_a_missing_correlation_id_still_nacks_inside_a_live_batch(
@@ -337,5 +349,51 @@ class TestClaimedBatchRunsConcurrently:
         # nacked — the exact state a crashed consumer leaves behind, to
         # be reaped and redelivered on the next pass (F01/F02).
         for message_id in (fail_a_id, fail_b_id):
+            status, _, _ = await _status(runtime, message_id)
+            assert status == "claimed", (message_id, status)
+
+    async def test_stop_mid_batch_cancels_every_in_flight_child(
+        self, runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Shutdown tears off the whole in-flight batch, not only its first run.
+
+        F05's cooperative drain waits the grace period and then cancels the
+        loops; a straggler batch's gathered children inherit the dispatch
+        task's cancellation. Every claimed message's run must be cancelled
+        — one orphaned child would keep driving a lineage against a runtime
+        the caller closes the moment ``stop()`` returns — and none may
+        settle: each stays claimed, the state the next pass's reap
+        redelivers (F01/F02).
+        """
+        n = 4
+        ids = await _queue_up(runtime, [{"correlation_id": str(uuid4())} for _ in range(n)])
+        entered: list[Any] = []
+        cancelled: list[Any] = []
+
+        async def hanging_run(cid: Any) -> None:
+            entered.append(cid)
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                cancelled.append(cid)
+                raise
+
+        monkeypatch.setattr(runtime, "run", hanging_run)
+        # No grace: the batch is a straggler the moment stop() looks at it.
+        monkeypatch.setattr(daemon_module, "_DRAIN_GRACE_SECONDS", 0.0)
+        daemon = Daemon(runtime, ingestion_interval=60.0)
+        await daemon.start()
+        # Every child is in flight before the stop: the loop starts each
+        # task before the next, so a bounded spin reaches all n of them.
+        for _ in range(100):
+            if len(entered) == n:
+                break
+            await asyncio.sleep(0)
+        assert len(entered) == n, entered
+
+        await daemon.stop()
+
+        assert set(cancelled) == set(entered), (sorted(cancelled), sorted(entered))
+        for message_id in ids:
             status, _, _ = await _status(runtime, message_id)
             assert status == "claimed", (message_id, status)
