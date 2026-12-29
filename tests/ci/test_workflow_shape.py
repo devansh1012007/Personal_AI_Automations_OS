@@ -28,6 +28,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "bundle-verify.yml"
 ACTION = REPO_ROOT / ".github" / "actions" / "paa-verify" / "action.yml"
@@ -757,7 +759,14 @@ class TestTheTrustedWorkflowRunGate:
 
 
 def _workflow_jobs(text: str) -> dict[str, str]:
-    """Extract top-level job blocks under ``jobs:`` using 2-space YAML indentation."""
+    """Extract top-level job blocks under ``jobs:`` using 2-space YAML indentation.
+
+    Fail-closed. Under ``jobs:``, every non-blank, non-comment line indented by
+    exactly two spaces is a job header (a block scalar is indented deeper than
+    its key), so a header the pattern does not recognise raises rather than
+    being skipped: a silently dropped job is a job whose missing
+    ``timeout-minutes`` nobody checks.
+    """
     match = re.search(r"^jobs:\s*(?:#.*)?\n((?:(?:[ \t]+.*|#.*)?\n)*)", text, re.M)
     if match is None:
         return {}
@@ -766,8 +775,18 @@ def _workflow_jobs(text: str) -> dict[str, str]:
     current_id: str | None = None
     current_lines: list[str] = []
     for line in block.splitlines():
-        job_header = re.match(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$", line)
-        if job_header is not None:
+        stripped = line.lstrip(" ")
+        indented_exactly_two = line.startswith("  ") and not line.startswith("   ")
+        is_header_line = (
+            indented_exactly_two and bool(stripped) and not stripped.startswith("#")
+        )
+        if is_header_line:
+            job_header = re.match(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$", line)
+            if job_header is None:
+                raise AssertionError(
+                    f"unrecognised job header under jobs: {line!r} — a job the "
+                    "timeout lock cannot name is a job it cannot check"
+                )
             if current_id is not None:
                 jobs[current_id] = "\n".join(current_lines)
             current_id = job_header.group(1)
@@ -777,6 +796,16 @@ def _workflow_jobs(text: str) -> dict[str, str]:
     if current_id is not None:
         jobs[current_id] = "\n".join(current_lines)
     return jobs
+
+
+def _job_timeout_minutes(body: str) -> int | None:
+    """The job-level ``timeout-minutes`` of one job body, or ``None`` if it declares none.
+
+    Four spaces of indentation is the job level. A step's own ``timeout-minutes``
+    sits deeper and must not stand in for it.
+    """
+    timeout_match = re.search(r"^    timeout-minutes:\s*(\d+)\s*(?:#.*)?$", body, re.M)
+    return int(timeout_match.group(1)) if timeout_match is not None else None
 
 
 class TestWorkflowJobTimeouts:
@@ -795,11 +824,59 @@ class TestWorkflowJobTimeouts:
             assert jobs, f"{wf.name}: failed to parse any jobs under jobs:"
             for job_id, body in jobs.items():
                 seen_jobs += 1
-                timeout_match = re.search(r"^    timeout-minutes:\s*(\d+)\s*(?:#.*)?$", body, re.M)
-                if timeout_match is None or int(timeout_match.group(1)) <= 0:
+                minutes = _job_timeout_minutes(body)
+                if minutes is None or minutes <= 0:
                     missing.append(f"{wf.name}:{job_id}")
         assert seen_jobs > 0
-        assert not missing, f"workflow jobs missing explicit timeout-minutes: {missing}"
+        assert not missing, (
+            "workflow jobs with no positive timeout-minutes (GitHub's default is "
+            f"360 minutes): {missing}"
+        )
+
+
+_SYNTHETIC_WORKFLOW = """\
+name: synthetic
+
+jobs:
+  # a comment at column 0 inside the block must not end it
+  alpha:  # a trailing comment on the header must still start the job
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: sleep 1
+        timeout-minutes: 1
+
+  beta:
+    runs-on: ubuntu-latest
+    steps:
+      - run: sleep 1
+        timeout-minutes: 1
+"""
+
+
+class TestTheJobParserIsFailClosed:
+    """The timeout lock is only as complete as ``_workflow_jobs``: no job drops silently."""
+
+    def test_a_trailing_comment_on_a_header_still_starts_its_job(self):
+        assert list(_workflow_jobs(_SYNTHETIC_WORKFLOW)) == ["alpha", "beta"]
+
+    def test_a_step_timeout_does_not_stand_in_for_the_job_one(self):
+        jobs = _workflow_jobs(_SYNTHETIC_WORKFLOW)
+        assert _job_timeout_minutes(jobs["alpha"]) == 5
+        assert _job_timeout_minutes(jobs["beta"]) is None
+
+    def test_an_unrecognised_job_header_raises_instead_of_dropping_the_job(self):
+        text = (
+            "jobs:\n"
+            "  ok-job_1:\n"
+            "    uses: ./.github/workflows/reusable.yml\n"
+            "  not.a.job.id:\n"
+            "    uses: ./.github/workflows/reusable.yml\n"
+        )
+        with pytest.raises(AssertionError, match="not\\.a\\.job\\.id"):
+            _workflow_jobs(text)
+
+
 DEPLOY_WF = REPO_ROOT / ".github" / "workflows" / "deploy.yml"
 
 
