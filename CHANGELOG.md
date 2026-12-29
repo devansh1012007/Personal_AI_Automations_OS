@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
 
 ### Added
 
+- `paa thread run` declares a post-run completion contract — repeatable `--expect-file`,
+  `--expect-contains`, `--check-cmd` and `--require-git-diff`, checked against the workspace after
+  the segment. The verdict (`verified` / `failed` / `unknown`) is journalled on
+  `THREAD_SEGMENT_ENDED`, persisted on the segment (`paa thread show`) and a failed or unknown
+  contract exits `1` even when the harness exited `0` (#381, PR #568).
 - Chat task-tools door (#306), opt-in with `PAA_CHAT__TASK_TOOLS_ENABLED=true`: a chat turn can
   submit a task parked for human approval (`pending_approval` on `POST /tasks`, refused together with
   `run=true`), read a task's status, swap a thread's harness and record a steering message for its

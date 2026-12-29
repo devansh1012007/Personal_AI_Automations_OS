@@ -80,6 +80,7 @@ from paa.core.types import EventType
 from paa.ledger.events import LedgerEvent
 from paa.ledger.store import LedgerStore
 from paa.sandbox.base import Sandbox
+from paa.thread.completion import CompletionContract, CompletionVerification
 from paa.thread.errors import ThreadError
 from paa.thread.handoff import HandoffPacket, assemble_handoff, collect_git_summary, save_packet
 from paa.thread.harness import get_binding, known_harnesses
@@ -140,7 +141,7 @@ class SegmentOutcome:
     record_run_dir: Path | None
     stdout: str
     stderr: str
-    completion: Any = None
+    completion: CompletionVerification | None = None
 
 
 def _now_iso() -> str:
@@ -876,7 +877,7 @@ class ThreadEngine:
         memory_mb: int = 512,
         quiet: bool = False,
         acknowledge_workspace: bool = False,
-        approve_for_me: bool = False, contract: Any = None,
+        approve_for_me: bool = False, contract: CompletionContract | None = None,
     ) -> SegmentOutcome:
         """Open a segment, hand off, run the harness, close the segment.
 
@@ -1008,7 +1009,7 @@ class ThreadEngine:
         finally:
             _INFLIGHT_SEGMENTS.discard(segment_id)
 
-        verification: Any = None
+        verification: CompletionVerification | None = None
         if contract is not None and not contract.is_empty:
             from paa.thread.completion import verify_completion_contract_async
 
@@ -1089,7 +1090,7 @@ class ThreadEngine:
         quiet: bool = False,
         acknowledge_workspace: bool = False,
         approve_for_me: bool = False,
-        contract: Any = None,
+        contract: CompletionContract | None = None,
     ) -> SegmentOutcome:
         """Sugar for the demo verb: record the transition, then run.
 

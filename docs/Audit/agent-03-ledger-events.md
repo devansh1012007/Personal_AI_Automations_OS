@@ -63,7 +63,7 @@ Emitter sites read (with 40–90 lines of context each):
 - src/paa/pipelines/packages.py:354-423 (_PackageJournal)
 - src/paa/pipelines/conformance.py:1149-1193 (seed lineage)
 - src/paa/chat/session.py:280-349; src/paa/chat/extensions.py:132-200
-- src/paa/thread/journal.py:60-139; src/paa/thread/engine.py:230-299
+- src/paa/thread/journal.py:60-139; src/paa/thread/engine.py:231-300
 - src/paa/evals/runner.py:255-314, 435–455; src/paa/cli/coder.py:200-249
 
 Tests inspected (all 10 files enumerated by name; key files read in body):
@@ -123,7 +123,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
      (STATE_ROLLBACK_TRIGGERED before failure return, orchestrator.py:614-637),
      tier sweeper (event before row UPDATE, tier.py:216-246), allocator
      (ATTENTION_ALLOCATED before notify, allocator.py:313-350), thread engine
-     (grant + THREAD_CREATED before file write, src/paa/thread/engine.py:798-825), coder
+     (grant + THREAD_CREATED before file write, src/paa/thread/engine.py:799-826), coder
      journal `before` (PROPOSED before permission decision and execution,
      src/paa/pipelines/journal.py:434-468), MCP `tools/call` (PROPOSED → gate → execute →
      outcome, src/paa/mcp/server.py:745-802), pipeline `call_proposed` (src/paa/pipelines/journal.py:338-349),
