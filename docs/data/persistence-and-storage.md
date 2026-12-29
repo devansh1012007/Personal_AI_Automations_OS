@@ -101,7 +101,7 @@ Embeddings (`models/embeddings.py` → `storage/vector/embeddings.py`):
 
 Collections (`store.py`): `ACTIVE_FACTS` and `RFC_COLLECTIONS`.
 
-Consumers: `Runtime._try_vector` (`runtime.py:1720`), `MemoryCreator` (embeds
+Consumers: `Runtime._try_vector` (`runtime.py:1776`), `MemoryCreator` (embeds
 new facts, `creator.py:1516`), context gatherer semantic search
 (`context_agents.py:191`).
 
@@ -112,7 +112,7 @@ new facts, `creator.py:1516`), context gatherer semantic search
 - Explicit `"kuzu"`: raises `ImportError` if kuzu absent.
 - `"sqlite"`: always succeeds (recursive CTE traversal).
 
-Consumers: `Runtime._try_graph` (`src/paa/runtime.py:1666`), context builder graph
+Consumers: `Runtime._try_graph` (`src/paa/runtime.py:1789`), context builder graph
 neighbours (`context_agents.py:206`, bounded by `graph_hops` from modality
 profile).
 

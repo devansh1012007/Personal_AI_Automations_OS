@@ -33,7 +33,7 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
 **Configuration precedence:** explicit kwargs > environment (`PAA_*`) >
 `.env` file > defaults (`config.py:7`).
 
-**Consumers:** `Runtime.build()` (`runtime.py:576`), `PolicyRiskAgent`
+**Consumers:** `Runtime.build()` (`runtime.py:1465`), `PolicyRiskAgent`
 (`policy.py:141`), `BackpressureController` (`backpressure.py:86`), model router
 (`router.py:146`), and essentially every subsystem.
 
@@ -350,9 +350,9 @@ subset); `redact` (secret scrubbing); `extract_json_object`; `minimal_instance_f
 **Public interface:** `ModelProvider`, `CompletionRequest`, `Message`,
 `ModelTier`, `validate_against_schema`, `redact`.
 
-**Failure behavior:** `healthcheck()` must never raise (`models/base.py:897`).
+**Failure behavior:** `healthcheck()` must never raise (`models/base.py:1588`).
 `complete_structured` retries up to `max_retries`, then raises
-`StructuredOutputError` with schema errors (`src/paa/models/base.py:1139`).
+`StructuredOutputError` with schema errors (`src/paa/models/base.py:153`).
 
 ### `models/registry.py` — Provider registry
 **Responsibility:** `ProviderSpec` rows for ~20 providers (OpenAI family +

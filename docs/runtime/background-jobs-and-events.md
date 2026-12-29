@@ -9,18 +9,24 @@ default (Redis optional), and the ledger is authoritative over the queue
 
 ## 1. The Daemon
 
-`Daemon(runtime)` (`daemon.py:79`) runs three cooperating, independently
+`Daemon(runtime)` (`daemon.py:73`) runs three cooperating, independently
+`Daemon(runtime)` (`daemon.py:73`) runs six cooperating, independently
 supervised loops plus a one-time boot recovery:
 
 | Loop | Interval | What it does |
 |---|---|---|
-| Boot recovery | once at `start()` | `runtime.boot_recovery()` — replay open lineages, reconcile workspaces, re-queue (`daemon.py:127`) |
-| Dispatch | 0.5s | Claims queued tasks from `StreamName.ORCHESTRATOR_CORE` and runs each through `runtime.run(cid)`; `ack` on success, `nack` on failure (`daemon.py:221`) |
-| Ingestion | 1.0s | Drains unprocessed signals into hot serving via `MemoryCreator.run_batch(limit=25)`; isolates one poison signal from the batch (`daemon.py:929`) |
-| Maintenance | 6h | `DecaySweeper(db).sweep()` — evicts stale facts per domain decay policy (`daemon.py:293`) |
+| Dispatch | 0.5s | Claims queued tasks from `StreamName.ORCHESTRATOR_CORE` and runs each through `runtime.run(cid)`; `ack` on success, `nack` on failure (`daemon.py:208`) |
+| Dispatch | 0.5s | Claims up to `claim_batch` tasks from `StreamName.ORCHESTRATOR_CORE` and runs the batch's lineages concurrently through `runtime.run(cid)`; `ack` on success, `nack` on failure (`daemon.py:174`) |
+| Boot recovery | once at `start()` | `runtime.boot_recovery()` — replay open lineages, reconcile workspaces, re-queue (`daemon.py:119`) |
+| Dispatch | 0.5s | Claims queued tasks from `StreamName.ORCHESTRATOR_CORE` and runs each through `runtime.run(cid)`; `ack` on success, `nack` on failure (`daemon.py:198`); a failed task also emits the redacted `failure` push (`daemon.py:238`) |
+| Ingestion | 1.0s | Drains unprocessed signals into hot serving via `MemoryCreator.run_batch(limit=25)`; isolates one poison signal from the batch (`daemon.py:257`) |
+| Maintenance | 6h | `DecaySweeper(db).sweep()` — evicts stale facts per domain decay policy (`daemon.py:277`) |
+| Reflection | weekly (polled hourly) | `_run_reflection_tick` runs the improvement reflection pass when due, serialized after the maintenance prune (`daemon.py:346`) |
+| Allocation | 60s | One attention-allocation pass when `allocator.enabled` (ADR-0036); disabled by default (`daemon.py:360`) |
+| Watchdog | 60s | `StallWatchdog.check()` over open lineages; a stall pushes `blocked_on_operator` once per stall and resets on recovery (`daemon.py:702`) |
 
 ### Supervision
-Each loop is wrapped in `_supervise()` (`daemon.py:180`): an unexpected error is
+Each loop is wrapped in `_supervise()` (`daemon.py:189`): an unexpected error is
 logged and the loop restarts after 1s — one failing loop cannot take down the
 others. `asyncio.CancelledError` propagates on shutdown.
 
@@ -30,7 +36,7 @@ and drain (`daemon.py:145`). `run_forever()` blocks on the event
 (`daemon.py:170`).
 
 ### Claim semantics
-`_claim_and_run()` (`daemon.py:193`) claims messages (not just reads), so a
+`_claim_and_run()` (`daemon.py:214`) claims messages (not just reads), so a
 crash mid-task leaves the message reclaimable — no task is silently dropped.
 On exception it `nack`s (with error) rather than `ack`, allowing redelivery up
 to `max_delivery_attempts` (`daemon.py:922`).
@@ -42,8 +48,8 @@ interval and drains nothing (`daemon.py:207`).
 ## 2. Recovery boot sweep
 
 `RecoveryEngine.boot_sweep()` (`recovery.py:1297`), invoked by
-`ChiefOrchestrator.boot()` (`src/paa/agents/orchestrator.py:1594`) and by `Runtime.build()`
-(`runtime.py:1264`) and `Daemon.start()` (`daemon.py:127`):
+`ChiefOrchestrator.boot()` (`src/paa/agents/orchestrator.py:1663`) and by `Runtime.build()`
+(`runtime.py:1239`) and `Daemon.start()` (`daemon.py:140`):
 
 1. `verify_all_chains()` — hash-chain integrity across all lineages; problems
    are **reported, never auto-repaired** (`recovery.py:1363-1373`).
@@ -100,7 +106,7 @@ lineages. The event vocabulary (`src/paa/core/types.py:129`):
   resumes from the replayed `TaskProjection.step_attempts` (folded from the
   step-scoped rows), so a crash mid-step never reuses an attempt's idempotency
   key; a step whose budget was already spent fails on resume (#323).
-  the pipeline's `_execute_steps` (`src/paa/pipelines/builtin.py:1071`).
+  the pipeline's `_execute_steps` (`src/paa/pipelines/builtin.py:1287`).
 - Queue `max_delivery_attempts` (default 3) governs message redelivery
   (`config.py:716`).
 - Recovery `max_attempts` (default 3, from `QueueSettings.max_delivery_attempts`)

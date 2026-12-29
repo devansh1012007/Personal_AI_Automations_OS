@@ -8,7 +8,7 @@ and what happens on failure. All paths are verified against source where cited.
 
 ### Creation
 A task originates from a caller (CLI, API, daemon, or coder agent tool).
-`ChiefOrchestrator.submit()` (`src/paa/agents/orchestrator.py:301`) mints a `CorrelationId`
+`ChiefOrchestrator.submit()` (`src/paa/agents/orchestrator.py:454`) mints a `CorrelationId`
 and writes `TASK_REQUESTED` then `TASK_QUEUED` to `system_state_ledger` before
 enqueuing to `queue_messages` (`StreamName.ORCHESTRATOR_CORE`). Submission is
 deliberately cheap and always succeeds so the request is durable before any
@@ -37,14 +37,14 @@ updated in the same transaction. `state_version` is per-correlation and dense;
 
 ### Retrieval
 `LedgerStore.read_correlation()` returns all events for a lineage ordered by
-`state_version` (`ledger/store.py:149`). `project()` (`ledger/replay.py:634`) folds them into
+`state_version` (`ledger/store.py:149`). `project()` (`ledger/replay.py:698`) folds them into
 a `TaskProjection`. `LedgerStore.head()` reads the head projection for status
 (`ledger/store.py:341`).
 
 ### Mutation
 Tasks are not mutated in place. New information is a new event; the lineage is
 append-only. The only "mutation" of the head row is the upsert in
-`_update_head` (`ledger/store.py:292`).
+`_update_head` (`ledger/store.py:321`).
 
 ### Invalidation / deletion
 - Terminal events close a lineage (`TERMINAL_EVENTS`, `types.py:242`); recovery
