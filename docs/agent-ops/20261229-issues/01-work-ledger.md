@@ -60,3 +60,9 @@ Q5 [nice-to-know] Run trail branch ops/20261229-issues: merge a SUMMARY into mai
   Baseline: tests/thread/test_harness_rows.py + test_harness.py → 84 passed, 3 skipped; bridge class 24 passed.
   OPERATOR DECISIONS: D1 which bridge to bind (recommend successor @agentclientprotocol/claude-agent-acp, not the dead package); D2 what artifact package_digest names at launch (options ranked in report §11).
 - Remaining Wave 0: W0-INV-04 #307 (report partial on disk — re-run), W0-INV-05 #304, W0-INV-06 #416, W0-INV-07 CI/conventions, W0-INV-08 ACP map (briefs ready, NOT started).
+- W0-INV-04 #307 DONE → report complete; verdict PARTIAL, not DONE. Routes/auth/gate read model/chat `/tasks` `/gates` are on main and exercised; `gate_history` has 3 orchestrator callers (issue claim stale).
+  GAPS for the close-#307 PR: GET /tasks filters only phase+requester (mandate basis/policy_version/scope not filterable); dashboard open-task table not fed from listing.py and gate rows use own scan;
+  chat listings print a 12-char id prefix no gate door accepts; UNAUTHENTICATED /health returns redacted gate question text (SECURITY — fix);
+  no CHANGELOG entry; five path:line citations in docs/interfaces/api-reference.md are wrong; cleared/rejected-gate exclusion and future-dated age clamp are verified by probe but pinned by NO test.
+  Tests run: tests/api/test_listing.py 8 passed; tests/tui/test_runner_panels.py 3 passed; 8 listing TUI tests passed; tests/tui/test_wiring.py -k ... 2 passed. Report §12 = exact PR contents.
+- BATCH A COMPLETE (4/4 DONE). BATCH B launching: W0-INV-05 #304, W0-INV-06 #416, W0-INV-07 CI/conventions, W0-INV-08 ACP map.
