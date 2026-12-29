@@ -96,6 +96,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
 
 ### Fixed
 
+- `nack` and `reclaim_expired` on the relational message queue now guard their
+  `UPDATE` with the status and `attempts` they read (`status IN ('ready', 'claimed') AND
+  attempts = ?`, `status = 'claimed' AND attempts = ? AND visible_after <= ?`) and treat
+  zero affected rows as "lost the race": a `nack` that lost returns `None` instead of
+  resurrecting or double-counting a row another consumer already moved to `done`/`dead`,
+  and `reclaim_expired` returns — and logs — only the rows it actually transitioned,
+  instead of every expired row it saw (#345).
 - In chat, Esc on a tool confirmation now declines the request and closes the dialog
   without cancelling the turn (#316).
 - Cancelling a run while it awaits an in-process (internal) subagent now stops the run: the
