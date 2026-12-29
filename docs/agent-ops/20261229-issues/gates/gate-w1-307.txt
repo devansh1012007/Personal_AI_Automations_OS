@@ -2,3 +2,10 @@
 ruff: All checks passed!
 mypy: Success: no issues found in 337 source files
 status: status: README.md block matches the generated block
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+11481 passed, 270 skipped, 2 xfailed, 4 warnings in 2092.90s (0:34:52)
+pytest exit=0
