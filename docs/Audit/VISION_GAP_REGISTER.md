@@ -112,8 +112,8 @@ and the C2–C7 residuals, all tracked in
 The installer-to-Runtime wiring (C1) was on that list when this addendum was
 written; it has since landed — the 20261221-completion campaign wired it:
 `Runtime.build` calls `_wire_specialists` (`src/paa/runtime.py:1659`, defined at
-`src/paa/runtime.py:1882`), which builds the DB-backed `SpecialistInstallRegistry`
-(`src/paa/marketplace/specialist_registry.py:146`) behind the orchestrator seam
+`src/paa/runtime.py:1870`), which builds the DB-backed `SpecialistInstallRegistry`
+(`src/paa/marketplace/specialist_registry.py:153`) behind the orchestrator seam
 (`src/paa/agents/orchestrator.py:249`) and passes its boundary as
 `package_trust_boundary` (`src/paa/runtime.py:1631`), with package-bound manifest
 rows projected through `SubagentRegistry.register` (`src/paa/runtime.py:1832`)

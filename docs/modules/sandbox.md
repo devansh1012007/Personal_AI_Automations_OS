@@ -207,7 +207,7 @@ the explicit-backend-returned-without-a-probe contract.
 
 ### `_acquire_sandbox` (`runtime.py:2080`)
 A bounded probe (`asyncio.wait_for(..., timeout=_SANDBOX_PROBE_BOUND_SECONDS)`,
-30 s) then fallback to subprocess. The bound is deliberately **longer** than the
+40 s) then fallback to subprocess. The bound is deliberately **longer** than the
 Docker backend's own probe timeout (20 s), so the inner probe is what gives out
 first and it can kill the daemon child it started — a cancelled wait would
 leave that child running. The bound still exists so a wedged daemon cannot

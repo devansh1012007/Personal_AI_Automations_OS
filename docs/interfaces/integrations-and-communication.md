@@ -121,7 +121,7 @@ uvicorn over the FastAPI app plus the daemon loops over one shared runtime
 
 ## 5. Timeouts, retries, idempotency
 
-- Model: `request_timeout_seconds=120`, `max_retries=2` (`config.py:403`).
+- Model: `request_timeout_seconds=120`, `max_retries=2` (`config.py:790-791`).
 - Structured output: `max_retries` repair attempts per provider (`models/base.py:1574`).
 - Task step: `max_step_retries=2` per step (`src/paa/agents/orchestrator.py:187`); `EXECUTION_STARTED`
   uses `attempt` + `discriminator="step-N"` for idempotency.
