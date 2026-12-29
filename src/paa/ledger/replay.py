@@ -106,6 +106,10 @@ class TaskProjection(BaseModel):
     plan_steps: list[dict[str, Any]] = Field(default_factory=list)
     current_step_index: int = 0
     completed_steps: list[int] = Field(default_factory=list)
+    step_attempts: dict[int, int] = Field(default_factory=dict)
+    """Per-step next attempt index (max recorded attempt + 1), persisted
+    across crash recovery so resumed steps get fresh idempotency keys and
+    enforce the retry ceiling (#323)."""
 
     policy_decision: str | None = None
     policy_reason: str | None = None
@@ -178,11 +182,54 @@ def _safe_int(value: Any, default: int) -> int:
     the old fold accepted them and the emitters' own payloads round-trip
     through JSON text; anything else — ``None``, non-numeric text, a
     container — folds to ``default`` exactly like an absent field would.
+    An infinite float is one of those: ``int()`` raises ``OverflowError`` on
+    it, not ``ValueError``, and it is a value a row can really carry, because
+    Python's ``json`` both writes and reads ``Infinity``.
     """
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
+
+
+def _record_step_attempt(
+    current: dict[int, int],
+    payload: dict[str, Any],
+    attempt: int,
+    discriminator: str | None = None,
+) -> dict[int, int] | None:
+    """Return an updated ``step_attempts`` map if this event names a valid step.
+
+    Total, like the rest of the fold: a value that is not a step names no
+    step and records nothing. ``int()`` raises ``OverflowError`` on an
+    infinite float and ``ValueError`` on a digit string past the interpreter's
+    conversion limit — and a 5000-digit ``step-…`` discriminator is a row
+    Python's ``json`` round-trips — so both conversions run under one guard.
+    """
+    if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt < 0:
+        return None
+    raw_idx = payload.get("step_index")
+    if raw_idx is None and discriminator and discriminator.startswith("step-"):
+        suffix = discriminator.removeprefix("step-")
+        if suffix.isascii() and suffix.isdigit():
+            # Handed to the guarded ``int()`` below, not converted here: the
+            # digits are ASCII, so it is the same conversion — and a string
+            # past the conversion limit raises there, where it is caught.
+            raw_idx = suffix
+    if raw_idx is None or isinstance(raw_idx, bool):
+        return None
+    try:
+        idx = int(raw_idx)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if idx < 0:
+        return None
+    next_attempt = attempt + 1
+    if current.get(idx, 0) >= next_attempt:
+        return None
+    updated = dict(current)
+    updated[idx] = next_attempt
+    return updated
 
 
 def apply_event(state: TaskProjection, event: LedgerEvent) -> TaskProjection:
@@ -241,6 +288,12 @@ def apply_event(state: TaskProjection, event: LedgerEvent) -> TaskProjection:
                 updates["workspace_path"] = wp
             if mh := payload.get("checkpoint_manifest_hash"):
                 updates["checkpoint_manifest_hash"] = mh
+            if (
+                sa := _record_step_attempt(
+                    state.step_attempts, payload, event.attempt, event.discriminator
+                )
+            ) is not None:
+                updates["step_attempts"] = sa
 
         case EventType.EXECUTION_COMPLETED:
             done = list(state.completed_steps)
@@ -258,6 +311,12 @@ def apply_event(state: TaskProjection, event: LedgerEvent) -> TaskProjection:
             # stay in EXECUTING so recovery resumes at the next step.
             if len(done) < len(state.plan_steps):
                 updates["phase"] = TaskPhase.EXECUTING
+            if (
+                sa := _record_step_attempt(
+                    state.step_attempts, payload, event.attempt, event.discriminator
+                )
+            ) is not None:
+                updates["step_attempts"] = sa
 
         case EventType.EXECUTION_FAILED | EventType.VALIDATION_FAILED:
             errs = [*state.errors, {"event": etype.value, **payload}]
@@ -265,9 +324,41 @@ def apply_event(state: TaskProjection, event: LedgerEvent) -> TaskProjection:
             if etype is EventType.VALIDATION_FAILED:
                 updates["phase"] = TaskPhase.EXECUTING  # retryable, not fatal
                 updates["validation_verdict"] = payload.get("verdict", "FAIL_REJECT_RETRY")
+            # Step attempts fold from step-scoped failure rows only — one
+            # whose discriminator names the step (``step-N``), the same key
+            # material the pipeline's retry loop mints its idempotency keys
+            # from. The orchestrator's task-wide ``EXECUTION_FAILED`` is the
+            # other shape: no discriminator, its ``attempt`` is the task-level
+            # ``EXECUTION_STARTED`` count (deliberately stale — pinned by
+            # ``tests/pipelines/test_builtin.py``'s pre-run attempt count
+            # test), and its payload can still name the failing step because
+            # ``PaaError.to_payload`` keeps ``step_index``. Folding that row
+            # would write the task's count into the step's budget — a step
+            # that truly used attempts 0-2 would project ``step_attempts[2] =
+            # task_attempts + 1``. Inert while the lineage sits FAILED
+            # (terminal, never resumed), but the projection must not misstate
+            # a step's history (#323).
+            discriminator = event.discriminator
+            if (
+                discriminator is not None
+                and discriminator.startswith("step-")
+                and (
+                    sa := _record_step_attempt(
+                        state.step_attempts, payload, event.attempt, discriminator
+                    )
+                )
+                is not None
+            ):
+                updates["step_attempts"] = sa
 
         case EventType.CRITIQUE_CONCLUDED:
             updates["validation_verdict"] = payload.get("verdict")
+            if (
+                sa := _record_step_attempt(
+                    state.step_attempts, payload, event.attempt, event.discriminator
+                )
+            ) is not None:
+                updates["step_attempts"] = sa
 
         case EventType.MUTATION_COMMITTED:
             updates["applied_patch_sha256"] = payload.get("applied_patch_sha256")
@@ -562,7 +653,7 @@ _NO_PHASE_CHANGE = frozenset(
         EventType.PIPELINE_PACKAGE_INSTALLED,
         EventType.PIPELINE_PACKAGE_REFUSED,
         EventType.SUBAGENT_DISPATCH_ASSIGNED,
-        EventType.SUBAGENT_DISPATCH_REFUSED,
+        EventType.SUBAGENT_DISPATCH_REFUSED, EventType.ACP_TOOL_CALL_OBSERVED,
         # W2 (interop spec §5.4) — the five delegated-child events live here
         # for the same reason the dispatch pair above does: a delegated
         # child runs on its parent's correlation, moves no task phase,
@@ -621,8 +712,15 @@ async def project(
     if use_snapshot and (snap := await store.load_snapshot(correlation_id)):
         version, projection_data = snap
         try:
-            initial = TaskProjection.model_validate(projection_data)
-            from_version = version
+            if not isinstance(projection_data, dict) or "step_attempts" not in projection_data:
+                log.warning(
+                    "replay.snapshot_missing_step_attempts",
+                    correlation_id=str(correlation_id),
+                )
+                initial, from_version = None, 0
+            else:
+                initial = TaskProjection.model_validate(projection_data)
+                from_version = version
         except Exception as exc:
             # A snapshot written by an older schema is a cache miss, not a
             # failure — fall back to replaying from genesis.

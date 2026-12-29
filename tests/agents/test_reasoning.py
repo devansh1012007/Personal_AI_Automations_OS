@@ -8,6 +8,7 @@ verdict must be un-overridable by the model.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from pathlib import Path
@@ -17,6 +18,7 @@ from typing import Any
 from paa.agents.base import AgentContext, AgentMessage, MessageType
 from paa.agents.reasoning import CriticReviewer, StrategicPlanner, TaskRouter, WorkerCell
 from paa.core.types import ComplexityModality, Permission, PermissionMode
+from paa.sandbox.base import SandboxResult, SandboxSpec
 from paa.sandbox.dryrun_backend import DryRunSandbox
 
 
@@ -213,6 +215,86 @@ class TestPlannerAsksForCommands:
         planner = StrategicPlanner(model=None)
         prompt = planner._prompt("fix the login bug", {}, 7)
         assert "command" in prompt, "the prompt never asks for an argv list"
+
+
+class TestPlannerAsksForSubtasks:
+    """The delegation producer's declaration source (issue #402).
+
+    ``WorkerCell`` produces the subtasks a *step* declares, but until the
+    schema and the prompt asked for them no wired path could author the
+    key: a model following ``_PLAN_SCHEMA`` never emitted ``subtasks``, so
+    the producer — and the dispatcher, subagent registry and ``BudgetLedger``
+    behind it — stayed unreachable from any model-driven run, and
+    ``_deterministic_plan`` never emitted it either. The schema and the
+    prompt are the two halves of the ask, the same shape as the command
+    ask above; the normaliser's declaration preservation is pinned below.
+    """
+
+    def test_the_plan_schema_declares_the_subtasks_field(self) -> None:
+        from paa.agents.reasoning import _PLAN_SCHEMA
+
+        step_schema = _PLAN_SCHEMA["properties"]["execution_steps"]["items"]
+        assert step_schema["properties"].get("subtasks") == {
+            "type": "array",
+            "maxItems": 3,
+            "items": {
+                "type": "object",
+                "required": ["agent", "goal"],
+                "properties": {
+                    "agent": {"type": "string"},
+                    "goal": {"type": "string"},
+                },
+            },
+        }
+
+    def test_the_prompt_offers_the_declaration_to_the_model(self) -> None:
+        planner = StrategicPlanner(model=None)
+        prompt = planner._prompt("fix the login bug", {}, 7)
+        assert "subtasks" in prompt, "the prompt never offers the declaration"
+        assert "at most 3" in prompt, "the declaration is offered unbounded"
+
+    async def test_a_declared_subtask_survives_normalisation(self) -> None:
+        declared = [{"agent": "coding", "goal": "refactor the module"}]
+        model = ScriptedModel(
+            {
+                "execution_steps": [
+                    {
+                        "index": 0,
+                        "action": "tidy the module",
+                        "command": ["python3", "-c", "pass"],
+                        "subtasks": declared,
+                    }
+                ],
+                "step_requirements": {},
+            }
+        )
+        planner = StrategicPlanner(model=model)
+        result = await planner.run(
+            _msg(MessageType.PLAN_PROPOSAL, {"goal": "tidy the module"}), _ctx()
+        )
+
+        assert result.ok
+        step = result.value["execution_steps"][0]
+        assert step["subtasks"] == declared, "the declaration was stripped in normalisation"
+
+    async def test_the_deterministic_fallback_plans_no_declarations(self) -> None:
+        """The no-model splitter invents no delegation it has no basis for.
+
+        A ``subtasks`` declaration names a target agent; the deterministic
+        planner has no evidence for one, and a guessed target would fail
+        the step loudly through the mediator's manifest gate. The schema
+        and prompt above are the wired declaration source — the fallback's
+        posture is no declarations at all, pinned here so the asymmetry is
+        a decision, not drift.
+        """
+        planner = StrategicPlanner(model=None)
+        result = await planner.run(
+            _msg(MessageType.PLAN_PROPOSAL, {"goal": "tidy the module then test it"}), _ctx()
+        )
+
+        assert result.ok
+        for step in result.value["execution_steps"]:
+            assert "subtasks" not in step
 
 
 class TestPlannerTokenAccounting:
@@ -816,6 +898,297 @@ class TestWorkerSandboxWorkspace:
         assert jails[0] != jails[2], "two tasks must not share a scratch jail"
 
 
+class _GatedSandbox(DryRunSandbox):
+    """A dry-run sandbox whose **first** run blocks until the test releases it.
+
+    The dry-run parent never awaits anything, so an ordinary
+    :class:`DryRunSandbox` cannot represent an in-flight step — every
+    ``handle()`` would run to completion without yielding to the loop, and
+    the in-flight refcount these tests pin would never be observable. The
+    gate yields exactly where a real backend would be awaiting a child
+    process; every run after the first passes straight through, so the
+    later lineages of a test can finish while the first is still held.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls = 0
+        self.first_step_entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def run(self, spec: SandboxSpec) -> SandboxResult:
+        self.calls += 1
+        if self.calls == 1:
+            self.first_step_entered.set()
+            await self.release.wait()
+        return await super().run(spec)
+
+
+class TestWorkerScratchLifecycle:
+    """The scratch jail's lifetime is the *lineage's*, not the process's (#412).
+
+    The jail used to be immortal in both directions: ``_scratch`` kept every
+    correlation id the worker had ever seen, and every ``tempfile.mkdtemp``
+    it ever made stayed on disk for the platform to clean up. A long-lived
+    daemon running undeclared-workspace tasks therefore accumulated one
+    directory per task forever — the exact shape this suite pins the end
+    of: the lineage's release frees the dir and the dict entry, the LRU cap
+    bounds what no discard ever frees, and neither cleanup path is allowed
+    to delete a directory a step is still running in.
+    """
+
+    @staticmethod
+    def _step() -> dict[str, Any]:
+        return {"action": "run", "command": ["python3", "-c", "pass"]}
+
+    def _request(self) -> AgentMessage:
+        return _msg(MessageType.EXECUTION_REQUEST, {"step": self._step(), "index": 0})
+
+    async def test_release_scratch_removes_only_the_named_lineage_s_jail(self) -> None:
+        """The release hook is per-lineage: the named dir goes, others stay."""
+        worker = WorkerCell(sandbox=DryRunSandbox())
+        first, second = _ctx(), _ctx()
+
+        for ctx in (first, first, second):
+            result = await worker.run(self._request(), ctx)
+            assert result.ok, result
+        jail_first = worker._scratch[str(first.correlation_id)].path
+        jail_second = worker._scratch[str(second.correlation_id)].path
+
+        worker.release_scratch(str(first.correlation_id))
+
+        assert not Path(jail_first).exists(), "the released jail's directory survived"
+        assert Path(jail_second).exists(), "the release deleted another lineage's jail"
+        assert set(worker._scratch) == {str(second.correlation_id)}
+
+    async def test_release_scratch_is_a_noop_for_a_lineage_without_a_jail(self) -> None:
+        """Idempotence, and the str form of the id: a never-allocated lineage releases nothing."""
+        worker = WorkerCell(sandbox=DryRunSandbox())
+        worker.release_scratch(str(uuid.uuid4()))
+        assert worker._scratch == {}
+
+    async def test_the_cap_evicts_the_oldest_finished_jail_beyond_it(self) -> None:
+        """The LRU safety net: oldest finished first, newest kept."""
+        worker = WorkerCell(sandbox=DryRunSandbox(), scratch_cap=2)
+        ctxs = [_ctx() for _ in range(3)]
+        jails: dict[uuid.UUID, str] = {}
+
+        for ctx in ctxs:
+            result = await worker.run(self._request(), ctx)
+            assert result.ok, result
+            jails[ctx.correlation_id] = worker._scratch[str(ctx.correlation_id)].path
+
+        assert not Path(jails[ctxs[0].correlation_id]).exists(), "the oldest jail was retained"
+        assert Path(jails[ctxs[2].correlation_id]).exists()
+        assert len(worker._scratch) == 2
+
+    async def test_a_reused_jail_is_evicted_last_not_first(self) -> None:
+        """The LRU order tracks *use*, not allocation: a step-two touch re-arms the jail.
+
+        Without the touch, age would evict the first lineage's jail even
+        though its task ran most recently — and its step two would lose
+        step one's files on the next eviction round.
+        """
+        worker = WorkerCell(sandbox=DryRunSandbox(), scratch_cap=2)
+        first, second, third = _ctx(), _ctx(), _ctx()
+
+        for ctx in (first, second, first):
+            result = await worker.run(self._request(), ctx)
+            assert result.ok, result
+        jail_first = worker._scratch[str(first.correlation_id)].path
+
+        result = await worker.run(self._request(), third)
+        assert result.ok, result
+
+        assert Path(jail_first).exists(), "the LRU evicted the most-recently-used jail"
+        assert set(worker._scratch) == {str(first.correlation_id), str(third.correlation_id)}
+
+    async def test_an_in_flight_jail_is_not_evicted_and_older_finished_go_first(
+        self,
+    ) -> None:
+        """The cap must not delete a directory a step is still running in.
+
+        With the first lineage's step held in the sandbox, the eviction the
+        third lineage's allocation triggers has exactly one idle victim —
+        the second lineage's finished jail — and must take it rather than
+        the busy one.
+        """
+        sandbox = _GatedSandbox()
+        worker = WorkerCell(sandbox=sandbox, scratch_cap=2)
+        first, second, third = _ctx(), _ctx(), _ctx()
+
+        held = asyncio.create_task(worker.run(self._request(), first))
+        await sandbox.first_step_entered.wait()
+        jail_first = worker._scratch[str(first.correlation_id)].path
+
+        result = await worker.run(self._request(), second)
+        assert result.ok, result
+        jail_second = worker._scratch[str(second.correlation_id)].path
+
+        result = await worker.run(self._request(), third)
+        assert result.ok, result
+
+        assert not Path(jail_second).exists(), "an idle jail outranked a finished one for eviction"
+        assert Path(jail_first).exists(), "an in-flight jail was evicted by the LRU cap"
+        assert set(worker._scratch) == {str(first.correlation_id), str(third.correlation_id)}
+
+        sandbox.release.set()
+        await held
+        assert Path(jail_first).exists(), "the held step's completion deleted its own jail"
+
+    async def test_the_new_jail_is_exempt_when_every_older_jail_is_busy(
+        self,
+    ) -> None:
+        """The just-allocated jail never evicts itself (#412's review).
+
+        With the cap exceeded and every *older* jail busy, the eviction the
+        new allocation triggers must not select the new jail itself: its
+        ``in_flight`` is still 0 (the step that will run in it has not
+        started), so without the exemption the LRU would delete the
+        directory the caller is about to run in.
+        """
+        sandbox = _GatedSandbox()
+        worker = WorkerCell(sandbox=sandbox, scratch_cap=1)
+        first, second = _ctx(), _ctx()
+
+        held = asyncio.create_task(worker.run(self._request(), first))
+        await sandbox.first_step_entered.wait()
+        jail_first = worker._scratch[str(first.correlation_id)].path
+
+        result = await worker.run(self._request(), second)
+        assert result.ok, result
+
+        new_key = str(second.correlation_id)
+        assert new_key in worker._scratch, "the just-allocated jail evicted itself"
+        jail_second = worker._scratch[new_key].path
+        assert Path(jail_second).exists(), "the new jail's directory was deleted"
+        assert Path(jail_first).exists(), "the busy jail was evicted"
+
+        sandbox.release.set()
+        await held
+
+    async def test_a_release_while_a_step_runs_defers_to_that_step_s_exit(self) -> None:
+        """The in-flight guarantee holds for the release seam too.
+
+        A discard that fires while one of the lineage's steps is still in
+        the sandbox cannot delete the directory under it — the dir dies
+        with the step's exit, so the step's own outputs are never pulled
+        away mid-run.
+        """
+        sandbox = _GatedSandbox()
+        worker = WorkerCell(sandbox=sandbox)
+        ctx = _ctx()
+
+        held = asyncio.create_task(worker.run(self._request(), ctx))
+        await sandbox.first_step_entered.wait()
+        jail = worker._scratch[str(ctx.correlation_id)].path
+
+        worker.release_scratch(str(ctx.correlation_id))
+        assert Path(jail).exists(), "the release deleted the dir under an in-flight step"
+        assert str(ctx.correlation_id) in worker._scratch
+
+        sandbox.release.set()
+        await held
+
+        assert not Path(jail).exists(), "the deferred release never disposed of the dir"
+        assert worker._scratch == {}, "the deferred release left the dict entry behind"
+
+    async def test_a_step_that_fails_spec_construction_releases_its_retain(self) -> None:
+        """A malformed step must not pin its lineage's jail forever (#412's review).
+
+        ``SandboxSpec`` construction sat between the retain and the ``try``
+        whose ``finally`` returns it: a command list holding a non-string
+        (pydantic rejects it, the base class turns the raise into a
+        structured failure) never reached the sandbox, and the unpaired
+        retain left ``in_flight`` stuck at one — the jail un-evictable
+        under the cap and undeletable by the release, i.e. the exact leak
+        #412 was filed to close, reintroduced through the malformed-step
+        path. The construction now sits inside the try, so its raise takes
+        the same finally a sandbox failure does.
+        """
+        worker = WorkerCell(sandbox=DryRunSandbox(), scratch_cap=1)
+        ctx = _ctx()
+        malformed = {"action": "run", "command": ["python3", 42]}
+
+        result = await worker.run(
+            _msg(MessageType.EXECUTION_REQUEST, {"step": malformed, "index": 0}), ctx
+        )
+
+        assert not result.ok, "pydantic accepted a non-string command element"
+        jail = worker._scratch[str(ctx.correlation_id)]
+        assert jail.in_flight == 0, "the failed construction pinned the jail"
+
+        # The release takes the dispose branch, not the deferred one.
+        worker.release_scratch(str(ctx.correlation_id))
+        assert not Path(jail.path).exists(), "the release deferred on a phantom step"
+        assert worker._scratch == {}
+
+    async def test_a_string_command_shlex_cannot_split_releases_its_retain(self) -> None:
+        """The other raise on the construction path: the unbalanced quote.
+
+        ``_command_for`` runs ``shlex.split`` inside the try now, so the
+        ValueError a malformed string command raises takes the same
+        finally a pydantic rejection does — pinned here so neither half of
+        the construction window can reopen alone, and the jail it would
+        have pinned stays evictable under a cap that would otherwise take
+        it.
+        """
+        worker = WorkerCell(sandbox=DryRunSandbox(), scratch_cap=1)
+        ctx = _ctx()
+        malformed = {"action": "run", "command": "python3 -c 'never closed"}
+
+        result = await worker.run(
+            _msg(MessageType.EXECUTION_REQUEST, {"step": malformed, "index": 0}), ctx
+        )
+
+        assert not result.ok, "shlex.split accepted an unbalanced quote"
+        jail = worker._scratch[str(ctx.correlation_id)]
+        assert jail.in_flight == 0, "the failed split pinned the jail"
+
+        # Evictable under cap pressure: the next lineage's allocation under
+        # scratch_cap=1 must be able to take this jail as its victim.
+        second = _ctx()
+        result = await worker.run(self._request(), second)
+        assert result.ok, result
+        assert set(worker._scratch) == {str(second.correlation_id)}
+        assert not Path(jail.path).exists(), "the leaked jail was un-evictable"
+
+    async def test_a_mid_run_lineage_s_jail_survives_cap_pressure(self) -> None:
+        """Idle is not finished: a retained jail outlives cap pressure (#412's review).
+
+        Between worker calls — awaiting the critic, the ledger emit, a
+        step retry — a mid-run lineage's jail is idle while its earlier
+        steps' files still sit in it, so the run door marks the lineage
+        active for the run's duration (:meth:`retain_scratch`, the mirror
+        of the release the orchestrator's run end already calls). The
+        eviction must then take the *finished* lineage's idle jail, not the
+        mid-run one — and the release at the run's end still disposes it.
+        """
+        worker = WorkerCell(sandbox=DryRunSandbox(), scratch_cap=2)
+        mid_run, finished, third = _ctx(), _ctx(), _ctx()
+
+        worker.retain_scratch(str(mid_run.correlation_id))
+        result = await worker.run(self._request(), mid_run)  # the run's step one
+        assert result.ok, result
+        jail_mid = worker._scratch[str(mid_run.correlation_id)].path
+
+        result = await worker.run(self._request(), finished)  # a finished lineage
+        assert result.ok, result
+        jail_finished = worker._scratch[str(finished.correlation_id)].path
+
+        result = await worker.run(self._request(), third)  # allocation beyond the cap
+        assert result.ok, result
+
+        assert not Path(jail_finished).exists(), "the finished idle jail survived the cap"
+        assert Path(jail_mid).exists(), "the cap evicted a mid-run lineage's jail"
+        assert set(worker._scratch) == {str(mid_run.correlation_id), str(third.correlation_id)}
+
+        worker.release_scratch(str(mid_run.correlation_id))
+        assert not Path(jail_mid).exists(), "the run's end left the retained jail on disk"
+        assert set(worker._scratch) == {str(third.correlation_id)}
+        assert worker._scratch_run_retains == {}, "the run's retain outlived its run"
+
+
 class TestWorkerWorkspaceMetadataKey:
     """The metadata key is a contract between two modules, so it has one name.
 
@@ -923,3 +1296,77 @@ class TestWorkerBackendFact:
         assert result.ok, result
         assert result.telemetry["backend"] == "dryrun"
         assert result.telemetry["isolation_level"] == "NONE"
+
+
+class TestRouterPlaceholderAnswers:
+    """The router degrades on a placeholder model answer (issue #404).
+
+    ``minimal_instance_for_schema``'s own contract: its output is *valid, not
+    meaningful* — every string a placeholder. An echo/offline stand-in
+    returns exactly the ROUTE schema's minimal instance for a schema it never
+    really classifies, and the placeholder's first enum value (SIMPLE) rode
+    into the intake and downgraded the heuristic's modality — the regression
+    ``tests/cli/test_pipeline.py::TestRun`` caught: a commandless plan that
+    exhausted its retry budget on a goal the heuristic had classified
+    STANDARD. A placeholder is a model-that-cannot-answer: the degraded
+    path echoes the consult context's modality, never a classification.
+    """
+
+    async def test_the_placeholder_answer_degrades_to_the_deterministic_echo(
+        self,
+    ) -> None:
+        from paa.agents.reasoning import _ROUTE_SCHEMA
+        from paa.models.base import minimal_instance_for_schema
+
+        placeholder = minimal_instance_for_schema(_ROUTE_SCHEMA)
+        assert placeholder["modality"] == "SIMPLE", "the placeholder is the first enum value"
+        router = TaskRouter(model=ScriptedModel(placeholder), min_agents=2)
+        ctx = AgentContext(
+            correlation_id=uuid.uuid4(),
+            modality=ComplexityModality.STANDARD,
+            permission_mode=PermissionMode.AUTO,
+        )
+        message = AgentMessage(
+            task_id=uuid.uuid4(),
+            correlation_id=ctx.correlation_id,
+            sender="orchestrator",
+            recipient="router",
+            intent=MessageType.TASK_REQUEST,
+            payload={"goal": "write a greeting", "eligible_agents": ["worker", "critic"]},
+        )
+
+        result = await router.handle(message, ctx)
+
+        assert result.ok
+        assert result.value["source"] == "deterministic_degraded"
+        assert result.value["modality"] == "STANDARD", (
+            "a placeholder must not downgrade the heuristic's modality"
+        )
+
+    async def test_a_real_answer_still_classifies(self) -> None:
+        router = TaskRouter(
+            model=ScriptedModel(
+                {"modality": "COMPLEX", "sub_requests": ["left half", "right half"]}
+            ),
+            min_agents=2,
+        )
+        ctx = AgentContext(
+            correlation_id=uuid.uuid4(),
+            modality=ComplexityModality.STANDARD,
+            permission_mode=PermissionMode.AUTO,
+        )
+        message = AgentMessage(
+            task_id=uuid.uuid4(),
+            correlation_id=ctx.correlation_id,
+            sender="orchestrator",
+            recipient="router",
+            intent=MessageType.TASK_REQUEST,
+            payload={"goal": "rewrite the auth stack", "eligible_agents": ["worker", "critic"]},
+        )
+
+        result = await router.handle(message, ctx)
+
+        assert result.ok
+        assert result.value["source"] == "model"
+        assert result.value["modality"] == "COMPLEX"
+        assert result.value["sub_requests"] == ["left half", "right half"]

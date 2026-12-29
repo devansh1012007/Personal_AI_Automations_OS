@@ -62,7 +62,7 @@ Coverage statement: all 12 assigned directories were visited; every file was at 
 
 1. **Ledger append → savepoint duplicate-recovery → version-collision refusal** (tests/ledger/test_store.py:43-780 against src/paa/ledger/store.py): real SQLite through `Database`; the unreachable cross-writer race is injected by `_RacingConnection`/`_VersionCollisionConnection` (tests/ledger/test_store.py:456-601) which wrap the real backend and count the three savepoint statements (586-611). Verified the fakes drive *real* `LedgerStore.append` logic, not call wiring.
 2. **Crash simulation → boot sweep → resume/park/abandon → re-sweep idempotency** (test_recovery.py:72-180, 466-589): "crash" = `db.close()` + reopen on the same file; chain tamper via direct SQL UPDATE (179-189); uncommitted-tx via a raised exception inside `db1.transaction()` (556-589).
-3. **Workspace drift → rollback** (test_recovery.py:371-469): driven entirely through `FakeSnapshotter` (tests/conftest.py:56-130). Traced the production wiring: `src/paa/runtime.py:718-723` constructs `RecoveryEngine` **without** a snapshotter; `RecoveryEngine.checkpoint` has **zero callers in src/** (rg over src/). `_reconcile_workspace` returns `([], [])` immediately when `snapshotter is None` (recovery.py:1323).
+3. **Workspace drift → rollback** (test_recovery.py:396-494): driven entirely through `FakeSnapshotter` (tests/conftest.py:56-130). Traced the production wiring: `src/paa/runtime.py:686-690` constructs `RecoveryEngine` **without** a snapshotter; `RecoveryEngine.checkpoint` has **zero callers in src/** (rg over src/). `_reconcile_workspace` returns `([], [])` immediately when `snapshotter is None` (recovery.py:1323).
 4. **Kill -9 mid-rollback → startup sweep ×2 → re-run → exactly-once settlement** (tests/effects/test_rollback_chaos.py:117-208): `Kill9(BaseException)` injected at module seams of the real `paa.effects.rollback` walk; real ledger, real workspace jail; only the blob store is faked (tests/storage/conftest.py:34-71, documented rationale; the real blob stores have their own suites in tests/storage/test_blobstore_contract.py / test_blob_errors.py / test_s3_live.py).
 5. **Fact search SQL** (src/paa/memory/facts.py:1311-1434): traced every test reference — `rg search_facts_by_text tests/` hits only `tests/coder/test_runtime_tools.py:739-792` (SQLite). No test in `tests/memory/`; no `requires_postgres` file calls it; `test_entity_parity.py` covers `resolve_entity` only.
 6. **Replay fold totality property** (tests/ledger/test_replay.py:246-297): `make(cid, et, i+1)` (line 22-29) — every generated event has `payload={}`.
@@ -236,7 +236,7 @@ Coverage statement: all 12 assigned directories were visited; every file was at 
 - Root cause: n/a — inventory of the skill's four crash-matrix items as actually covered, and what remains:
   - **crash-between-event-and-effect**: covered deliberately for pipeline *compensation* effects (tests/effects/test_rollback_chaos.py:117-208, kill at every reachable boundary), for the tier row-move (tests/memory/test_tier_sweeper_p009.py:302-329), and for observe calls (tests/observe/test_pipeline.py:281-293). **Missing**: a kill-point drill for the builtin pipeline's mutation-commit boundary (patch applied → `MUTATION_COMMITTED`) — the recovery resume is tested (tests/ledger/test_recovery.py:85-100) but not the exactly-once property at that boundary.
   - **recovery-twice**: covered — boot sweep idempotency (test_recovery.py:135-152, dedupe asserted by event count), sweep run twice in the chaos drill (test_rollback_chaos.py:164-165), migration re-run idempotency (tests/storage/test_tier_migration_p009.py docstring item).
-  - **corrupt-ledger-tail**: covered — payload tamper (test_store.py:188-201), deletion-as-gap (203-219), torn/rolled-back tail (tests/ledger/test_recovery.py:650-683); flight-record torn-tail and tampered-tail-refusal (tests/recorder/test_record.py:157-237).
+  - **corrupt-ledger-tail**: covered — payload tamper (test_store.py:188-201), deletion-as-gap (203-219), torn/rolled-back tail (tests/ledger/test_recovery.py:675-708); flight-record torn-tail and tampered-tail-refusal (tests/recorder/test_record.py:157-237).
   - **concurrent-append**: single-process coverage + scripted fakes (see F-21-08).
   - Also missing: any fault drill that runs `RecoveryEngine` with the real snapshotter (see F-21-02).
 - Recommended fix: add the mutation-commit kill-point test to the C6.3-style matrix.
@@ -247,7 +247,7 @@ Coverage statement: all 12 assigned directories were visited; every file was at 
 - Confidence: confirmed
 - Category: testing (naming)
 - Component: tests/ledger/test_recovery.py
-- Location: tests/ledger/test_recovery.py:468-513 (the "crash" is a clean `await db1.close()` then reopen; the module docstring at :6-8 states this honestly)
+- Location: tests/ledger/test_recovery.py:493-538 (the "crash" is a clean `await db1.close()` then reopen; the module docstring at :6-8 states this honestly)
 - Root cause: name promises kill -9 semantics; body delivers close/reopen.
 - Expected: a name matching the mechanism (e.g. `test_committed_events_survive_reopen`).
 - Actual: an honest, documented simulation of power loss at the SQLite/WAL level, but "process death" would additionally lose in-memory state a `close()` does not.
@@ -274,7 +274,7 @@ Coverage statement: all 12 assigned directories were visited; every file was at 
 
 1. **"No PG execution of fact search"** — CONFIRMED and strengthened (F-21-01): also no dedicated tests/memory suite at all.
 2. **"WSL backend untested, 33 LOC vs 409"** — CONFIRMED (F-21-03): test file is 33 LOC / one metadata assertion; the backend's pure command-assembly logic is untested.
-3. **"Resume-attempt-counter untested"** — PARTIALLY REFUTED: the recovery-side attempt ceiling → `ABANDONED` is deliberately tested (tests/ledger/test_recovery.py:118-133, `max_attempts=3`, projection asserted `ABANDONED`), and the sweep-exemption regression for the tier/extension/pipeline-package lineages is tested (test_recovery_tier_phantom_p009.py, test_extension_events.py:287-320). What I could not verify inside my scope is the orchestrator-side `attempt=` threading on `EXECUTION_FAILED` (src/paa/agents/orchestrator.py:652-657) — tests/agents is outside my assignment; left under Unresolved concerns.
+3. **"Resume-attempt-counter untested"** — PARTIALLY REFUTED: the recovery-side attempt ceiling → `ABANDONED` is deliberately tested (tests/ledger/test_recovery.py:118-133, `max_attempts=3`, projection asserted `ABANDONED`), and the sweep-exemption regression for the tier/extension/pipeline-package lineages is tested (test_recovery_tier_phantom_p009.py, test_extension_events.py:287-320). What I could not verify inside my scope is the orchestrator-side `attempt=` threading on `EXECUTION_FAILED` (src/paa/agents/orchestrator.py:652-664) — tests/agents is outside my assignment; left under Unresolved concerns.
 
 ## Conclusions
 
@@ -282,7 +282,7 @@ This is an unusually strong test suite judged on the dimension this audit cares 
 
 ## Unresolved concerns
 
-1. `src/paa/agents/orchestrator.py:652-657` reads `task.projection.attempts` when emitting `EXECUTION_FAILED`; whether the pipeline's live-projection write-back is pinned for the *failure* path (the docstring cites tests/pipelines/test_builtin.py) could not be verified without leaving my assigned suites.
+1. `src/paa/agents/orchestrator.py:652-664` reads `task.projection.attempts` when emitting `EXECUTION_FAILED`; whether the pipeline's live-projection write-back is pinned for the *failure* path (the docstring cites tests/pipelines/test_builtin.py) could not be verified without leaving my assigned suites.
 2. Whether `paa[otel]` being absent from the `dev` extra is a deliberate cost trade-off (heavy extras were avoided elsewhere) or an oversight mirroring the api/s3/attest/tui pattern AGENTS.md describes fixing — the pyproject comments fix the other four and do not mention otel.
 3. The residual skim-only files (largest: tests/storage/test_migrations.py 1,591; tests/memory/test_entity_resolution.py 1,182; tests/models/test_model_errors.py 1,170) received outline-level review; their docstrings and spot-reads match the house pattern, but line-level defects there cannot be ruled out.
 4. Cross-module: whether any *external* entry point (CLI, daemon, ACP) constructs `RecoveryEngine` with a snapshotter — `rg` over `src/` shows exactly one construction site (runtime.py:718), but if a deployment script passes one via monkeypatching or a future wiring, F-21-02's severity drops; the finding stands for the current checkout.

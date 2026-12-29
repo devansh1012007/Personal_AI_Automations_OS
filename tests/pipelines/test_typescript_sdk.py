@@ -9,17 +9,31 @@ var, the error-code constants (including the host's -32006 refusal) and
 every method name either side speaks. A constant that drifts on one side
 fails here, before any child ever meets any host.
 
-What this cannot pin (and says so): TypeScript's type-checking and
-runtime behaviour — that is `npm run build` and the integration suite's
-job, on a machine with node. What it does pin is everything a wire
-mismatch could be: the bytes the two sides agree on.
+What this cannot pin (and says so): TypeScript's type-checking — that is
+`npm run build`'s job, on a machine with node. What it pins is everything
+a wire mismatch could be: the bytes the two sides agree on.
+
+What a node >= 22.7 on PATH adds: the *runtime*. Node imports the
+TypeScript source itself (`--experimental-transform-types`; the SDK's
+constructor parameter properties need the transform, not just the strip),
+so no tsc and no install: `TestExitAndErrorHandling` drives the real
+client against children that die mid-run or close their stdin under a
+ctx reply, and skips on a host whose node cannot do it. Such a host still
+has the source-level floor.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 _HERE = Path(__file__).resolve().parent
 _SRC = _HERE.parent.parent / "src"
@@ -124,8 +138,248 @@ class TestTheWireParity:
         assert len(lines) <= 250, f"the SDK grew to {len(lines)} lines"
 
 
+#: Node's flag for importing TypeScript as-is (node >= 22.7). The probe below
+#: imports the real SDK once; a node without the flag exits non-zero ("bad
+#: option") and the runtime tests skip rather than fail.
+_NODE_TRANSFORM_FLAG = "--experimental-transform-types"
+#: The probe runs at collection: a wedged node must not stall a whole run of the suite.
+_PROBE_TIMEOUT_S = 20.0
+_RUN_TIMEOUT_S = 90.0
+
+
+def _node_runs_the_sdk() -> bool:
+    """True iff the ``node`` on PATH imports ``index.ts`` as-is.
+
+    Probed once per process: the ``skipif`` below needs the answer at
+    collection time, the way every extras-gated guard in this suite does. No
+    such node (or one that predates the flag) skips the runtime tests — a
+    missing tool is a missing dependency, not a failure.
+    """
+    node = shutil.which("node")
+    if node is None:
+        return False
+    try:
+        probe = subprocess.run(
+            [node, _NODE_TRANSFORM_FLAG, "--eval", f"import({_INDEX_TS.as_uri()!r})"],
+            capture_output=True,
+            timeout=_PROBE_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return probe.returncode == 0
+
+
+requires_node = pytest.mark.skipif(
+    not _node_runs_the_sdk(), reason="needs node >= 22.7 on PATH (--experimental-transform-types)"
+)
+
+# Plain ESM: the TypeScript SDK is the thing under test, imported by node's own
+# transform flag. Each step resolves with the client's value, or with the error
+# it raised, or with HUNG after the budget — the base SDK's symptom in #351.
+_DRIVER = """\
+const [sdkUrl, scenario, commandJson] = process.argv.slice(2);
+const { PipelineClient } = await import(sdkUrl);
+const HUNG = new Error("HUNG: no reply and no rejection within the budget");
+const settle = (promise) => new Promise((resolve) => {
+  const timer = setTimeout(() => resolve(HUNG), 5000); // cleared on settle: no lingering timer
+  promise.then(
+    (value) => { clearTimeout(timer); resolve(value); },
+    (error) => { clearTimeout(timer); resolve(error); },
+  );
+});
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const step = (name, value) => {
+  const out = { step: name };
+  if (value instanceof Error) { out.error = value.name; out.message = value.message; }
+  else { out.ok = true; out.value = value; }
+  process.stdout.write(JSON.stringify(out) + "\\n");
+  return value;
+};
+const client = () => PipelineClient.spawn({ command: JSON.parse(commandJson) });
+if (scenario === "dies_mid_run") {
+  const c = client();
+  step("initialize", await settle(c.initialize()));
+  step("run", await settle(c.run()));
+  step("run_again", await settle(c.run()));
+} else if (scenario === "closes_stdin") {
+  const c = client();
+  step("initialize", await settle(c.initialize()));
+  step("run", await settle(c.run(async () => { await delay(200); return "late reply"; })));
+  await delay(400); // the slow handler answers into a stdin the child has closed
+  step("alive", true);
+} else if (scenario === "enoent") {
+  step("initialize", await settle(client().initialize()));
+} else if (scenario === "graceful") {
+  const c = client();
+  step("initialize", await settle(c.initialize()));
+  step("run", await settle(c.run()));
+  step("shutdown", await settle(c.shutdown()));
+}
+await delay(50);
+"""
+
+_NODE_CHILDREN = {
+    # Answers initialize; on pipeline.run exits 3 WITHOUT replying (#351's hang).
+    "dies_mid_run": """\
+import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const m = JSON.parse(line);
+  if (m.method === "pipeline.run") process.exit(3);
+  const reply = { jsonrpc: "2.0", id: m.id, result: { ok: true, name: "c", version: "1" } };
+  process.stdout.write(JSON.stringify(reply) + "\\n");
+});
+""",
+    # Serves until pipeline.shutdown, then exits 0: the contract that must not change.
+    "graceful": """\
+import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const m = JSON.parse(line);
+  const reply = m.method === "pipeline.run"
+    ? { status: "completed", summary: "done" }
+    : { ok: true, name: "c", version: "1" };
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: reply }) + "\\n");
+  if (m.method === "pipeline.shutdown") process.exit(0);
+});
+""",
+}
+
+#: Asks ctx.now on pipeline.run, then closes its own stdin — fd 0, for real — while
+#: living on: the host's slow ctx reply meets a genuine EPIPE, #351's crash. A Node
+#: child cannot do this (``process.stdin.destroy()`` leaves the pipe's read end open,
+#: and ``fs.closeSync(0)`` aborts the child), so this one is Python.
+_PYTHON_CHILD_CLOSING_STDIN = """\
+import json, os, sys, time
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+while True:
+    line = sys.stdin.buffer.readline()
+    if not line:
+        sys.exit(0)
+    m = json.loads(line)
+    if m["method"] == "pipeline.run":
+        emit({"jsonrpc": "2.0", "id": 1, "method": "ctx.now", "params": {"token": "t"}})
+        os.close(0)
+        time.sleep(0.6)
+        sys.exit(0)
+    emit({"jsonrpc": "2.0", "id": m["id"], "result": {"ok": True, "name": "c", "version": "1"}})
+"""
+
+
+class _NodeRun:
+    """One driver run's outcome: the steps it reported, and its exit code."""
+
+    def __init__(self, steps: list[dict[str, Any]], returncode: int) -> None:
+        self.steps = steps
+        self.returncode = returncode
+
+    def step(self, name: str) -> dict[str, Any]:
+        matches = [s for s in self.steps if s["step"] == name]
+        assert len(matches) == 1, f"step {name!r} missing or duplicated in {self.steps}"
+        return matches[0]
+
+    def error(self, name: str) -> str:
+        """The ``Name: message`` the step's error carried — HUNG included."""
+        found = self.step(name)
+        assert "ok" not in found, f"{name} unexpectedly resolved: {found}"
+        return f"{found['error']}: {found['message']}"
+
+
 class TestExitAndErrorHandling:
-    def test_exports_connection_error_and_handles_exit_and_stream_errors(self) -> None:
+    """Issue #351, driven against the real SDK: a child that dies mid-run
+    fails its in-flight requests with ``ConnectionError`` instead of hanging,
+    a ctx reply written to the dead child does not crash the host, and a child
+    that never spawned is reported, not thrown. The graceful lifecycle is
+    pinned alongside so none of this is bought by breaking the good path."""
+
+    @pytest.fixture
+    def node_run(self, tmp_path: Path) -> Any:
+        """Write the driver and the children into ``tmp_path``; run one scenario."""
+        driver = tmp_path / "driver.mjs"
+        driver.write_text(_DRIVER, encoding="utf-8")
+        node = shutil.which("node")
+        assert node is not None  # the skipif above answered the same lookup
+        commands = {name: [node, str(tmp_path / f"{name}.mjs")] for name in _NODE_CHILDREN}
+        for name, source in _NODE_CHILDREN.items():
+            (tmp_path / f"{name}.mjs").write_text(source, encoding="utf-8")
+        commands["closes_stdin"] = [sys.executable, "-c", _PYTHON_CHILD_CLOSING_STDIN]
+        commands["enoent"] = ["/nonexistent/paa-child"]
+
+        async def run(scenario: str) -> _NodeRun:
+            proc = await asyncio.create_subprocess_exec(
+                node,
+                _NODE_TRANSFORM_FLAG,
+                str(driver),
+                _INDEX_TS.as_uri(),
+                scenario,
+                json.dumps(commands[scenario]),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                out, _ = await asyncio.wait_for(proc.communicate(), _RUN_TIMEOUT_S)
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.communicate()
+            steps = [json.loads(line) for line in out.decode().splitlines() if line.startswith("{")]
+            return _NodeRun(steps, proc.returncode or 0)
+
+        return run
+
+    @pytest.mark.requires_node
+    @requires_node
+    async def test_child_dying_mid_run_rejects_the_pending_request(self, node_run) -> None:
+        """The #351 hang: ``run()`` used to wait forever on a dead child."""
+        run = await node_run("dies_mid_run")
+        assert "ok" in run.step("initialize")
+        error = run.error("run")
+        assert error.startswith("ConnectionError: child exited (3)"), error
+        # And the client is honestly dead afterwards: no second hang, no zombie wait.
+        assert run.error("run_again").startswith("ConnectionError: child exited (3)")
+
+    @pytest.mark.requires_node
+    @requires_node
+    async def test_ctx_reply_to_a_child_that_closed_its_stdin_fails_the_run_not_the_host(
+        self, node_run
+    ) -> None:
+        """The #351 crash: a live child closes fd 0, so the slow ctx reply's
+        write fails with EPIPE — an unhandled ``error`` event on the base SDK,
+        which killed the host. Now the in-flight ``run`` rejects with
+        ``ConnectionError`` and the host lives on."""
+        run = await node_run("closes_stdin")
+        error = run.error("run")
+        assert error.startswith("ConnectionError: stdin "), error
+        assert "EPIPE" in error, error
+        assert "ok" in run.step("alive"), run.steps
+        assert run.returncode == 0, "the host process died on the late ctx reply"
+
+    @pytest.mark.requires_node
+    @requires_node
+    async def test_unspawnable_child_is_a_connection_error_not_a_crash(self, node_run) -> None:
+        """ENOENT: the child's ``error`` event was unhandled and killed the host."""
+        run = await node_run("enoent")
+        assert run.error("initialize").startswith("ConnectionError: child process error: spawn")
+        assert run.returncode == 0
+
+    @pytest.mark.requires_node
+    @requires_node
+    async def test_graceful_lifecycle_is_unchanged(self, node_run) -> None:
+        """The good path: initialize, run, shutdown, exit 0."""
+        run = await node_run("graceful")
+        assert "ok" in run.step("initialize")
+        assert run.step("run")["value"]["status"] == "completed"
+        assert run.step("shutdown") == {"step": "shutdown", "ok": True, "value": 0}
+        assert run.returncode == 0
+
+
+class TestTheSourceFloor:
+    """The source-level pin: what a host without node can still check."""
+
+    def test_exit_and_error_handlers_are_wired_in_the_source(self) -> None:
+        """A floor, not a behaviour test: these substrings say the handlers
+        exist, no more — which is why ``TestExitAndErrorHandling`` drives them
+        for real wherever node can."""
         ts = _INDEX_TS.read_text(encoding="utf-8")
         assert "export class ConnectionError extends Error" in ts
         assert 'child.once("exit"' in ts

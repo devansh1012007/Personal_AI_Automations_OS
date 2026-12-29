@@ -34,28 +34,28 @@ dependencies = [
     "httpx>=0.27",
     # Already pulled in by pydantic-settings; declared because we import it
     # directly to read provider keys out of `.env` (config.dotenv_value).
-    "python-dotenv>=1.0",
+    "python-dotenv>=1.2.5",
 ]
 
 [project.optional-dependencies]
 # Vector recall backed by a real HNSW index rather than the brute-force fallback.
-vector = ["qdrant-client>=1.12"]
+vector = ["qdrant-client>=1.21.0"]
 # Embedded C++ property-graph engine for multi-hop provenance traversal.
 graph = ["kuzu>=0.11"]
 # Real sentence embeddings. Pulls torch (~2 GB on disk); the hash-embedder
 # fallback keeps the runtime functional without it.
 embeddings = ["sentence-transformers>=3.3"]
-api = ["fastapi>=0.115", "uvicorn[standard]>=0.32"]
+api = ["fastapi>=0.168.5", "uvicorn[standard]>=0.58.0"]
 # Real Ed25519 signing for the attested change bundle (SPEC 2 C7.2). The
 # HMAC fallback stays importable without it, but attestation refuses to
 # produce an ambiguous "signed" artifact unless the asymmetric backend is
 # present; the documented `dev` install therefore carries this extra.
 attest = ["cryptography>=42"]
 redis = ["redis>=5.2"]
-postgres = ["psycopg[binary,pool]>=3.2"]
+postgres = ["psycopg[binary,pool]>=3.3.11"]
 # S3-backed cold lake for the Docker deployment (ADR-0019, ADR-0026). boto3
 # speaks the S3 API; the filesystem CAS remains the laptop default.
-s3 = ["boto3>=1.35"]
+s3 = ["boto3>=1.45.8"]
 otel = [
     "opentelemetry-api>=1.28",
     "opentelemetry-sdk>=1.28",
@@ -69,7 +69,7 @@ dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
     "pytest-cov>=6.0",
-    "hypothesis>=6.115",
+    "hypothesis>=6.179.0",
     # 0.14 is the earliest release with ASYNC240 (blocking-path-method-in-
     # async-function), which the lint config below suppresses. The pin used
     # to be 0.8, so an environment resolving ruff into [0.8, 0.14) failed to
@@ -140,6 +140,7 @@ markers = [
     "requires_claude: needs a claude binary (PAA_EVAL_HARNESS_BIN or 'claude' on PATH) and ANTHROPIC_API_KEY",
     "requires_opencode: needs an opencode binary (PAA_EVAL_HARNESS_BIN or 'opencode' on PATH) and a credentialed provider store (PAA_EVAL_OPENCODE_CREDENTIALS=1)",
     "requires_attest: needs the cryptography extra (paa[attest])",
+    "requires_node: needs a node >= 22.7 on PATH (runs the TypeScript SDK through --experimental-transform-types)",
     "chaos: crash-injection and recovery tests",
 ]
 filterwarnings = ["error::DeprecationWarning:paa.*"]

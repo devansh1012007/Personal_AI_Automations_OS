@@ -724,4 +724,56 @@ class TestTheWiringDoor:
             work_tools=door,
         )
         assert wiring.service.work_tools is door
-        assert wiring.with_model("echo").service.work_tools is door
+        switched_model = wiring.with_model("echo")
+        assert switched_model.work_tools is door
+        assert switched_model.service.work_tools is door
+
+    async def test_with_naming_preserves_bound_confirm_and_none_default(
+        self, tmp_path: Path
+    ) -> None:
+        from paa.chat.work_tools import ChatWorkTools
+        from paa.coder.permissions import ToolPermissionPolicy as CoderPolicy
+        from paa.coder.workspace import Workspace
+        from paa.tui.chat.wiring import ChatWiring
+
+        class _Ledger:
+            pass
+
+        calls: list[tuple[str, dict[str, Any], str]] = []
+
+        async def _confirm(name: str, args: dict[str, Any], reason: str) -> bool:
+            calls.append((name, args, reason))
+            return True
+
+        door = ChatWorkTools(
+            _Ledger(),  # type: ignore[arg-type]
+            Workspace(tmp_path),
+            policy=CoderPolicy(),
+        )
+        door.bind_confirm(_confirm)
+        wiring = ChatWiring.from_parts(
+            ledger=_Ledger(),  # type: ignore[arg-type]
+            db=object(),  # type: ignore[arg-type]
+            creator=object(),  # type: ignore[arg-type]
+            settings=ChatSettings(),
+            model=_PlainModel(),
+            work_tools=door,
+        )
+        switched = wiring.with_naming("auto")
+        assert switched.work_tools is door
+        assert switched.service.work_tools is door
+        assert switched.resilient is wiring.resilient
+        assert switched.service.work_tools._confirm is not None
+        assert await switched.service.work_tools._confirm("x", {}, "reason") is True
+        assert calls == [("x", {}, "reason")]
+
+        no_door = ChatWiring.from_parts(
+            ledger=_Ledger(),  # type: ignore[arg-type]
+            db=object(),  # type: ignore[arg-type]
+            creator=object(),  # type: ignore[arg-type]
+            settings=ChatSettings(),
+            model=_PlainModel(),
+        )
+        switched_none = no_door.with_naming("auto")
+        assert switched_none.work_tools is None
+        assert switched_none.service.work_tools is None

@@ -24,12 +24,13 @@ refusal.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final
 
 from paa.ambient.intake import DECISION_TASK_CREATED
+from paa.ambient.producer import APPROVAL_STATUS_APPROVED, APPROVAL_STATUS_REJECTED
 from paa.ambient.schedule import in_quiet_hours
 from paa.config import AmbientSettings
 from paa.core.types import EligibilityDecidedPayload, TriggerReceivedPayload
@@ -141,10 +142,10 @@ class Digest:
     """The operator briefing: what was refused, created, owed, unaccounted.
 
     Frozen and hashable like every ambient record. ``pending_approvals``
-    holds the created tasks whose rule declared operator approval required;
-    v1's stream carries no approval events, so the group is the honest
-    "owed to the operator" list — a task leaves it when the approval
-    machinery lands its own row and the fold learns to pair them.
+    holds the created tasks whose rule declared operator approval required
+    and whose approval has not yet been resolved (via the optional
+    ``approval_states`` mapping supplied from
+    :meth:`paa.ambient.producer.AmbientTaskProducer.approval_states`).
     """
 
     generated_at: datetime
@@ -158,6 +159,7 @@ def build_digest(
     events: Sequence[TriggerReceivedPayload | EligibilityDecidedPayload],
     *,
     generated_at: datetime | None = None,
+    approval_states: Mapping[str, str] | None = None,
 ) -> Digest:
     """Fold the ambient event stream into a :class:`Digest`.
 
@@ -165,7 +167,11 @@ def build_digest(
     redelivered ``TRIGGER_RECEIVED`` dedupes by trigger id, and a decision
     without its received row (or the reverse) lands in ``undecided``
     rather than being dropped. ``generated_at`` defaults to the real UTC
-    clock and is injectable, like every stamp in this module.
+    clock and is injectable, like every stamp in this module. When
+    ``approval_states`` is supplied (mapping ``trigger_id`` to
+    ``"pending"``, ``"approved"``, or ``"rejected"``), resolved approvals
+    leave ``pending_approvals``; omitting it preserves the raw stream
+    view where every ``requires_approval=True`` entry appears pending.
     """
     received: dict[str, TriggerReceivedPayload] = {}
     decided: dict[str, EligibilityDecidedPayload] = {}
@@ -208,7 +214,13 @@ def build_digest(
             )
             created.append(entry)
             if dec.requires_approval:
-                pending.append(entry)
+                state = (
+                    approval_states.get(trigger_id)
+                    if approval_states is not None
+                    else None
+                )
+                if state not in {APPROVAL_STATUS_APPROVED, APPROVAL_STATUS_REJECTED}:
+                    pending.append(entry)
             continue
         refused.append(
             DigestRefusedEntry(

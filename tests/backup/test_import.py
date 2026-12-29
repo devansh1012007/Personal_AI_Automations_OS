@@ -141,6 +141,33 @@ class TestRefusals:
         # down: no import state exists on the target at all.
         assert not (paa_home / JOURNAL_PATH).exists()
 
+    @pytest.mark.parametrize("batch_size", [0, -1])
+    async def test_a_non_positive_batch_size_refuses_before_any_write(
+        self, paa_home: Path, backup_of_seeded: Path, batch_size: int
+    ) -> None:
+        """A caller's bad ``batch_size`` is refused at the door, not noticed late.
+
+        A negative size passes ``range`` silently in ``_restore_ledger`` (no
+        ledger row restored) and a zero one trips ``range`` itself; either
+        way the import would otherwise have laid down its journal, blobs,
+        tables and files before the head rebuild's own check refused it.
+        """
+        await _reset_to_booted_empty(paa_home)
+
+        with pytest.raises(ValueError, match="batch_size must be positive"):
+            await import_backup(get_settings(), backup_of_seeded, batch_size=batch_size)
+
+        # Refused before the journal, the lock, or any write: no import state
+        # on the target and no ledger row of the backup on it.
+        assert not (paa_home / JOURNAL_PATH).exists()
+        db = Database(get_settings().storage.sqlite_path)
+        await db.connect()
+        try:
+            count = await db.fetch_value("SELECT COUNT(*) FROM system_state_ledger")
+            assert int(count) == 0
+        finally:
+            await db.close()
+
     async def test_a_manifest_without_the_ledger_table_refuses(
         self, paa_home: Path, backup_of_seeded: Path
     ) -> None:

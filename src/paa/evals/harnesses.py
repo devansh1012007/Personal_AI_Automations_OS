@@ -43,8 +43,8 @@ by name. The rows that ship today, each with its own declared status:
   (``evals/harnesses/claude_code.py``) until an integration run verifies
   them;
 * ``opencode`` — the OpenCode CLI: **mediated, T2**, on the same
-  record-proxy door, pinned to the thread row's verified ``==1.19.6``
-  instead of a wide placeholder.
+  record-proxy door, gated against the thread row's widened ``>=1.19.6,<3.0.0`` range
+  (verified baseline ``1.19.6`` on 2026-12-18).
 
 Both of those vendor rows declare their known bypasses on the row — the
 vendor's native network and shell surfaces, the operator-chosen
@@ -680,7 +680,7 @@ CLAUDE_CODE = register_adapter(
 # no more: the binary name this fallback resolves, which the thread harness
 # row verified against the installed 1.19.6 on 2026-12-18
 # (src/paa/thread/harness.py's OPENCODE binding — verified=True,
-# version_range "==1.19.6"). Everything else vendor-facing stays in the
+# version_range ">=1.19.6,<3.0.0"). Everything else vendor-facing stays in the
 # launcher, ASSUMED until the opt-in integration run verifies it.
 _OPENCODE_BINARY_NAME = "opencode"  # thread-row-verified 2026-12-18
 
@@ -692,7 +692,7 @@ def _opencode_command(task: EvalTask, workspace: Path) -> tuple[str, ...]:
     gets the named refusal, not a spawn — the row stays honest on every
     machine it cannot run on. The version pin itself is enforced in the
     launcher's gate against ``PAA_EVAL_HARNESS_RANGE`` (this row's own
-    declared range, which mirrors the thread row's verified ``==1.19.6``).
+    declared range, which mirrors the thread row's ``>=1.19.6,<3.0.0``).
     """
     script = _harness_script("opencode.py")
     override = os.environ.get("PAA_EVAL_HARNESS_BIN", "")
@@ -750,7 +750,7 @@ OPENCODE = register_adapter(
         description=(
             "The OpenCode CLI, one real harness (a vendor binary, not a fake): the "
             "launcher resolves the binary, gates its version against the verified "
-            "==1.19.6 pin, writes the MCP config that points every tool call at "
+            ">=1.19.6,<3.0.0 range, writes the MCP config that points every tool call at "
             "the run's policy proxy INTO THE RUN DIR (never the workspace) and "
             "hands it to the vendor through the ASSUMED OPENCODE_CONFIG env name, "
             "then runs 'opencode run --format json' and forwards signals — the "
@@ -763,11 +763,10 @@ OPENCODE = register_adapter(
         ),
         command=_opencode_command,
         child_env=_opencode_child_env,
-        # Mirrors the thread harness row's verified pin (==1.19.6, verified
-        # 2026-12-18) rather than a wide placeholder range: the verified
-        # fact is the contract, and widening is a re-verification act
-        # (ADR-0060 §5), not a default.
-        version_range="==1.19.6",
+        # Mirrors the thread harness row's widened range (>=1.19.6,<3.0.0;
+        # baseline 1.19.6 verified 2026-12-18, widened per #337 to avoid
+        # refusing current 1.x/2.x releases while rejecting 3.x+).
+        version_range=">=1.19.6,<3.0.0",
         # The four XDG state roots are the thread row's verified allowlist;
         # PAA_EVAL_HARNESS_BIN is the repo-owned stub seam (T-006's shape).
         env_allowlist=(

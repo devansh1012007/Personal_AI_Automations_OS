@@ -123,7 +123,7 @@ outside the door to be replayable.
 `PIPELINE_RUN_DIVERGED`, and `PIPELINE_CALL_PROPOSED` / `PIPELINE_CALL_COMPLETED`
 / `PIPELINE_CALL_FAILED` per call. All are informational — no phase change, no
 terminal set membership — following the coder-event precedent
-(`ledger/replay.py:427` `_NO_PHASE_CHANGE`), and all carry `v` payload
+(`ledger/replay.py:518` `_NO_PHASE_CHANGE`), and all carry `v` payload
 versions per ADR-0046. `PIPELINE_CALL_*` records the capability call; a
 `use_skill` call **instead** writes the existing `TOOL_CALL_*` rows — that
 mapping is ADR-0051's decision, not a second vocabulary — and the spec §3.3

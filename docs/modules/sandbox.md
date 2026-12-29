@@ -111,7 +111,7 @@ subprocess backend (`sandbox/base.py:27`).
   `diagnose()` probes the daemon and reports whether the requested runtime is
   actually registered, whether the daemon is reachable, and whether the image
   the sandbox would run is present. Refuses `open`
-  (`docker_backend.py:1048`): the plumbing is known but would ship untested
+  (`docker_backend.py:1148`): the plumbing is known but would ship untested
   (no daemon on the dev machine; the suite exercises the backend behind the
   `_exec` seam). `--user` is derived from the workspace's
   owner, and the workspace path is translated through
@@ -147,7 +147,7 @@ answer, in one table — the same table the fallback warning points at
 |---|---|---|---|---|---|
 | `subprocess` — what `auto` degrades to when nothing stronger answers | PROCESS (`subprocess_backend.py:1120`) | Windows Job Object memory caps + kill-on-job-close (`subprocess_backend.py:130`), workspace cwd jail, env allowlist, mandatory AST pre-scan — **no filesystem, network or syscall boundary** | Weak: same kernel, same OS user, same network stack as the runtime — "a guard against a confused agent, not a hostile one" (`subprocess_backend.py:33`) | none — always healthy (`subprocess_backend.py:1123`) | No — the loud fallback, not a choice |
 | `wsl` | NAMESPACE (`wsl_backend.py:306`) | a real Linux kernel inside the WSL2 lightweight VM: `unshare` PID/mount/net namespaces, `ulimit` caps, host filesystem reachable only through `/mnt/c` (`wsl_backend.py:10`) | Strong: a *different kernel* and real namespaces; a kernel exploit inside the distro still defeats it — not gVisor | `wsl.exe` on PATH and a distro that answers the probe (`wsl_backend.py:385`) | **Yes — when WSL2 is installed** |
-| `docker` | NAMESPACE; VM when `runsc` is registered (`docker_backend.py:449`) | container: cap-drop ALL, no-new-privileges, read-only rootfs, pids-limit, cgroups; under `runsc`, gVisor intercepts the syscall boundary | Strongest: namespaces + cgroups + seccomp; under `runsc` the only syscall-interception containment on any host (`sandbox/base.py:92`) | docker CLI + an answering daemon + the image (`docker_backend.py:652`) | **Yes — when a daemon is present; `runsc` is the strongest option anywhere** |
+| `docker` | NAMESPACE; VM when `runsc` is registered (`docker_backend.py:487`) | container: cap-drop ALL, no-new-privileges, read-only rootfs, pids-limit, cgroups; under `runsc`, gVisor intercepts the syscall boundary | Strongest: namespaces + cgroups + seccomp; under `runsc` the only syscall-interception containment on any host (`sandbox/base.py:91`) | docker CLI + an answering daemon + the image (`docker_backend.py:709`) | **Yes — when a daemon is present; `runsc` is the strongest option anywhere** |
 
 **For untrusted skills, configure `backend="wsl"` or `backend="docker"`**
 (`config.py:554`): WSL2 is the Windows-native answer — nothing to run but a
@@ -205,7 +205,7 @@ Pinned as measured in `tests/sandbox/test_auto_selection.py`: the probe
 *sequence* (not the constant alone), the degradation warning's fields, and
 the explicit-backend-returned-without-a-probe contract.
 
-### `_acquire_sandbox` (`runtime.py:1934`)
+### `_acquire_sandbox` (`runtime.py:1920`)
 A bounded probe (`asyncio.wait_for(..., timeout=_SANDBOX_PROBE_BOUND_SECONDS)`,
 30 s) then fallback to subprocess. The bound is deliberately **longer** than the
 Docker backend's own probe timeout (20 s), so the inner probe is what gives out
@@ -243,9 +243,9 @@ enforcement (ADR-0009); heartbeat liveness with miss tolerance
 
 | Component | Relationship | Why | Source |
 |---|---|---|---|
-| `WorkerCell` → `Sandbox` | `run(spec)` | Execute step | `reasoning.py:502` |
+| `WorkerCell` → `Sandbox` | `run(spec)` | Execute step | `reasoning.py:646` |
 | `PytestRunner` → `Sandbox` | `run(spec)` | Run tests | `validation/test_runner.py` |
-| `Runtime._acquire_sandbox` → `get_sandbox` | select backend | Compose runtime | `runtime.py:1934` |
+| `Runtime._acquire_sandbox` → `get_sandbox` | select backend | Compose runtime | `runtime.py:1920` |
 | `ClawHubAdapter` → `Sandbox` | `run(SandboxSpec)` | Run skill entrypoint | `skills/adapters/claw_hub.py:457` |
 | `RecursionGuard` → `MODALITY_PROFILES` | read ceilings | Depth/node bounds | `recursion.py:153` |
 
@@ -267,8 +267,11 @@ enforcement (ADR-0009); heartbeat liveness with miss tolerance
 - Job Object creation failure → degrades to watchdog, never takes down the run
   (`subprocess_backend.py`).
 - Process start failure → `SandboxError`.
-- Docker/WSL unavailable → `healthcheck()` returns `False` (cached), never
-  raises; `run()` raises `SandboxError` if unavailable.
+- Docker/WSL unavailable → `healthcheck()` returns `False`, never raises; the
+  Docker answer is cached under a monotonic TTL (60 s positive, 10 s
+  negative, stamped when the probe answers — `docker_backend.py:686`), so a
+  daemon blip at boot does not pin the backend offline; `run()` raises
+  `SandboxError` if unavailable.
 - Container start overran the grace → `killed_reason="start_timeout"` and
   `timed_out=False`: the container is killed and the run is **not** a work
   timeout (ADR-0031).
@@ -287,7 +290,7 @@ enforcement (ADR-0009); heartbeat liveness with miss tolerance
   budget; that errs safe, but it must not read as a workload fault (ADR-0031).
 - `sample_rss_mb` returns `(None, ...)` when no tier works — memory ceiling
   not enforced, run proceeds (`watchdog.py`).
-- `_acquire_sandbox` probe timeout → subprocess fallback (`runtime.py:1934`).
+- `_acquire_sandbox` probe timeout → subprocess fallback (`runtime.py:1920`).
 
 ## Modification impact
 
@@ -305,7 +308,7 @@ enforcement (ADR-0009); heartbeat liveness with miss tolerance
 
 - Duplex sessions are subprocess-only for now: Docker, WSL and dry-run refuse
   `open` loudly (unbuildable/untestable on the hosts this repo can run —
-  `docker_backend.py:1048`, `wsl_backend.py:272`, `dryrun_backend.py:127`);
+  `docker_backend.py:1148`, `wsl_backend.py:272`, `dryrun_backend.py:127`);
   the base `run_within` refuses for them accordingly.
 - Subprocess sandbox cannot enforce `allow_network` or filesystem confinement
   beyond the cwd jail (`sandbox/base.py:73`, `sandbox/base.py:639`).

@@ -101,6 +101,8 @@ def _events(chat: PlainChat) -> list[str]:
 class _FoldingService:
     """create_session works; the /sessions ledger fold fails."""
 
+    work_tools: Any = None
+
     async def create_session(self, name: str | None = None) -> uuid.UUID:
         return uuid.uuid4()
 
@@ -110,6 +112,8 @@ class _FoldingService:
 
 class _BrokenSetupService:
     """The session create itself fails (a read-only ledger at boot)."""
+
+    work_tools: Any = None
 
     async def create_session(self, name: str | None = None) -> uuid.UUID:
         raise StorageError("the ledger is read-only", substrate="ledger")
@@ -211,6 +215,8 @@ class _HealedByNewService:
     ``_BrokenSetupService``; the second one (/new) succeeds — the shape of a
     transient outage (a lock released, the disk remounted read-write).
     """
+
+    work_tools: Any = None
 
     def __init__(self) -> None:
         self._broken = True
@@ -1033,6 +1039,8 @@ class _ToolRefusingService:
 class _NamingService:
     """A service fake that records the naming doors the loop calls."""
 
+    work_tools: Any = None
+
     def __init__(self) -> None:
         self.created_with: str | None = None
         self.renamed: tuple[str, str] | None = None
@@ -1183,6 +1191,26 @@ def test_run_binds_the_plain_consent_to_the_work_door(
     chat.run()
 
     assert service.work_tools.confirm == chat._confirm_tool_call
+
+
+def test_run_requires_service_to_expose_work_tools_attribute(
+    loop_thread: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #432: reading ChatService.work_tools directly fails loudly on a
+    contract mismatch instead of silently falling back to _deny_confirm."""
+
+    class _MissingDoorService:
+        async def create_session(self) -> uuid.UUID:
+            return uuid.uuid4()
+
+        async def list_sessions(self) -> list[Any]:
+            return []
+
+    chat = _chat(loop_thread, _MissingDoorService())
+    _feed(monkeypatch, ["/quit"])
+
+    with pytest.raises(AttributeError, match="work_tools"):
+        chat.run()
 
 
 def _out(chat: PlainChat) -> str:

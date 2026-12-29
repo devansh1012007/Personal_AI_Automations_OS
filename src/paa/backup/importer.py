@@ -579,6 +579,7 @@ async def import_backup(
     the returned report's ``ok`` is the restore-verification verdict
     (chains clean and every exported blob present).
     """
+    _require_positive_batch_size(batch_size)
     if settings.storage.backend_relational != "sqlite":
         raise BackupRefusal(
             f"storage.backend_relational is {settings.storage.backend_relational!r}; "
@@ -905,6 +906,19 @@ def _columns_agree(table: str, target: tuple[str, ...], source: tuple[str, ...])
     return target == source
 
 
+def _require_positive_batch_size(batch_size: int) -> None:
+    """Refuse a non-positive ``batch_size`` — a caller's bug, so ``ValueError``.
+
+    ``import_backup`` checks it at the door, like every other refusal that
+    must land before the journal, the lock, or any write exists: a negative
+    size passes through ``range`` in :func:`_restore_ledger` silently and
+    restores no ledger row at all, and would otherwise only be noticed when
+    the head rebuild refuses it — after the tables and files had landed.
+    """
+    if batch_size <= 0:
+        raise ValueError(f"batch_size must be positive, got {batch_size}")
+
+
 async def _rebuild_heads(
     db: Database, journal: _Journal, *, batch_size: int = DEFAULT_BATCH_SIZE
 ) -> None:
@@ -920,25 +934,26 @@ async def _rebuild_heads(
     by the entity inserts' own triggers. Idempotent: re-running replays the
     same rows over the same upsert.
     """
-    if batch_size <= 0:
-        raise ValueError(f"batch_size must be positive, got {batch_size}")
+    _require_positive_batch_size(batch_size)
+    # The narrow projection the head needs, one batch of rows in memory at a
+    # time and one transaction per batch. ``sequence_id`` is the ledger's
+    # primary key, so the cursor never skips or repeats a row; a crash
+    # mid-stream replays from the start on resume, over the same upsert.
+    head_rows_sql = (
+        "SELECT sequence_id, correlation_id, session_id, state_version, "
+        "event_type, execution_mode, event_hash, recorded_at "
+        "FROM system_state_ledger "
+    )
     last_sequence_id: int | None = None
     while True:
         if last_sequence_id is None:
             rows = await db.fetch_all(
-                "SELECT sequence_id, correlation_id, session_id, state_version, "
-                "event_type, execution_mode, event_hash, recorded_at "
-                "FROM system_state_ledger "
-                "ORDER BY sequence_id ASC LIMIT ?",
+                head_rows_sql + "ORDER BY sequence_id ASC LIMIT ?",
                 (batch_size,),
             )
         else:
             rows = await db.fetch_all(
-                "SELECT sequence_id, correlation_id, session_id, state_version, "
-                "event_type, execution_mode, event_hash, recorded_at "
-                "FROM system_state_ledger "
-                "WHERE sequence_id > ? "
-                "ORDER BY sequence_id ASC LIMIT ?",
+                head_rows_sql + "WHERE sequence_id > ? ORDER BY sequence_id ASC LIMIT ?",
                 (last_sequence_id, batch_size),
             )
         if not rows:

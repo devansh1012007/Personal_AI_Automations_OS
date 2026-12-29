@@ -59,14 +59,14 @@ No tracked files were modified during this audit.
 
 | Capability | Status | Evidence and conclusion |
 |---|---|---|
-| Built-in task lifecycle | **Working** | `src/paa/agents/orchestrator.py:582` hosts the run; since P1.2 the strategy is `BuiltinPlanExecuteCritique` (`src/paa/pipelines/builtin.py:802-1154`) over the frozen facade — hydrate → plan → policy → execute/critique/retry → commit. |
-| Runtime composition | **Working** | `src/paa/runtime.py:549-2102` wires the built-in runtime; since the 2026-11-28 round, the core runtime selects pipelines itself (`Runtime.submit(pipeline=...)`, `src/paa/runtime.py:857`) and `builtin.manager` composes registered workers through the shared host-runner table (`src/paa/pipelines/compose.py:832`). |
-| Planner/worker/policy/critic chain | **Working** | `src/paa/pipelines/builtin.py:802-1154`; tests in `tests/agents/test_orchestrator.py:105-1372` cover ordering, policy blocking, retry, gates, and resumed steps. |
+| Built-in task lifecycle | **Working** | `src/paa/agents/orchestrator.py:750` hosts the run; since P1.2 the strategy is `BuiltinPlanExecuteCritique` (`src/paa/pipelines/builtin.py:802-1154`) over the frozen facade — hydrate → plan → policy → execute/critique/retry → commit. |
+| Runtime composition | **Working** | `src/paa/runtime.py:549-2102` wires the built-in runtime; since the 2026-11-28 round, the core runtime selects pipelines itself (`Runtime.submit(pipeline=...)`, `src/paa/runtime.py:882`) and `builtin.manager` composes registered workers through the shared host-runner table (`src/paa/pipelines/compose.py:832`). |
+| Planner/worker/policy/critic chain | **Working** | `src/paa/pipelines/builtin.py:802-1154`; tests in `tests/agents/test_orchestrator.py:108-1375` cover ordering, policy blocking, retry, gates, and resumed steps. |
 | Deterministic permissions and risk checks | **Working** | `src/paa/agents/policy.py:123-184`; policy is model-independent and covers permissions, lockdown/network, irreversible operations, protected paths, operator rules, and anti-goals. |
 | Worker sandbox and validation | **Working on the built-in path** | `src/paa/runtime.py:2028-2040` composes `CriticValidatorAdapter`, `DeterministicValidationEngine`, sandbox, and `WorkerCell`. |
 | Append-only ledger | **Working** | `src/paa/ledger/store.py:102-166` performs idempotency, state versioning, hash chaining, event insertion, and head projection atomically. |
 | Replay and recovery | **Working for ledger-aware orchestrator tasks** | `src/paa/ledger/recovery.py:1068-1124` and `src/paa/ledger/recovery.py:1142-1342`; `tests/ledger/test_recovery.py:71-431` covers recovery, idempotence, gates, drift rollback, and process death. |
-| Delegation/recursion protection | **Working** | `src/paa/agents/base.py` and orchestrator delegation mediation around `src/paa/agents/orchestrator.py:577`. |
+| Delegation/recursion protection | **Working** | `src/paa/agents/base.py` and orchestrator delegation mediation around `src/paa/agents/orchestrator.py:745`. |
 | Independent model/tool loop | **Working, but isolated** | `src/paa/coder/loop.py:161-748`; `_handle_call()` at `src/paa/coder/loop.py:298-457` provides tool gating, hooks, denial, and max-step bounds. `tests/coder/test_loop.py:53-215` exercises these. |
 | Coder harness composition | **Partial** | `src/paa/coder/agent.py:115-248` composes a runtime, router-backed model, runtime tools, permissions, hooks, and session, but it is a separate front end rather than an interchangeable runtime pipeline. |
 | Coder loop ledger integration | **Unsupported** | `src/paa/coder/loop.py:149-205` records to `Session` (`user`, `assistant`, `tool_call`, `tool_result`), not `LedgerEvent`, task projections, workspace checkpoints, or `RecoveryEngine`. |

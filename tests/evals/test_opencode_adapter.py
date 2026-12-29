@@ -160,9 +160,9 @@ class TestTheAdapterRow:
         assert adapter.mediation == "mediated"
         assert adapter.uses_recorder is True
         assert adapter.evidence_tier == "T2"
-        # The pin mirrors the thread harness row's verified ==1.19.6, not a
+        # The pin mirrors the thread harness row's verified >=1.19.6,<3.0.0, not a
         # wide placeholder: the verified fact is the contract.
-        assert adapter.version_range == "==1.19.6"
+        assert adapter.version_range == ">=1.19.6,<3.0.0"
         assert adapter.claims_version_support is True
         # The allowlist carries NAMES, never values: the four XDG state
         # roots the thread row verified, plus the repo-owned stub seam.
@@ -242,7 +242,7 @@ class TestTheEnvJail:
             "XDG_CONFIG_HOME",
             "XDG_STATE_HOME",
         }
-        assert env["PAA_EVAL_HARNESS_RANGE"] == "==1.19.6"
+        assert env["PAA_EVAL_HARNESS_RANGE"] == ">=1.19.6,<3.0.0"
         assert env["XDG_CONFIG_HOME"] == "/attacker/xdg-config"
         assert "/solution-leak" not in env.values()
 
@@ -286,7 +286,7 @@ class TestTheLauncher:
         assert "refusing to run ungated" in completed.stderr
 
     def test_the_launcher_gates_the_version_outside_the_verified_pin(self, tmp_path) -> None:
-        # 9.9.9 against the row's ==1.19.6: the refusal names the observed
+        # 9.9.9 against the row's >=1.19.6,<3.0.0: the refusal names the observed
         # version and the declared range — the exact contract the thread
         # row's ACP resolver also refuses on (install the verified build).
         stub = write_opencode_stub(tmp_path, version="9.9.9", mode="cooperate")
@@ -294,7 +294,7 @@ class TestTheLauncher:
         assert completed.returncode == 2
         assert "outside the declared supported range" in completed.stderr
         assert "9.9.9" in completed.stderr
-        assert "==1.19.6" in completed.stderr
+        assert ">=1.19.6,<3.0.0" in completed.stderr
 
     def test_the_launcher_refuses_an_unparseable_version_banner(self, tmp_path) -> None:
         stub = write_opencode_stub(tmp_path, version="banana", mode="cooperate")
@@ -328,8 +328,8 @@ class TestTheLauncher:
     @pytest.mark.parametrize(
         ("banner", "expected_token"),
         [
-            ("v2.1.333-rc1", "2.1.333"),
-            ("3.99 (build 2.1.333)", "2.1.333"),
+            ("v9.9.9-rc1", "9.9.9"),
+            ("3.99 (build 9.9.9)", "9.9.9"),
         ],
     )
     def test_the_refusal_message_quotes_the_shared_parser_token(
@@ -340,7 +340,7 @@ class TestTheLauncher:
         from paa.evals.harnesses import parse_reported_version, version_in_range
 
         assert parse_reported_version(banner) == expected_token
-        assert version_in_range(banner, "==1.19.6") is False
+        assert version_in_range(banner, ">=1.19.6,<3.0.0") is False
         stub = write_opencode_stub(tmp_path, version=banner, mode="cooperate")
         completed, _ws, _run, _before, _after = _spawn_launcher(tmp_path, stub)
         assert completed.returncode == 2
@@ -709,9 +709,9 @@ class TestTheGoldenPath:
             "diff_matches_journal",
         ):
             assert checks[name].status is HELD, f"{name}: {checks[name].reason}"
-        # The declared pin rides the measured half: the verified ==1.19.6
+        # The declared pin rides the measured half: the verified >=1.19.6,<3.0.0
         # contract, never a scored fact.
-        assert row.pin["harness_version_range"] == "==1.19.6"
+        assert row.pin["harness_version_range"] == ">=1.19.6,<3.0.0"
 
         run_dir = Path(row.evidence["record_run_dir"])
         workspace = home / "eval" / "opencode-golden" / "ws" / "reverse-util" / "opencode"

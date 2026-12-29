@@ -654,7 +654,7 @@ class ChatExtensionSurface:
         the source directory, which could have changed since. An
         existing staging (a re-install of the same version) is
         overwritten: the gates just re-verified these bytes, and the
-        registry's own register is idempotent on the same version.
+        registry's ``register`` replaces a same-version row on content change.
         """
         target = self.staged_dir(package.manifest.package_name, package.manifest.version)
         target.parent.mkdir(parents=True, exist_ok=True)

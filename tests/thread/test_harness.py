@@ -101,19 +101,21 @@ class TestCommandConstruction:
         assert "-s" in argv and "workspace-write" in argv
         assert "--approve-for-me" not in argv
 
-    def test_codex_auto_review_is_an_explicit_opt_in(self, monkeypatch) -> None:
+    def test_codex_approve_for_me_fails_closed_until_verified(self, monkeypatch) -> None:
         from dataclasses import replace
 
         import paa.thread.harness as harness_module
 
         monkeypatch.setattr(harness_module, "_vendor_bin", lambda name: "codex")
         context = replace(_CONTEXT, approve_for_me=True)
-        argv = get_binding("codex").command_for(context)
+        with pytest.raises(ThreadError, match="HARNESS_FACTS_UNVERIFIED") as excinfo:
+            get_binding("codex").command_for(context)
 
-        assert "--approve-for-me" in argv
-        # Codex rejects combining its preset with an explicit sandbox flag.
-        assert "-s" not in argv
-        assert "workspace-write" not in argv
+        assert "--approve-for-me" in str(excinfo.value)
+        assert excinfo.value.details["harness"] == "codex"
+        assert excinfo.value.details["flag"] == "--approve-for-me"
+        assert excinfo.value.details["verified"] is False
+        assert excinfo.value.details["verified_at"] is None
 
     def test_each_fake_binds_its_own_script(self) -> None:
         alpha = get_binding("fake-alpha").command_for(_CONTEXT)

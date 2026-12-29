@@ -109,6 +109,7 @@ __all__ = [
     "METHOD_NOT_FOUND",
     "METHOD_REQUEST_PERMISSION",
     "METHOD_SESSION_CANCEL",
+    "METHOD_SESSION_LOAD",
     "METHOD_SESSION_NEW",
     "METHOD_SESSION_PROMPT",
     "NOTIFY_SESSION_UPDATE",
@@ -145,6 +146,7 @@ AGENT_VERSION: Final = __version__
 # -- methods (client → agent) ----------------------------------------------
 
 METHOD_INITIALIZE: Final = "initialize"
+METHOD_SESSION_LOAD: Final = "session/load"
 METHOD_SESSION_NEW: Final = "session/new"
 METHOD_SESSION_PROMPT: Final = "session/prompt"
 

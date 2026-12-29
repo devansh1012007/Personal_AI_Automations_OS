@@ -40,9 +40,16 @@ import structlog
 from paa.models.base import redact
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Sequence
     from datetime import datetime
 
+    from paa.ambient import (
+        ChannelAdapter,
+        IntakePolicy,
+        RuleMatcher,
+        SendResult,
+        TelegramAdapter,
+    )
     from paa.context.allocator import AllocationResult
     from paa.memory.creator import MemoryCreator
     from paa.memory.curator import CurationPhase, CurationReport
@@ -73,6 +80,11 @@ class Daemon:
         maintenance_interval: float = 6 * 3600.0,
         reflection_poll_interval: float = 3600.0,
         allocation_interval: float = 60.0,
+        ambient_interval: float = 30.0,
+        ambient_adapters: Sequence[ChannelAdapter] | None = None,
+        ambient_rule_matcher: RuleMatcher | None = None,
+        ambient_policy: IntakePolicy | None = None,
+        telegram_adapter: TelegramAdapter | None = None,
         claim_batch: int = 4,
     ) -> None:
         self._rt = runtime
@@ -86,6 +98,15 @@ class Daemon:
         # without it — so a minute-scale cadence costs nothing and a hot
         # 1 Hz claim over an operator-fed queue would wake the loop needlessly.
         self._allocation_interval = allocation_interval
+        self._ambient_interval = ambient_interval
+        self._telegram_adapter = telegram_adapter
+        self._ambient_adapters: tuple[ChannelAdapter, ...] | None = (
+            tuple(ambient_adapters) if ambient_adapters is not None else None
+        )
+        self._ambient_rule_matcher: RuleMatcher | None = ambient_rule_matcher
+        self._ambient_policy: IntakePolicy | None = ambient_policy
+        self._next_digest_at: datetime | None = None
+        self._last_digest_at: datetime | None = None
         self._claim_batch = claim_batch
         # PLAN:integration-fix:P013: serialises the curator prune tick
         # (maintenance loop) against the weekly reflection pass (reflection
@@ -115,8 +136,9 @@ class Daemon:
             asyncio.create_task(self._supervise("maintenance", self._maintenance_loop)),
             asyncio.create_task(self._supervise("reflection", self._reflection_loop)),
             asyncio.create_task(self._supervise("allocation", self._allocation_loop)),
+            asyncio.create_task(self._supervise("ambient", self._ambient_loop)),
         ]
-        log.info("daemon.started", loops=len(self._tasks))
+        log.info("daemon.started", loops=len(self._tasks), cleanup=_SCRATCH_CLEANUP_NOTE)
 
     async def stop(self) -> None:
         """Signal shutdown and wait for the loops to drain."""
@@ -385,6 +407,159 @@ class Daemon:
             nacked=result.nacked,
         )
         return result
+
+    async def _ambient_loop(self) -> None:
+        # ADR-0061 / issue #425 — the ambient intake loop, supervised like
+        # allocation. Gated by ``AmbientSettings.enabled`` (default ``False``),
+        # so a disabled deployment pays one early-return per interval without
+        # polling any adapter, journaling, or touching the network.
+        while not self._stop.is_set():
+            try:
+                await self._run_ambient_tick()
+            except Exception as exc:
+                log.error("daemon.ambient_failed", error=redact(str(exc)))
+            await self._sleep(self._ambient_interval)
+
+    def _resolved_ambient_adapters(self) -> tuple[ChannelAdapter, ...]:
+        """Return injected adapters or construct the default Telegram + Schedule pair."""
+        if self._ambient_adapters is not None:
+            return self._ambient_adapters
+        from paa.ambient import ScheduleAdapter
+
+        tg = self._telegram_adapter or _default_telegram_adapter(self._rt.settings.ambient)
+        self._telegram_adapter = tg
+        self._ambient_adapters = (tg, ScheduleAdapter())
+        return self._ambient_adapters
+
+    async def _send_ambient_notification(self, message: str) -> SendResult:
+        """Route one outbound ambient message through the Telegram adapter."""
+        from paa.ambient import TRANSPORT_ERROR, SendResult, TelegramAdapter
+
+        adapter = self._telegram_adapter
+        if adapter is None:
+            for candidate in self._resolved_ambient_adapters():
+                if isinstance(candidate, TelegramAdapter):
+                    adapter = candidate
+                    break
+        if adapter is None:
+            adapter = _default_telegram_adapter(self._rt.settings.ambient)
+        try:
+            result = await asyncio.to_thread(adapter.send, message)
+        except Exception as exc:
+            log.warning("daemon.ambient_notification_failed", error=redact(str(exc)))
+            return SendResult(delivered=False, reason=TRANSPORT_ERROR)
+        if result.delivered:
+            log.info("daemon.ambient_notification_sent")
+        else:
+            log.info("daemon.ambient_notification_refused", reason=result.reason)
+        return result
+
+    async def _run_ambient_tick(self, *, now: datetime | None = None) -> int:
+        """Poll adapters, journal decisions, push eligible cases, and fold digests.
+
+        Returns the number of triggers processed in this tick. While
+        ``AmbientSettings.enabled`` is ``False``, returns ``0`` without polling
+        any adapter, appending to the ledger, or sending any notification.
+        """
+        settings = self._rt.settings.ambient
+        if not settings.enabled:
+            return 0
+
+        from datetime import UTC, datetime
+
+        from paa.ambient import (
+            CHANNEL_UNCONFIGURED,
+            DECISION_TASK_CREATED,
+            IntakePolicy,
+            StaticRuleMatcher,
+            build_digest,
+            evaluate,
+            next_digest_run,
+            should_push,
+        )
+        from paa.core.types import EventType
+        from paa.ledger.events import LedgerEvent
+
+        when = now if now is not None else datetime.now(UTC)
+        matcher = (
+            self._ambient_rule_matcher
+            if self._ambient_rule_matcher is not None
+            else StaticRuleMatcher()
+        )
+        policy = (
+            self._ambient_policy
+            if self._ambient_policy is not None
+            else IntakePolicy()
+        )
+        processed = 0
+        for adapter in self._resolved_ambient_adapters():
+            try:
+                triggers = await asyncio.to_thread(adapter.poll)
+            except Exception as exc:
+                log.warning(
+                    "daemon.ambient_poll_failed",
+                    channel=adapter.channel,
+                    error=redact(str(exc)),
+                )
+                continue
+            for payload in triggers:
+                decision = evaluate(payload, settings, matcher, policy, now=when)
+                cid = _trigger_lineage(payload.trigger_id)
+                received = await self._rt.ledger.append(
+                    LedgerEvent.create(
+                        cid,
+                        EventType.TRIGGER_RECEIVED,
+                        payload=payload.to_received().to_payload(),
+                        attempt=0,
+                        discriminator=f"trigger:{payload.trigger_id}:received",
+                    )
+                )
+                await self._rt.ledger.append(
+                    LedgerEvent.create(
+                        cid,
+                        EventType.ELIGIBILITY_DECIDED,
+                        payload=decision.to_event_payload().to_payload(),
+                        attempt=0,
+                        discriminator=f"trigger:{payload.trigger_id}:decided",
+                        causation_id=received.event_id,
+                    )
+                )
+                processed += 1
+                if (
+                    decision.decision == DECISION_TASK_CREATED
+                    and decision.requires_approval
+                    and should_push("needs_approval", settings, now=when)
+                ):
+                    await self._send_ambient_notification(
+                        f"PAA approval required: {payload.trigger_id} "
+                        f"({decision.mandate_template_ref})"
+                    )
+
+        if settings.digest_times:
+            if self._next_digest_at is None:
+                self._next_digest_at = next_digest_run(settings, when)
+                self._last_digest_at = when
+            elif when >= self._next_digest_at:
+                since = self._last_digest_at or datetime.min.replace(tzinfo=UTC)
+                rows = await self._rt.ledger.events_since(
+                    since,
+                    event_types=(
+                        EventType.TRIGGER_RECEIVED,
+                        EventType.ELIGIBILITY_DECIDED,
+                    ),
+                )
+                parsed = [
+                    item
+                    for row in rows
+                    if (item := _parse_ambient_event(row)) is not None
+                ]
+                digest = build_digest(parsed, generated_at=when)
+                result = await self._send_ambient_notification(_format_digest(digest))
+                if result.delivered or result.reason == CHANNEL_UNCONFIGURED:
+                    self._last_digest_at = when
+                    self._next_digest_at = next_digest_run(settings, when)
+
+        return processed
 
     def _reflection_delay_seconds(self, *, now: datetime | None = None) -> float:
         """How long the reflection loop sleeps before its next check.
@@ -678,3 +853,108 @@ class Daemon:
             )
         log.info("daemon.curation_completed", dry_run=dry_run, **report.summary())
         return report
+
+
+#: Fixed uuid5 namespace for deterministic ambient trigger lineages (ADR-0061
+#: / ADR-0008): redelivering the same ``trigger_id`` after a restart derives
+#: the exact same lineage and idempotency keys.
+_TRIGGER_NAMESPACE_STR = "58d29a7e-6d31-4f8b-9a44-1b0c5d3e9f20"
+
+
+def _trigger_lineage(trigger_id: str) -> Any:
+    """Return the deterministic ledger correlation id for ``trigger_id``."""
+    import uuid
+
+    return uuid.uuid5(uuid.UUID(_TRIGGER_NAMESPACE_STR), trigger_id)
+
+
+def _parse_ambient_event(event: Any) -> Any:
+    """Convert a journaled ledger row into the typed payload ``build_digest`` folds."""
+    from datetime import datetime
+
+    from paa.core.types import (
+        EligibilityDecidedPayload,
+        EventType,
+        TriggerReceivedPayload,
+    )
+
+    p = event.payload
+    if event.event_type is EventType.TRIGGER_RECEIVED:
+        return TriggerReceivedPayload(
+            trigger_id=str(p["trigger_id"]),
+            channel=str(p["channel"]),
+            sender=str(p["sender"]),
+            sender_known=bool(p["sender_known"]),
+            content_digest=str(p["content_digest"]),
+            content_preview=str(p["content_preview"]),
+            received_at=datetime.fromisoformat(str(p["received_at"])),
+            untrusted_source=bool(p["untrusted_source"]),
+            v=int(p["v"]),
+        )
+    if event.event_type is EventType.ELIGIBILITY_DECIDED:
+        mandate_id = p.get("mandate_id")
+        reason = p.get("reason")
+        return EligibilityDecidedPayload(
+            trigger_id=str(p["trigger_id"]),
+            decision=str(p["decision"]),
+            reason=str(reason) if reason is not None else None,
+            decided_at=datetime.fromisoformat(str(p["decided_at"])),
+            mandate_id=str(mandate_id) if mandate_id is not None else None,
+            requires_approval=bool(p["requires_approval"]),
+            v=int(p["v"]),
+        )
+    return None
+
+
+def _format_digest(digest: Any) -> str:
+    """Render an ambient :class:`Digest` into plain operator briefing text."""
+    lines = [
+        f"PAA Ambient Digest ({digest.generated_at.isoformat()})",
+        (
+            f"created={len(digest.created)} refused={len(digest.refused)} "
+            f"pending_approvals={len(digest.pending_approvals)} "
+            f"undecided={len(digest.undecided)}"
+        ),
+    ]
+    for entry in digest.refused:
+        lines.append(
+            f"- refused {entry.trigger_id} ({entry.channel}/{entry.sender}): "
+            f"{entry.decision} ({entry.reason or 'unspecified'})"
+        )
+    for created in digest.created:
+        marker = " [approval required]" if created in digest.pending_approvals else ""
+        lines.append(f"- created {created.trigger_id} -> {created.mandate_id}{marker}")
+    for unknown in digest.undecided:
+        lines.append(f"- undecided {unknown.trigger_id}")
+    return "\n".join(lines)
+
+
+def _default_telegram_adapter(settings: Any) -> TelegramAdapter:
+    """Build the default Telegram adapter; unconfigured means no transport."""
+    from paa.ambient import HttpxTelegramTransport, TelegramAdapter
+
+    tg = settings.telegram
+    transport = (
+        HttpxTelegramTransport(bot_token=tg.bot_token)
+        if settings.enabled and tg.bot_token
+        else None
+    )
+    return TelegramAdapter(tg, transport=transport)
+#: The scratch-cleanup posture the daemon states once, at every startup
+#: (issue #412): undeclared-workspace tasks run in per-lineage scratch
+#: dirs, each removed when its lineage's run ends (the worker's
+#: ``release_scratch``, called from the orchestrator's lineage discard)
+#: and LRU-capped inside the worker — so platform /tmp cleanup is the
+#: *fallback*, for a dir leaked by a crash between allocation and
+#: release, not the owner of the lifecycle. It rides the ``started`` event
+#: as a field rather than a second log line — one line swapped for one
+#: line shifts nothing — and it is defined here, at the file's tail,
+#: beside nothing a doc cites, because daemon.py is cited by line number
+#: over a hundred times and an insertion above this point silently
+#: renumbers those citations — the same discipline the orchestrator's
+#: dispatch tail follows.
+_SCRATCH_CLEANUP_NOTE = (
+    "per-task scratch dirs are removed when their lineage's run ends and "
+    "LRU-capped in the worker; platform /tmp cleanup is the fallback for "
+    "a dir leaked by a crash between allocation and release"
+)

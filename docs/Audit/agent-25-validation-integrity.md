@@ -65,12 +65,12 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
    `ValidationArtifact` with `source_files`, `patch`, `payload(+schema)`,
    `workspace_path=settings.storage.workspace_root` — and **never** sets `run_tests` or
    `expected_manifest_hash`; `DeterministicValidationEngine()` is constructed with no sandbox
-   (`runtime.py:1686`), so `test_runner` is `None`. The wired gate therefore runs at most
+   (`runtime.py:1717`), so `test_runner` is `None`. The wired gate therefore runs at most
    schema → AST → patch. Check order and short-circuit semantics verified
    (`src/paa/validation/engine.py:228-259`); empty-artifact → FAIL verified (`src/paa/validation/engine.py:263-264`).
 2. **Critic consumption** (`reasoning.py:310-321 _deterministic`): catches any engine exception
    and fails closed (`FAIL_REJECT_RETRY`); model verdict can only downgrade (order verified at
-   `reasoning.py:225-237`).
+   `reasoning.py:253-265`).
 3. **Execute → critique → commit ordering** (`pipelines/builtin.py:806-914`): the worker applies
    patches to the real workspace *during* execution via the coder write tools
    (`src/paa/coder/fs_write_tools.py:723-774 _execute`: dry_run → jail → apply); the critic validates the
@@ -434,7 +434,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Expected: hostile input becomes a finding, never an exception (the package's own
   contract, `validation/__init__.py:1-12`).
 - Actual: in the wired path `CriticReviewer._deterministic` catches it and fails closed
-  (reasoning.py:313-317), so the gate is safe but the taxonomy degrades to a bare
+  (reasoning.py:343-347), so the gate is safe but the taxonomy degrades to a bare
   "validation_engine: maximum recursion depth exceeded" finding; direct callers of
   `engine.validate` (raise_for_verdict consumers) get a crash instead of a verdict.
 - Impact: fail-closed DoS of validation; inconsistent with the module's "findings, not
@@ -582,8 +582,8 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
 - Confidence: confirmed
 - Category: security (fail-open posture)
 - Component: runtime
-- Location: src/paa/runtime.py:1649-1650 (`except Exception: log.warning("runtime.validator_unavailable")`
-  — the critic then runs with `validation_engine=None`; reasoning.py:280-281 treats a None
+- Location: src/paa/runtime.py:1635-1636 (`except Exception: log.warning("runtime.validator_unavailable")`
+  — the critic then runs with `validation_engine=None`; reasoning.py:310-311 treats a None
   validator as "pass deterministic stage")
 - Root cause: import/construction failure of first-party validation code is absorbed as a
   warning instead of a refusal.
@@ -753,7 +753,7 @@ test_test_runner.py (352), test_workspace.py (378), tests/coder/test_git_integri
    sequential; multi-session/multi-agent sharing of one workspace was out of my depth.
 3. **`sandbox/base.py` full contract** (spawn-failure paths that raise `SandboxError`
    through `engine._check_tests`) — I read the result model, not every backend; the fail-
-   closed catch at reasoning.py:313-317 contains the risk, but a dedicated test is missing.
+   closed catch at reasoning.py:343-347 contains the risk, but a dedicated test is missing.
 4. **`paa.observe.bundle.snapshot_manifest`** used by the verifier's workspace door
    (verify.py:999) — its excludes/symlink policy vs `WorkspaceSnapshot.capture` may differ;
    a cross-agent question for the observe owner.

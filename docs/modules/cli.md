@@ -49,7 +49,7 @@ the command is inherently long-running):
 
 All one-shot commands use `_build_runtime(run_recovery=False)` (`cli/main.py:133`) —
 recovery is opt-in per command (an operator decision, `coder/agent.py:139`);
-`serve` also does not run recovery at build (daemon does it at start, `daemon.py:100`).
+`serve` also does not run recovery at build (daemon does it at start, `daemon.py:121`).
 
 ### `paa agent` (`coder.py`)
 `--mode ask|plan|accept_edits|bypass`, `--yes` (auto-approve), `--max-steps`,
@@ -86,7 +86,7 @@ and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 
 - `submit` default `run=True` (`cli/main.py:161`).
 - `serve` binds loopback only; `api_host` validator enforced at `Settings`
-  construction (`config.py:1507`).
+  construction (`config.py:1607`).
 - Every command closes the `Runtime` in `finally` (`cli/main.py:267`, `:280`, etc.).
 
 ## Failure behavior
@@ -178,17 +178,18 @@ same explicit `task_completion` status and explanation. Inspect the workspace
 and segment evidence before treating the requested work as complete.
 
 For Codex segments, `paa thread run --approve-for-me` (or the same option on
-`paa thread swap`) opts into the Codex approval-review preset: the argv passes
-`--approve-for-me` and drops the explicit `-s workspace-write` argument, since
-the preset itself is the sandbox-and-approval posture. It is deliberately
-opt-in, is Codex-only, does not enable PAA mediation of Codex's native tools,
-and does not raise the binding's T1 evidence cap. Without it, PAA passes the
-explicit workspace-write sandbox argument the 2026-12-18 probe verified.
-Honesty note (ADR-0060): the preset flag's presence in the pinned codex-cli
-0.179.0 help is pending re-verification — the binding row's fact comment
-carries the dated record. The opt-in itself is a recorded fact on the evidence
-chain: the segment's `THREAD_SEGMENT_STARTED` row carries an additive
-`approve_for_me` key and the thread record's segment is stamped with it.
+`paa thread swap`) is Codex-only and currently **fails closed** with
+`HARNESS_FACTS_UNVERIFIED` until the `--approve-for-me` flag is re-probed
+against an installed `codex-cli 0.179.0` (`codex exec --help`). Neither the
+2026-12-23 environment nor the 2026-12-28 environment had a `codex` binary on
+PATH, so `_codex_argv` rejects `approve_for_me=True` instead of emitting an
+unverified flag under a `verified=True` row. It does not enable PAA mediation
+of Codex's native tools and does not raise the binding's T1 evidence cap.
+Without it, PAA passes the explicit `-s workspace-write` sandbox argument that
+the 2026-12-18 probe verified. The opt-in itself remains recorded on the
+evidence chain when enabled in test stubs or future verified runs: the
+segment's `THREAD_SEGMENT_STARTED` row carries an additive `approve_for_me`
+key and the thread record's segment is stamped with it.
 
 ### Task counts and audit history
 

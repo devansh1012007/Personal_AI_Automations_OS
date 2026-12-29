@@ -98,6 +98,11 @@ class _FakeRecorder:
         self._bundle = bundle
         self.calls: list[dict[str, Any]] = []
 
+    def run_dir_for(self, run_id: str) -> Path:
+        # The seam allocates the run dir before launch (#415) and asks the
+        # recorder where — the same contract RecorderCore honours.
+        return self._tmp / "record" / run_id
+
     async def record(
         self,
         command: Any,
@@ -108,6 +113,8 @@ class _FakeRecorder:
         child_env: dict[str, str],
         attest: bool,
         quiet: bool,
+        run_id: str | None = None,
+        goal: str | None = None,
     ) -> Any:
         self.calls.append(
             {
@@ -118,9 +125,11 @@ class _FakeRecorder:
                 "child_env": dict(child_env),
                 "attest": attest,
                 "quiet": quiet,
+                "run_id": run_id,
+                "goal": goal,
             }
         )
-        run_dir = self._tmp / "record" / "fake-run"
+        run_dir = self.run_dir_for(run_id or "fake-run")
         run_dir.mkdir(parents=True, exist_ok=True)
         observe = run_dir / "observe-bundle.json"
         if self._bundle:
@@ -242,9 +251,15 @@ class TestTierHonesty:
         result = await adapter.invoke(_ctx(tmp_path))
 
         assert result.evidence_tier_achieved == "T3"
-        assert result.record_run_dir == str(tmp_path / "record" / "fake-run")
+        # The seam allocates a fresh run id per launch (#415) and the recorder
+        # records under exactly that id: the cited dir is the one the
+        # recorder was asked for, and the digest is that bundle's bytes.
+        assert recorder.calls[-1]["run_id"] is not None
+        assert result.record_run_dir == str(
+            recorder.run_dir_for(recorder.calls[-1]["run_id"])
+        )
         assert result.record_bundle_digest == hashlib.sha256(
-            (tmp_path / "record" / "fake-run" / "observe-bundle.json").read_bytes()
+            (Path(result.record_run_dir) / "observe-bundle.json").read_bytes()
         ).hexdigest()
 
     async def test_a_t1_capped_row_through_the_same_seam_stays_t1(
@@ -299,11 +314,13 @@ class TestTierHonesty:
         adapter = CommandSubagentAdapter(
             sandbox=_FakeSandbox(), clock=SteppedClock(), recorder=recorder
         )
-        observe = tmp_path / "record" / "fake-run" / "observe-bundle.json"
+        # the run id is the seam's to choose (#415): vanish whichever
+        # observe bundle lands under this recorder's record root
+        record_root = tmp_path / "record"
         real_read_bytes = Path.read_bytes
 
         def _vanishing(self: Path) -> bytes:
-            if self == observe:
+            if self.name == "observe-bundle.json" and self.is_relative_to(record_root):
                 raise OSError("the observe bundle vanished before its read")
             return real_read_bytes(self)
 

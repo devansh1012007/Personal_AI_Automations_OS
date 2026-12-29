@@ -173,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
         "kind": "opencode integration evidence (issue #109)",
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "binary": bin_path,
-        "declared_version_range": "==1.19.6",
+        "declared_version_range": ">=1.19.6,<3.0.0",
         "tier": "T2 mediated for proxy-routed tool calls + T1 observations "
         "(the record-proxy door; the OPENCODE_CONFIG hand-off is an ASSUMED "
         "vendor fact this run is what verifies or corrects it)",
@@ -191,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
         "# OpenCode integration evidence (issue #109) — LIVE RUN",
         "",
         f"Binary: `{bin_path}`",
-        f"Declared range: `==1.19.6` · tier: {provenance['tier']}",
+        f"Declared range: `>=1.19.6,<3.0.0` · tier: {provenance['tier']}",
         "",
         f"**Boundary: {'CONFORMED' if ok else 'DID NOT CONFORM'}** — "
         f"{payload['summary']['rows']} rows, "

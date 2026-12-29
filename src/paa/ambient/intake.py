@@ -70,6 +70,7 @@ __all__ = [
     "StaticRuleMatcher",
     "TriggerPayload",
     "TriggerRule",
+    "build_rule_matcher",
     "content_digest_of",
     "content_preview_of",
     "evaluate",
@@ -310,6 +311,27 @@ class StaticRuleMatcher:
                 requires_approval=rule.requires_approval,
             )
         return None
+
+
+def build_rule_matcher(settings: AmbientSettings) -> StaticRuleMatcher:
+    """Build a :class:`StaticRuleMatcher` from ``settings.rules``.
+
+    Preserves the ADR-0061 §6 nothing-runs-until-config-row posture: an
+    empty ``settings.rules`` tuple yields an empty matcher that refuses
+    every trigger with ``refused_no_matching_rule``.
+    """
+    return StaticRuleMatcher(
+        rules=tuple(
+            TriggerRule(
+                rule_id=row.rule_id,
+                channel=row.channel,
+                mandate_template_ref=row.mandate_template_ref,
+                sender=row.sender,
+                requires_approval=row.requires_approval,
+            )
+            for row in settings.rules
+        )
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -33,6 +33,13 @@ INVARIANTS (the lines this module holds at all costs):
    are env-var names only; :class:`Credential`, the store and the broker
    render redacted. Reading the plaintext requires the explicit, single
    call site the caller already owns: injecting the dict into a child env.
+6. **Two stored names never share an env key.** :func:`env_key` sanitises
+   punctuation, so ``stripe.key`` and ``stripe_key`` would release under
+   one variable and silently overwrite each other at the spawn site. A
+   name whose key an *other* stored name already holds is refused by
+   :meth:`CredentialStore.put` and :meth:`Broker.release` alike
+   (``CREDENTIAL_ENV_KEY_COLLISION``); the release-side check is the gate,
+   because a colliding pair can still reach disk by hand.
 """
 
 from __future__ import annotations
@@ -236,9 +243,10 @@ class CredentialStore:
         re-enforced on every overwrite, so a file an operator (or an
         accident) widened is tightened again by the next write.
 
-        Refuses with ``CREDENTIAL_ENV_KEY_COLLISION`` if a *different*
-        stored credential already maps to the same :func:`env_key`.
-        Overwriting the same ``name`` is permitted.
+        Refuses with ``CREDENTIAL_ENV_KEY_COLLISION`` if *another* stored
+        credential already maps to the same :func:`env_key`. Overwriting
+        the same ``name`` is permitted while no such other name is stored;
+        a colliding pair already on disk is resolved by deleting one of the pair.
         """
         _check_name(name)
         if not isinstance(value, str) or not value.strip():

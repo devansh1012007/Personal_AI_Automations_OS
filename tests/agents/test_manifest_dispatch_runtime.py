@@ -220,15 +220,50 @@ class TestMandateDerivedDispatch:
         ]
         assert len(assigned) == 1
         # The reservation was taken before launch (post-reservation view
-        # journaled) and the completion reconciled with unknown usage —
-        # the bound the child launched under is the charge. The default
-        # worker attests no usage (its int seam's 0 is the legacy
-        # under-count, typed `unavailable` — see the delegated-budget-
-        # settle suite), so the unknown-usage rule applies.
+        # journaled alongside the child's own reserved steps) and the
+        # completion reconciled with unknown usage — the bound the child
+        # launched under is the charge. The default worker attests no
+        # usage (its int seam's 0 is the legacy under-count, typed
+        # `unavailable` — see the delegated-budget-settle suite), so the
+        # unknown-usage rule applies.
         assert assigned[0].payload["budget_remaining_steps"] == 4
+        assert assigned[0].payload["reserved_steps"] == 1
         ledger_view = orchestrator._budget_ledgers[cid]
         assert ledger_view.committed == 1
         assert ledger_view.unknown_usage == 1
+        projection = await project(ledger, cid)
+        assert EventType.SUBAGENT_DISPATCH_ASSIGNED.value not in projection.unknown_events
+
+    async def test_the_assigned_row_journals_the_childs_own_reservation(
+        self, ledger: LedgerStore
+    ) -> None:
+        """The #409 pair, pinned: one child on a 10-step grant journals
+        remaining=9 *and* its own reserved_steps=1, so a journal reader
+        computes ``remaining = total - charged - active reserved`` from the
+        rows without guessing which meaning a bare number carried."""
+        mandate = _persisted_mandate(Scope(budget=10))
+        result, target, events, orchestrator, cid = await _invoke_with(
+            ledger, mandate
+        )
+        assert result.ok is True
+        assert target.calls == 1
+        assigned = [
+            event
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_ASSIGNED
+        ]
+        assert len(assigned) == 1
+        payload = assigned[0].payload
+        # 10 - the child's own 1-step take is what the remaining view
+        # journals; the pair, not the bare number, is the evidence.
+        assert payload["budget_remaining_steps"] == 9
+        assert payload["reserved_steps"] == 1
+        # The journal pair and the in-process ledger agree after the child
+        # ran: the unknown-usage settle charged the very step the row
+        # reserved, so 10 - 1 charged - 0 active is 9 either way.
+        ledger_view = orchestrator._budget_ledgers[cid]
+        assert ledger_view.remaining == 9
+        assert ledger_view.committed == 1
         projection = await project(ledger, cid)
         assert EventType.SUBAGENT_DISPATCH_ASSIGNED.value not in projection.unknown_events
 
@@ -319,7 +354,11 @@ class TestMandateDerivedDispatch:
         # The journal mirrors the obligations ("paa" for an internal row,
         # grant word or not) — never the absent word.
         assert payload["spend_enforcement"] == "paa"
+        # No budget was expressed, so no ledger exists and no reservation
+        # was taken: both budget keys are honest-absent, never a zero that
+        # would read as a spent grant.
         assert payload["budget_remaining_steps"] is None
+        assert payload["reserved_steps"] is None
 
     async def test_a_read_only_profile_narrows_the_delegated_domains(
         self, ledger: LedgerStore
@@ -491,7 +530,10 @@ class TestMandateDerivedDispatch:
         payload = assigned[0].payload
         assert payload["manifest_id"] == "worker"  # every legacy key unchanged
         assert payload["required_capabilities"] == ["refactor"]
+        # Unbudgeted lineage: both budget keys honest-absent together — no
+        # ledger exists, so no reservation was taken to journal.
         assert payload["budget_remaining_steps"] is None
+        assert payload["reserved_steps"] is None
         assert list(payload["delegated_write_domains"]) == []
         # The journal mirrors the obligations ("paa" for an internal row,
         # grant word or not) — never the absent word.
@@ -507,8 +549,9 @@ class TestConcurrentChildrenDrawOnOneGrant:
         self, ledger: LedgerStore
     ) -> None:
         """Exactly one child runs; the ASSIGNED payload carries the
-        post-reservation view (0 steps left of 1), and the loser is
-        refused BUDGET_EXCEEDED before it starts."""
+        post-reservation view (0 steps left of 1) with the child's own
+        reserved_steps=1 alongside it, and the loser is refused
+        BUDGET_EXCEEDED before it starts."""
 
         class _TwinCaller(Agent):
             can_delegate = True
@@ -544,7 +587,116 @@ class TestConcurrentChildrenDrawOnOneGrant:
         ]
         assert len(assigned) == 1
         assert assigned[0].payload["budget_remaining_steps"] == 0
+        # The losing twin's own take never existed: 0 remaining and the
+        # winner's 1 reserved is the whole grant, unambiguous.
+        assert assigned[0].payload["reserved_steps"] == 1
         assert refused.count("BUDGET_EXCEEDED") == 1
+
+    async def test_two_admitted_children_journal_their_own_reservations(
+        self, ledger: LedgerStore
+    ) -> None:
+        """Two children admitted on one 2-step grant journal the pair a
+        replay reader needs: each ASSIGNED row carries its own
+        reserved_steps, and the two remaining views (1, then 0) differ by
+        exactly the sibling's take — total - charged - active reserved is
+        computable from the rows in either journal order.
+
+        The target's manifest carries concurrency_cap=2 (the shipped
+        worker row is a cap-1 manifest, so a second concurrent child would
+        refuse CONCURRENCY_EXCEEDED before the budget row could exist).
+        """
+
+        class _Twin(Agent):
+            role = AgentRole.WORKER
+
+            def __init__(self) -> None:
+                super().__init__(name="twin")
+                self.calls = 0
+
+            async def handle(
+                self, message: AgentMessage, ctx: AgentContext
+            ) -> AgentResult[Any]:
+                self.calls += 1
+                return AgentResult.success({"ran": True})
+
+        twin = _Twin()
+        orchestrator = ChiefOrchestrator(
+            ledger,
+            permission_mode=PermissionMode.AUTO,
+        )
+        orchestrator.register(
+            twin,
+            manifest=SubagentManifest(
+                id="twin",
+                version="1",
+                capabilities=frozenset(),
+                harness_kind="internal",
+                mediation_mode="in-process",
+                evidence_tier="T2",
+                resume="ledger-replay",
+                write_scope=frozenset(),
+                env_allowlist=frozenset(),
+                known_bypass_paths=frozenset(),
+                expertise="labelled",
+                concurrency_cap=2,
+            ),
+        )
+        mandate = _persisted_mandate(Scope(budget=2))
+        request = TaskRequest(goal="two concurrent children")
+        request.mandate = mandate
+        correlation_id = await orchestrator.submit(request)
+        ctx = AgentContext(
+            correlation_id=correlation_id,
+            modality=ComplexityModality.STANDARD,
+            permission_mode=PermissionMode.AUTO,
+        )
+        first, second = await asyncio.gather(
+            orchestrator.mediate_delegation(
+                sender="test",
+                target="twin",
+                intent=MessageType.DELEGATION,
+                payload={},
+                ctx=ctx,
+            ),
+            orchestrator.mediate_delegation(
+                sender="test",
+                target="twin",
+                intent=MessageType.DELEGATION,
+                payload={},
+                ctx=ctx,
+            ),
+        )
+        assert first.ok is True
+        assert second.ok is True
+        assert twin.calls == 2
+        events = await ledger.read_correlation(correlation_id)
+        assigned = [
+            event
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_ASSIGNED
+        ]
+        refused = [
+            event.payload["reason"]
+            for event in events
+            if event.event_type is EventType.SUBAGENT_DISPATCH_REFUSED
+        ]
+        assert len(assigned) == 2
+        assert not refused
+        # Whichever child dispatched first, the pair of rows reads the
+        # same: each child's own reservation is 1, and the remaining view
+        # drops by exactly the sibling's take between the two rows.
+        pairs = sorted(
+            (row.payload["budget_remaining_steps"], row.payload["reserved_steps"])
+            for row in assigned
+        )
+        assert pairs == [(0, 1), (1, 1)]
+        # The in-process ledger agrees: both children settled, so the
+        # journal arithmetic (2 total - 2 charged - 0 active) holds.
+        ledger_view = orchestrator._budget_ledgers[correlation_id]
+        assert ledger_view.committed == 2
+        assert ledger_view.remaining == 0
+        projection = await project(ledger, correlation_id)
+        assert EventType.SUBAGENT_DISPATCH_ASSIGNED.value not in projection.unknown_events
 
 
 class TestTheFanOutBoundHoldsUnderConcurrency:

@@ -47,7 +47,6 @@ config), the vendor child's own exit status otherwise (a signal-mapped
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import signal
@@ -57,6 +56,7 @@ import time
 from pathlib import Path
 
 from paa.evals.harnesses import parse_reported_version, version_in_range
+from paa.recorder.core import opencode_mcp_config_json
 
 # ==== THE PROXY'S IMPORT ROOT — the one channel no reserved key governs ====
 #: This checkout's ``src``, derived from the launcher's own location
@@ -227,40 +227,25 @@ def _version_gate(bin_path: str, range_str: str) -> str | None:
 def _mcp_config_json(run_dir: str) -> str:
     """The MCP config pointing every tool call at the run's policy proxy.
 
-    The recorded_fake precedent's proxy stanza (``evals/harnesses/
-    recorded_fake.py``), in the vendor's own config shape: the proxy command
-    is this checkout's CLI under THIS interpreter, because the child PATH is
-    the sandbox's minimal three-dir PATH — and no import path rides the
-    child env: ``build_child_env`` refuses ``PYTHONPATH`` in ``spec.env``
-    (#338), so the grandchild's import root is named on its own command
-    line (``PROXY_BOOTSTRAP``), which puts this checkout's ``src`` ahead of
-    whatever tree THIS interpreter's install resolves. The interpreter's own
-    install cannot be trusted to be the scorer's tree: a shared venv's
-    editable install points at ONE checkout, and a git-worktree run would
-    score one tree while the grandchild imported another. The command carries
-    ``-u`` (issue #370): the proxy grandchild's stdout is the NDJSON
-    protocol stream the vendor reads frame by frame, so the interpreter must
-    not block-buffer a reply on it. The config carries NO secrets — only a
+Delegates to :func:`paa.recorder.core.opencode_mcp_config_json` so the
+    evals launcher and ``paa thread run --record`` build the proxy stanza in
+    one place — the recorded_fake precedent (``evals/harnesses/
+    recorded_fake.py``): the proxy command is this checkout's CLI under THIS
+    interpreter, because the child PATH is the sandbox's minimal three-dir
+    PATH — and no import path rides the child env: ``build_child_env``
+    refuses ``PYTHONPATH`` in ``spec.env`` (#338), so the grandchild's
+    import root is named on its own command line: this launcher hands its
+    ``PROXY_BOOTSTRAP`` (this checkout's ``src``, inserted first) to the
+    shared builder, which puts it ahead of whatever tree THIS interpreter's
+    install resolves. The interpreter's own install cannot be trusted to be
+    the scorer's tree: a shared venv's editable install points at ONE
+    checkout, and a git-worktree run would score one tree while the
+    grandchild imported another. The command carries ``-u`` (issue #370): the proxy grandchild's stdout is the
+    NDJSON protocol stream the vendor reads frame by frame, so the interpreter
+    must not block-buffer a reply on it. The config carries NO secrets — only a
     command and argv — and lands in the run dir, never the workspace.
     """
-    config = {
-        "mcp": {
-            "paa-record": {
-                "command": [
-                    sys.executable,
-                    "-u",
-                    "-c",
-                    PROXY_BOOTSTRAP,
-                    "record",
-                    "proxy",
-                    "--run-dir",
-                    run_dir,
-                ],
-                "enabled": True,
-            }
-        }
-    }
-    return json.dumps(config, indent=2)
+    return opencode_mcp_config_json(run_dir, bootstrap=PROXY_BOOTSTRAP)
 
 
 def _write_mcp_config(run_dir: str) -> tuple[str, None] | tuple[None, str]:

@@ -81,7 +81,7 @@ Everything else in this document is plumbing around those two.
 | gVisor container hardening | **already good** | `--read-only`, `--tmpfs /tmp`, `--memory`+`--memory-swap`, `--cpus`, `--pids-limit`, `--cap-drop ALL`, `--security-opt no-new-privileges`, `--network none` |
 | `runsc` on this host | **installed and registered** | `/usr/local/bin/runsc` → `runsc version release-20261012.0` (official release, checksum-verified); `/etc/docker/daemon.json` registers `runsc` for the worker containers with no `--host-uds` flag, and `runsc-uds` (`--host-uds=open`) for a daemon put back under gVisor (see §3.14.1). |
 | Docker daemon | **works, `runsc` and `runc`** | `docker info --format '{{json .Runtimes}}'` lists `runsc`; the runtime reports `VM` only when it is confirmed present, else `NAMESPACE`. |
-| The worker image `paa/base_worker:v4.1` | **built in Phase 0** | `deploy/worker/Dockerfile` — the image `DockerSandbox` launches for a plan step. It never existed before: it was a *string* in `src/paa/sandbox/docker_backend.py:104`, `src/paa/ledger/events.py:224` and the two SQL schemas, with no Dockerfile behind it. |
+| The worker image `paa/base_worker:v4.1` | **built in Phase 0** | `deploy/worker/Dockerfile` — the image `DockerSandbox` launches for a plan step. It never existed before: it was a *string* in `src/paa/sandbox/docker_backend.py:116`, `src/paa/ledger/events.py:224` and the two SQL schemas, with no Dockerfile behind it. |
 | The toolbox image `paa/toolbox:v1` | **built in Phase 0** | `deploy/toolbox/Dockerfile` — the image MCP servers and plugin commands run in. Carries Node 24, because most published MCP servers are npm packages started with `npx`. |
 | The `paa` daemon image | **can launch containers as of Phase 0** | the Docker client is installed (Docker's official static build, pinned by SHA-256), `/var/run/docker.sock` is mounted, and the socket's GID is added to the container user via `group_add` + `DOCKER_GID`. |
 | Skill registry (DB-backed, reliability, permissions) | **implemented and wired** | `src/paa/skills/{registry,usa}.py` — constructed by the chat extension surface (`src/paa/chat/extensions.py:481`) and read by the chat TUI's skill panel (`src/paa/tui/chat/console.py:359`); every dispatch goes through `UnifiedSkillAdapter` (`src/paa/chat/extensions.py:1228`), whose `mcp_server` arm builds `McpServerAdapter` through the adapter registry (`src/paa/chat/extensions.py:1212`) |
@@ -107,7 +107,7 @@ Everything else in this document is plumbing around those two.
    implements `open()` (`PROCESS`), and Docker/WSL/dry-run refuse.
 2. **The `Sandbox` ABC could not express a conversation.** `run()` returns a *total* outcome
    (`SandboxResult`) and closes stdin (`stdin=asyncio.subprocess.DEVNULL` in the Docker
-   backend, `src/paa/sandbox/docker_backend.py:1568`). An MCP stdio server is a duplex pipe held open for the
+   backend, `src/paa/sandbox/docker_backend.py:1668`). An MCP stdio server is a duplex pipe held open for the
    life of a session. This was the single hardest blocker and the reason the plan led
    with a sandbox refactor rather than with a tool registry; `open()` now supplies the
    duplex contract in the ABC (implemented today only by `SubprocessSandbox`, with Docker
@@ -169,8 +169,8 @@ Requires: `runsc` installed **and registered with the Docker daemon**
 
 `DockerSandbox` already does exactly this and already reports honestly: the runtime it
 requests comes from the configuration
-(`src/paa/sandbox/docker_backend.py:274-277`), and the isolation level it reports is
-`VM` only when that runtime is confirmed present (`src/paa/sandbox/docker_backend.py:386-397`).
+(`src/paa/sandbox/docker_backend.py:310-316`), and the isolation level it reports is
+`VM` only when that runtime is confirmed present (`src/paa/sandbox/docker_backend.py:487-497`).
 **No code change needed for L1 of the one-shot `run()` path** — it needs a host that is
 actually configured. The duplex `open()` path is the remaining gap: `DockerSandbox.open()`
 refuses until it can be tested against a daemon.

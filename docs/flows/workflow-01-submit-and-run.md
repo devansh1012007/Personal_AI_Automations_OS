@@ -15,29 +15,29 @@ to `MUTATION_COMMITTED`. All paths verified against `src/paa/agents/orchestrator
 
 ### 1. Submit — durable intake
 
-`ChiefOrchestrator.submit()` (`src/paa/agents/orchestrator.py:300`):
+`ChiefOrchestrator.submit()` (`src/paa/agents/orchestrator.py:310`):
 1. Mint `CorrelationId` (`new_correlation_id()`, `core/types.py:50`).
 2. Classify modality (`_classify()`, `src/paa/agents/orchestrator.py:398`) — heuristic: keywords
    (`refactor`, `implement`, `build`, `debug`, `fix`) → `COMPLEX`; `migrate`/`redesign`
    → `MAX`; target agent + short goal → `SIMPLE`; else `STANDARD`.
-3. Emit `TASK_REQUESTED` (`emit()`, `src/paa/agents/orchestrator.py:274`) → `LedgerStore.append()`
+3. Emit `TASK_REQUESTED` (`emit()`, `src/paa/agents/orchestrator.py:275`) → `LedgerStore.append()`
    (`ledger/store.py:143`) → row in `system_state_ledger`, head projection upserted.
 4. Apply backpressure (`_apply_backpressure()` — may degrade modality if queue
-   deep, `src/paa/agents/orchestrator.py:406`; `backpressure.py:77`).
+   deep, `src/paa/agents/orchestrator.py:416`; `backpressure.py:77`).
 5. Emit `TASK_QUEUED`.
 6. If queue configured: `queue.enqueue(StreamName.ORCHESTRATOR_CORE,
-   {correlation_id, goal})` (`src/paa/agents/orchestrator.py:334`) → `queue_messages`.
+   {correlation_id, goal})` (`src/paa/agents/orchestrator.py:344`) → `queue_messages`.
 
 Return `correlation_id` to caller. Submission does **not** execute — the request
 is durable before any work (`orchestrator.py` docstring).
 
 ### 2. Run — project existing state
 
-`ChiefOrchestrator.run(cid)` (`src/paa/agents/orchestrator.py:427`):
-1. `project(ledger, cid)` (`ledger/replay.py:543`) → `TaskProjection`.
-2. If `state.is_terminal`, return immediately (`src/paa/agents/orchestrator.py:427`).
+`ChiefOrchestrator.run(cid)` (`src/paa/agents/orchestrator.py:437`):
+1. `project(ledger, cid)` (`ledger/replay.py:634`) → `TaskProjection`.
+2. If `state.is_terminal`, return immediately (`src/paa/agents/orchestrator.py:437`).
 3. Build `AgentContext` from `MODALITY_PROFILES[state.modality]` (`_context_for`,
-   `src/paa/agents/orchestrator.py:485`) — token budget, permission mode, recursion depth.
+   `src/paa/agents/orchestrator.py:522`) — token budget, permission mode, recursion depth.
 
 ### 3. Hydrate — build context packet
 
@@ -61,12 +61,12 @@ is durable before any work (`orchestrator.py` docstring).
 1. Skip if `plan_steps` already present (resume).
 2. SIMPLE: emit `PLAN_COMPILED` with one step (`{action: goal, agent: worker}`,
    `bypassed_planner: true`) (`src/paa/pipelines/builtin.py:405`).
-3. Else `StrategicPlanner.run(message, ctx)` (`reasoning.py:78`):
+3. Else `StrategicPlanner.run(message, ctx)` (`reasoning.py:125`):
    - Model `complete_structured` with `_PLAN_SCHEMA` (requires `execution_steps`)
-     (`reasoning.py:101`); one retry on failure (`:93`); deterministic fallback
-     splits goal on conjunctions (`:129`).
+     (`reasoning.py:142`); one retry on failure (`:140`); deterministic fallback
+     splits goal on conjunctions (`:176`).
    - `_normalise()` preserves passthrough keys (`command`, `required_permissions`,
-     `path`, `risk_profile`, ...) — security requirement (`:156`).
+     `path`, `risk_profile`, ...) — security requirement (`:243`).
    - Validate `len(steps) <= max_plan_nodes()`; else `RecursionGuardError`
      (`src/paa/pipelines/builtin.py:513-518`).
 4. Emit `PLAN_COMPILED` with `execution_steps` + `step_requirements` (`src/paa/pipelines/builtin.py:518-525`).
@@ -93,7 +93,7 @@ is durable before any work (`orchestrator.py` docstring).
 ```
 for attempt in 0..max_step_retries (default 2):
     emit EXECUTION_STARTED {step_index, step, attempt, discriminator="step-N"}
-    WorkerCell.handle(message, ctx)  (reasoning.py:431)
+    WorkerCell.handle(message, ctx)  (reasoning.py:584)
         → SandboxSpec from modality profile (memory_mb, cpu_cores, timeout)
         → sandbox.run(spec) → SandboxResult
         → exit_code != 0 or timed_out → AgentResult.failure
@@ -108,7 +108,7 @@ on budget exhausted: raise PaaError → EXECUTION_FAILED (terminal)
 ```
 
 `EXECUTION_COMPLETED` fires **per step**, not per task; phase stays `EXECUTING`
-until all steps done (`ledger/replay.py:240`, ADR-0010). Re-project after each step
+until all steps done (`ledger/replay.py:267`, ADR-0010). Re-project after each step
 (`src/paa/pipelines/builtin.py:1080`).
 
 ### 7. Commit — terminal
