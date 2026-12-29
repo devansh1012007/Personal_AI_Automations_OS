@@ -51,15 +51,13 @@ FastAPI app over it (`cli/main.py:803`).
 
 ## Daemon loops
 
-`Daemon(runtime)` (`src/paa/daemon.py:79`):
-- Boot recovery first, before any new work is accepted (`src/paa/daemon.py:127`).
 - Dispatch loop (0.5s): claims `StreamName.ORCHESTRATOR_CORE` messages, runs via
-  `runtime.run(cid)`, `ack`/`nack` (`src/paa/daemon.py:237`).
-`Daemon(runtime)` (`src/paa/daemon.py:73`):
-- Boot recovery first, before any new work is accepted (`src/paa/daemon.py:108`).
+  `runtime.run(cid)`, `ack`/`nack` (`src/paa/daemon.py:250`).
+`Daemon(runtime)` (`src/paa/daemon.py:86`):
+- Boot recovery first, before any new work is accepted (`src/paa/daemon.py:121`).
 - Dispatch loop (0.5s): claims `StreamName.ORCHESTRATOR_CORE` messages, runs the
   batch's lineages concurrently via `runtime.run(cid)`, `ack`/`nack`
-  (`src/paa/daemon.py:203`).
+  (`src/paa/daemon.py:216`).
 - Ingestion loop (1.0s): `MemoryCreator.run_batch(limit=25)` drains signals
   into hot serving (`src/paa/daemon.py:929`). After each batch it also drains
   the pending-embedding backlog (`src/paa/daemon.py:953`).
@@ -93,7 +91,7 @@ it is the liveness trap firing because one phase is erroring; fix the phase
 rather than disabling preview (`src/paa/daemon.py:678`).
 
 **Snapshot before the first deleting tick.** The daemon wires the decay-eviction
-archive writer (`_archive_writer`, `src/paa/daemon.py:623`): evicted facts are
+archive writer (`_archive_writer`, `src/paa/daemon.py:641`): evicted facts are
 compressed to one-line `memory_eviction` signals in the cold lake *before*
 deletion (the retention wave's F-2 fix), degrading to no summary only when the
 lake itself is unavailable (`daemon.archive_writer_unavailable`). A snapshot

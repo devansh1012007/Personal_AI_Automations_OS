@@ -9,7 +9,7 @@ Verified against `src/paa/ledger/recovery.py`, `src/paa/ledger/store.py`,
 | Trigger | Entry | File |
 |---|---|---|
 | CLI | `paa recover` | `cli/main.py:309` → `Runtime.boot_recovery()` |
-| Service start | `paa serve` → `Daemon.start()` | `daemon.py:140` |
+| Service start | `paa serve` → `Daemon.start()` | `daemon.py:153` |
 | Runtime build | `Runtime.build(run_recovery=True)` (default) | `runtime.py:1465` |
 
 All lead to `ChiefOrchestrator.boot()` → `RecoveryEngine.boot_sweep()`.
