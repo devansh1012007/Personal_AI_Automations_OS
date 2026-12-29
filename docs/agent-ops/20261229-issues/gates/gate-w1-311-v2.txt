@@ -1,0 +1,11 @@
+# Gate v2 (local, branch fix/311 @ a1dbc15b, after improvement) — 2026-12-29T11:54:12Z
+ruff: All checks passed!
+mypy: Success: no issues found in 338 source files
+status: status: README.md block matches the generated block
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/chat/test_scale.py::TestPerTurnWallTimeStaysFlat::test_late_turns_are_not_slower_than_early_ones
+1 failed, 11582 passed, 274 skipped, 2 xfailed, 4 warnings in 1400.38s (0:23:20)
+pytest exit=1
