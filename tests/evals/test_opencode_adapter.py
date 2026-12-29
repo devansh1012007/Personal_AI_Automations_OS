@@ -44,6 +44,8 @@ from paa.attest.verify import read_section, verify_bundle
 from paa.evals.harnesses import (
     OPENCODE,
     get_adapter,
+    parse_reported_version,
+    version_in_range,
 )
 from paa.evals.runner import EvalRunner
 from paa.evals.scoring import CheckStatus
@@ -334,8 +336,6 @@ class TestTheLauncher:
     ) -> None:
         # #367: decision and refusal message share parse_reported_version —
         # no second local regex in the launcher.
-        from paa.evals.harnesses import parse_reported_version, version_in_range
-
         assert parse_reported_version(banner) == expected_token
         assert version_in_range(banner, "==1.19.6") is False
         stub = write_opencode_stub(tmp_path, version=banner, mode="cooperate")

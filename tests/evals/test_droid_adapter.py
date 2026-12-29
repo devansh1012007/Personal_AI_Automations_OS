@@ -36,7 +36,13 @@ from pathlib import Path
 
 import pytest
 
-from paa.evals.harnesses import DROID, _harness_script, get_adapter
+from paa.evals.harnesses import (
+    DROID,
+    _harness_script,
+    get_adapter,
+    parse_reported_version,
+    version_in_range,
+)
 from tests.evals.conftest import src_on_path
 
 _PY = sys.executable
@@ -253,8 +259,6 @@ class TestTheLauncherContract:
         self, tmp_path: Path, banner: str, expected_token: str
     ) -> None:
         # #367: droid uses parse_reported_version, not a local _STUB_VERSION_RE.
-        from paa.evals.harnesses import parse_reported_version, version_in_range
-
         assert parse_reported_version(banner) == expected_token
         assert version_in_range(banner, ">=1.36.0,<2.0.0") is False
         stub = tmp_path / "droid"
