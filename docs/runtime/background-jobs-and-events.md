@@ -71,7 +71,6 @@ interval and drains nothing (`daemon.py:194`).
      (`recovery.py:1798`).
    - `_requeue()` — enqueue to `StreamName.ORCHESTRATOR_CORE` with `resume_phase`
      and `resume_step_index`; enqueue failure is logged, non-fatal
-     (`recovery.py:1966`).
    - `_record_sweep()` — appends `RECOVERY_REPLAY_COMPLETED` audit event,
      suppressed if the latest event is already one (idempotent sweeps;
      `src/paa/ledger/recovery.py:1741`).

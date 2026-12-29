@@ -32,9 +32,7 @@ model (`src/paa/agents/orchestrator.py:9`, `policy.py:7`).
 - `AgentContext`: correlation/session/task ids, modality, permission mode,
   recursion depth, token budget; `spend()` raises `BudgetExceededError` on
   overspend (`agents/base.py:254`); `child()` halves token budget per depth
-  (`agents/base.py:265`).
 - `AgentMessage`: frozen typed envelope with `MessageType` intent
-  (`agents/base.py:111`).
 - `AgentResult`: ok, value, error, tokens_consumed, latency_ms, model_used,
   escalated, confidence (`agents/base.py:181`).
 - `Agent.delegate(target, intent, payload, ctx)` routes through the
@@ -45,11 +43,8 @@ model (`src/paa/agents/orchestrator.py:9`, `policy.py:7`).
 (`src/paa/agents/orchestrator.py:428`). Phases:
   `AWAITING_HUMAN_ATTESTATION` if density insufficient (`src/paa/pipelines/builtin.py:1107`).
   (`src/paa/pipelines/builtin.py:1230`); validates `max_plan_nodes()`
-(`src/paa/agents/orchestrator.py:476`). Phases:
 - `_hydrate` (`src/paa/pipelines/builtin.py:1177`) — context builder; parks on
-  `AWAITING_HUMAN_ATTESTATION` if density insufficient (`src/paa/pipelines/builtin.py:1107`).
 - `_plan` (`src/paa/pipelines/builtin.py:1253`) — planner; SIMPLE bypasses model
-  (`src/paa/pipelines/builtin.py:1230`); validates `max_plan_nodes()`
   (`src/paa/pipelines/builtin.py:778`).
 - `_check_policy` (`src/paa/pipelines/builtin.py:792`) — policy agent; blocked → `POLICY_BLOCKED`/
   `SECURITY_VIOLATION`; human gate → `AWAITING_HUMAN_ATTESTATION`; else
@@ -146,7 +141,6 @@ before each execution step (`builtin.py:1338`). Both use
 ## Failure behavior
 
 - Missing permissions → `AgentResult.failure` (`PermissionDeniedError`)
-  (`agents/base.py:333`).
 - Unexpected exception → structured failure (`agents/base.py:355`).
 - Planner schema failure → retries once, then gives up (`reasoning.py:140`).
 - Critic deterministic failure → short-circuits, no model call

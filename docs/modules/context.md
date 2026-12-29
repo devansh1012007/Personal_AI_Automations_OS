@@ -84,7 +84,6 @@ reproducibility (`context_agents.py` module docstring).
 ## Modification impact
 
 - Changing `token_ceiling`/`worker_token_ceiling` affects packet size
-  (`config.py:240`, `:243`).
 - Changing `density_proceed`/`density_hydrate` changes routing behavior
   (`config.py:257`, `:260`) with validator `density_hydrate < density_proceed`
   (`config.py:269`).

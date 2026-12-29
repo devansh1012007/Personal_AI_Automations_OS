@@ -129,7 +129,6 @@ responsibility and the files it contains. All paths are repository-relative.
 | `paa mcp serve` | `src/paa/cli/mcp.py:163` | stdio MCP server (SPEC 2 W4) |
 | API factory | `src/paa/api/app.py:58` | `create_app(runtime)` |
 | Programmatic runtime | `src/paa/runtime.py:1432` | `Runtime.build()` |
-| API factory | `src/paa/api/app.py:60` | `create_app(runtime)` |
 | Daemon | `src/paa/daemon.py:76` | `Daemon(runtime)` |
 
 ## tests/

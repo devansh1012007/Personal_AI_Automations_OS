@@ -24,7 +24,6 @@ the CLI and API are both thin edges over the same `Runtime` object
 | `paa mcp serve` | `src/paa/cli/mcp.py:163` | Stdio MCP server exposing memory + chat as tools (SPEC 2 W4) |
 | `paa dashboard` | `cli/main.py:1421` | Interactive dashboard |
 | `paa tui` | `cli/main.py:1351` | Interactive dashboard |
-| `paa tui` | `cli/main.py:1351` | Interactive dashboard |
 | `Runtime.build()` | `src/paa/runtime.py:1446` | Programmatic composition root (used by all edges) |
 
 ## Backend module responsibilities

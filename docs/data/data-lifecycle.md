@@ -64,7 +64,6 @@ append-only. The only "mutation" of the head row is the upsert in
 - `RecoveryEngine.boot_sweep()` replays open lineages, reconciles the workspace
   against `hot_serving_recovery_marks`, restores drift (`STATE_ROLLBACK_
   TRIGGERED`), re-queues resumable phases, parks `AWAITING_HUMAN`
-  (`recovery.py:1478`).
 
 ### Can a retry cause duplication?
 Idempotency keys (`SHA-256(correlation_id|event_type|attempt|discriminator)`)
@@ -247,9 +246,7 @@ provided by ledger idempotency, not the queue.
 `dotenv_value` without touching `os.environ` (`config.py:1767`). `PAA_HOME`
 changes require `reset_settings_cache()`. `ensure_directories()` creates all
 state directories (`config.py:1625-1629`).
-`dotenv_value` without touching `os.environ` (`config.py:1677`). `PAA_HOME`
 changes require `reset_settings_cache()`. `ensure_directories()` creates all
-state directories (`config.py:1667-1671`).
 
 ## 8. Summary of persistence boundaries
 

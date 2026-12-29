@@ -35,9 +35,7 @@ the provider classes are, and they need only httpx (`AGENTS.md:85`).
 - `redact()` — scrubs `sk-`, Bearer, `api_key=` patterns from errors/logs
   (`models/base.py:256`).
 - `extract_json_object()` — pulls JSON from fenced/markdown-wrapped responses
-  (`models/base.py:898`).
 - `minimal_instance_for_schema()` — EchoProvider's offline schema honouring
-  (`models/base.py:762`).
 
 ### `registry.py` — provider registry
 `KNOWN_PROVIDERS`: 29 `ProviderSpec` rows (OpenAI family + ollama/anthropic/

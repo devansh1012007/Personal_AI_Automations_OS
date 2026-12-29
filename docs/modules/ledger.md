@@ -205,7 +205,6 @@ from that version.
 | `Runtime.build` | constructs `LedgerStore`, `RecoveryEngine` | Composition root | `runtime.py:1440` |
 | `RecoveryEngine` | uses `LedgerStore`, `Database` | Replay and reconcile | `recovery.py:1142` |
 | `replay.project` | reads `LedgerStore.read_correlation` | Build TaskProjection | `ledger/replay.py:698` |
-| `replay.project` | reads `LedgerStore.read_correlation` | Build TaskProjection | `ledger/replay.py:698` |
 | `API /ledger/{id}` | calls `read_correlation` | Explainability endpoint | `api/app.py:304` |
 | `CLI paa ledger` | calls `read_correlation` + `verify_chain` | Terminal explainability | `cli/main.py:454` |
 | `Database` | used by `LedgerStore` | SQLite persistence | `storage/relational/database.py:111` |
@@ -222,7 +221,6 @@ from that version.
 - Duplicate idempotency key → returns existing event (not an error)
   (`ledger/store.py:173`).
 - Concurrent writer race → re-read by key, return what landed
-  (`ledger/store.py:203`).
 - Chain verification failure → reported, not repaired (`recovery.py:1363-1373`).
 - One bad lineage in recovery → logged as `UNRECOVERABLE`, sweep continues
   (`recovery.py:1426-1437`).
@@ -242,7 +240,6 @@ from that version.
   (`ADR-0010`, `types.py:242`).
 - `open_correlations` reads the head projection, which can lag if a crash
   lands between ledger insert and head upsert; recovery repairs it
-  (`recovery.py:1284-1288`).
 
 ## Related documents
 

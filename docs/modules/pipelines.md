@@ -288,7 +288,6 @@ One install action, one fresh lineage, six stages
 
 ### `pipelines/packages.py` — the install flow (C8.6's P5-lite, C9.1's hub)
 One install action, one fresh lineage, seven stages
-(`PipelinePackageInstaller.install`, `pipelines/packages.py:1040`):
 
 1. **source** — a local directory, a `git+<scheme>://` URL at a *pinned* ref
    (a commit SHA or a tag; a moving branch is refused after the clone,
@@ -374,7 +373,6 @@ named), 2 usage. The authoring door rides the same contract:
 exits 0 with the receipt (the four files, the next steps, each a real
 door) or 1 with the refusal's named reason.
 
-`install_pipeline_package` (`pipelines/packages.py:1509`) is the single
 install driver — the CLI's door and the tests' door are the same function,
 so both leave identical rows and identical staging. `publish_pipeline_package`
 (`pipelines/publish.py:309`) is the single publish driver, and it touches no
