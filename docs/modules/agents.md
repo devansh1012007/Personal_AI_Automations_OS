@@ -57,7 +57,7 @@ model (`src/paa/agents/orchestrator.py:9`, `policy.py:7`).
   (default 2, `src/paa/agents/orchestrator.py:200`).
 - `commit` (`src/paa/pipelines/builtin.py:977`) — `MUTATION_COMMITTED` (terminal).
 
-`mediate_delegation()` (`src/paa/agents/orchestrator.py:582`) enforces delegation graph bounds. `clear_human_gate()` (`src/paa/agents/orchestrator.py:798`) — only external callers clear gates. `boot()` (`src/paa/agents/orchestrator.py:887`) runs
+`mediate_delegation()` (`src/paa/agents/orchestrator.py:1035`) enforces delegation graph bounds. `clear_human_gate()` (`src/paa/agents/orchestrator.py:1446`) — only external callers clear gates. `boot()` (`src/paa/agents/orchestrator.py:1663`) runs
 recovery.
 
 ### `reasoning.py` — planner, critic, router, worker
@@ -124,16 +124,16 @@ before each execution step (`builtin.py:1338`). Both use
 |---|---|---|---|
 | `ChiefOrchestrator` → all agents | calls `agent.run(message, ctx)` | Drive lifecycle phases | `src/paa/pipelines/builtin.py:892`, `:1221`, `:1278`, `:1358`, `:1447`, `:1505` |
 | `WorkerCell` → mediator | `delegate()` for declared subtasks | The producer that makes the machinery reachable from a wired run (#402) | `reasoning.py:699` |
-| `Agent` → `DelegationRegistry` | `delegate()` | Orchestrator owns delegation graph | `agents/base.py:373`, `src/paa/agents/orchestrator.py:577` |
+| `Agent` → `DelegationRegistry` | `delegate()` | Orchestrator owns delegation graph | `agents/base.py:430`, `src/paa/agents/orchestrator.py:577` |
 | `Reasoning agents` → `ModelLike` | `complete_structured()` | Model seam | `reasoning.py:101`, `:246`, `:313` |
 | `RouterModelAdapter` | wraps `EscalatingModelRouter` | Bridge `ModelLike` → router | `src/paa/runtime.py:181` |
 | `PolicyRiskAgent` → `Database` | `fetch_all(hot_serving_policy_rules)` | Operator rules | `policy.py:273` |
 | `Context builders` → `Database`/vector/graph | fetch facts/semantic/graph | Build context packet | `context_agents.py:177`, `:277`, `:426` |
-| `Runtime.build` | constructs all agents | Composition root | `runtime.py:1997` |
+| `Runtime.build` | constructs all agents | Composition root | `runtime.py:1465` |
 
 ## Runtime behavior
 
-- Initialized by `Runtime.build()` → `_build_agents()` (`runtime.py:1997`).
+- Initialized by `Runtime.build()` → `_build_agents()` (`runtime.py:2142`).
 - Each `Agent.run()` is async, applies cross-cutting guarantees, returns
   `AgentResult`.
 - Delegation is mediated, non-blocking at topology level (DAG wait graph).

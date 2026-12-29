@@ -6,7 +6,7 @@
 - **Path:** `src/paa/pipelines/scaffold.py` (the renderer), `src/paa/cli/pipeline.py` (the door), `examples/` (the worked references)
 - **Main responsibility:** The zero-infrastructure start the pipeline platform's distribution order names first (P7, `docs/plans/archive/2026-11-21-pipeline-platform-spec.md:439`): `paa pipeline new <name>` writes the four files a new pipeline starts from — manifest, entrypoint, README, test skeleton — proven through the closed parser before success is reported, with named refusals for every refusal path; the two worked examples (`examples/tdd-loop/`, `examples/tree-of-thought/`) are complete pipelines in that shape, held to the same six-check standard; and this document carries the protocol compatibility matrix the spec's P7 list asks for.
 - **Architectural layer:** Core / orchestration vocabulary (the renderer lives in `pipelines/`); the door is Edge
-- **Entrypoints:** `scaffold_pipeline()` (`pipelines/scaffold.py:501`); the CLI door `paa pipeline new` (`src/paa/cli/pipeline.py:825`); the worked examples' entrypoints (`examples/tdd-loop/pipeline.py:80`, `examples/tree-of-thought/pipeline.py:99`)
+- **Entrypoints:** `scaffold_pipeline()` (`pipelines/scaffold.py:514`); the CLI door `paa pipeline new` (`src/paa/cli/pipeline.py:825`); the worked examples' entrypoints (`examples/tdd-loop/pipeline.py:80`, `examples/tree-of-thought/pipeline.py:99`)
 - **Public interfaces:** `SCAFFOLD_FILES`, `SCAFFOLD_VERSION`, `ScaffoldError`, `ScaffoldReport`, `scaffold_pipeline` (`pipelines/scaffold.py`)
 - **Other modules that depend on it:** the CLI (`cli/pipeline.py`) — nothing else; the scaffold is a leaf by design, it renders files and refuses, it never runs them
 
@@ -19,7 +19,7 @@ second, driftier copy of `pipelines/registry.py`'s closed parser; a
 scaffold that shipped an entrypoint the sandboxed runner could not drive
 would be a born-broken start. So everything the kit writes is held to the
 same doors everything else is: the manifest must parse
-(`declaration_from_manifest`, `pipelines/registry.py:270`), the entrypoint
+(`declaration_from_manifest`, `pipelines/registry.py:295`), the entrypoint
 must answer the result contract (`run_result_shape`,
 `pipelines/sandboxed.py:118`), and the install flow's five gates and
 six-check conformance standard must pass on the scaffold's own bytes —
@@ -66,7 +66,7 @@ under the local dir.
 
 ### The refusals, named
 
-Every refusal is a `ScaffoldError` (`pipelines/scaffold.py:98`) whose
+Every refusal is a `ScaffoldError` (`pipelines/scaffold.py:110`) whose
 message names the reason before any file is written: an unscaffoldable
 name (the closed shape `_NAME_SHAPE` pins, `:89`), the reserved
 `installed` (the installer's staging root, `INSTALLED_DIR_NAME`,
@@ -96,10 +96,10 @@ docstring says so, `pipelines/base.py:130`):
 
 | code | spec name | this branch's class |
 |---|---|---|
-| -32001 | `BudgetExceeded` | `BudgetExceededError` (`core/errors.py:130`) |
-| -32002 | `PermissionDenied` | `PermissionDeniedError` (`core/errors.py:198`) |
+| -32001 | `BudgetExceeded` | `BudgetExceededError` (`core/errors.py:139`) |
+| -32002 | `PermissionDenied` | `PermissionDeniedError` (`core/errors.py:207`) |
 | -32003 | `GateRejected` | `GateRejectedError` (`pipelines/base.py:143`) |
-| -32004 | `Diverged` | `PipelineDivergedError` (`pipelines/base.py:149`); `ToolSequenceDivergedError` (`pipelines/replay.py:343`) on the tool path |
+| -32004 | `Diverged` | `PipelineDivergedError` (`pipelines/base.py:149`); `ToolSequenceDivergedError` (`pipelines/replay.py:356`) on the tool path |
 | -32005 | `Cancelled` | `PipelineCancelledError` (`pipelines/base.py:168`) |
 | -32006 | `CapabilityNotGranted` | `CapabilityNotGrantedError` (:174) |
 | -32007 | `InvalidParams` | `InvalidCallParamsError` (:174) |

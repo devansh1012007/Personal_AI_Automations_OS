@@ -69,7 +69,7 @@ runs strictly between the PRE hook and `journal.before`
 (`src/paa/coder/loop.py:508`, called at `src/paa/coder/loop.py:361`):
 
 1. **File tools** (`write_file` / `edit_file` / single-file `apply_patch`):
-   `plan_file_effect` (`src/paa/coder/fs_write_tools.py:197`) jails the
+   `plan_file_effect` (`src/paa/coder/fs_write_tools.py:201`) jails the
    target and captures the prior — bytes (`capture_prior`) or bytes **and**
    permission mode (`capture_prior_for_delete`, `src/paa/effects/files.py:471`)
    — into the blob store, always before the mutation. The minted `EffectSpec`
