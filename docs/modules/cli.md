@@ -58,7 +58,7 @@ per-step session transcript), `--timeout <seconds>` (opt-in whole-call bound on
 every provider HTTP request; positive and finite, refused otherwise; overrides
 `PAA_MODELS__CALL_TIMEOUT_SECONDS` for this invocation). Confirm callback: `always_yes`
 under `--yes`, else `prompt_yes` (blocks on `input`; EOF → deny)
-(`cli/coder.py:340` — the callbacks at `:609`/`:615`).
+(`cli/coder.py:340` — the callbacks at `:672`/`:678`).
 
 ### `paa init` — the onboarding wizard (`init_wizard.py`)
 

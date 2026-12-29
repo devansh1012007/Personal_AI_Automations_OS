@@ -244,7 +244,7 @@ Dependencies traced (read in part, cited where load-bearing):
 - Confidence: confirmed
 - Category: testing
 - Component: tests/agents, tests/effects, tests/thread
-- Location: tests/agents/test_orchestrator.py:1329-1388 (`TestResume` runs the task once and asserts no redundant re-run — it never drives `run()` twice on a partially-executed lineage); tests/effects/ (no test exercises a *blobbed* effect or compensation row — the registry's refusal path src/paa/pipelines/registry.py:119-195, the exact double-compensation guard ADR-0054 §2 exists for, is untested in the effects suite; `FakeBlobStore` is used only as the prior-bytes store); tests/thread/ (no concurrency test, no kill-between-ledger-and-file test — see F-02-06/07)
+- Location: tests/agents/test_orchestrator.py:1329-1388 (`TestResume` runs the task once and asserts no redundant re-run — it never drives `run()` twice on a partially-executed lineage); tests/effects/ (no test exercises a *blobbed* effect or compensation row — the registry's refusal path src/paa/effects/registry.py:194-229, the exact double-compensation guard ADR-0054 §2 exists for, is untested in the effects suite; `FakeBlobStore` is used only as the prior-bytes store); tests/thread/ (no concurrency test, no kill-between-ledger-and-file test — see F-02-06/07)
 - Root cause: the suite pins happy paths, refusal paths and the chaos drill thoroughly, but the three ways state can silently diverge — resume after mid-step crash, blob-resolve refusal, concurrent thread writers — are unpinned.
 - Trigger: the production conditions each gap models.
 - Expected: one pinning test per divergence path (named per finding above).

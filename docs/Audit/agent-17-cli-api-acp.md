@@ -84,11 +84,11 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: correctness / reliability
 - Component: cli/acp.py + acp/client.py
-- Location: src/paa/cli/acp.py:198-219 (`acp.close()` only on the success path, outside any try/finally); src/paa/acp/client.py:476-504 (`call()` raises `TimeoutError`, nothing torn down); src/paa/sandbox/subprocess_backend.py:871,1065 (`start_new_session=True` — the child is a detached session leader, so parent exit kills nothing).
+- Location: src/paa/cli/acp.py:313-350 (`acp.close()` only on the success path, outside any try/finally — fixed: the close now runs in a finally, src/paa/cli/acp.py:344-348); src/paa/acp/client.py:476-504 (`call()` raises `TimeoutError`, nothing torn down); src/paa/sandbox/subprocess_backend.py:922,1182 (`start_new_session=True` — the child is a detached session leader, so parent exit kills nothing).
 - Root cause: the CLI's `_run()` has `finally: await runtime.close()` but the `AcpClient` (owning the SandboxSession) is not closed in that finally; `close()` is reached only when `initialize`/`new_session`/`prompt` all return.
 - Trigger: `paa acp client -- <agent> --prompt "…" --timeout 5` against any agent that takes longer than the budget (or whose pipe breaks mid-handshake).
 - Expected: the CLI tears the session down (whole-tree kill, the C5.2 contract ADR-0053 §5 relies on) before exiting nonzero.
-- Actual: the error is caught at acp.py:226-228, printed, exit 1 — and the external agent keeps running as an orphan, still consuming tokens/working in the workspace, unreachable and unmediated.
+- Actual: the error is caught at acp.py:359-364, printed, exit 1 — and the external agent keeps running as an orphan (the orphaning is fixed: that finally now closes the client before this exit), still consuming tokens/working in the workspace, unreachable and unmediated.
 - Impact: a timed-out coding agent runs unattended with no supervision and no journal — precisely the scenario the mediation front exists to prevent; repeated attempts accumulate orphans.
 - Recommended fix: wrap `start…prompt` in try/except and `await acp.close()` in the `finally` before `runtime.close()`.
 - Missing test: a CLI-level test that a prompt timeout terminates the spawned fake agent process (tests/acp/test_client_mediation.py:163 covers `close()` kills the tree, but nothing covers the CLI error path that skips `close()`).
@@ -98,7 +98,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: ux / consistency
 - Component: cli/main.py (doctor et al.) vs serve/init
-- Location: src/paa/cli/main.py:764-773 (`doctor` reaches settings through `_settings_or_refuse` at :772), src/paa/cli/main.py:1490 (`_settings_or_refuse`, the only guard) and init_wizard.py:599-612; also unguarded at chat.py:155 (`_resolved_settings`), chat.py:219 (`resolve_theme_option`, the theme door), acp.py:124 (`Runtime.build`), src/paa/cli/mcp.py:141, eval.py:197, thread.py:131, skills.py:76 (`Runtime.build`).
+- Location: src/paa/cli/main.py:936-944 (`doctor` reaches settings through `_settings_or_refuse` at :944), src/paa/cli/main.py:1490 (`_settings_or_refuse`, the only guard) and init_wizard.py:599-612; also unguarded at chat.py:170 (`_resolved_settings`), chat.py:234 (`resolve_theme_option`, the theme door), acp.py:124 (`Runtime.build`), src/paa/cli/mcp.py:141, eval.py:197, thread.py:131, skills.py:85 (`Runtime.build`).
 - Root cause: `Settings` raises `ValidationError` for bad `PAA_*` env/.env values (config.py:1585-1679 validators); only two of ~25 commands convert that into the named refusal + exit 1 the validators wrote.
 - Trigger: e.g. `PAA_API_HOST=0.0.0.0 paa doctor` or `PAA_POLICY__MODE=bogus paa chat`.
 - Expected: the doctor's own charter — test_doctor.py:126-140 states "the doctor's whole point is to survive a misconfigured deployment and describe it" — i.e. `invalid configuration: <field message>`, exit 1.
@@ -219,7 +219,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: likely
 - Category: correctness
 - Component: cli/main.py + ledger/store.py
-- Location: src/paa/cli/main.py:623-628 (`events_since(..., limit=100_000)`, ascending default) and src/paa/ledger/store.py:501 (an ascending scan with a limit keeps the first `limit` rows, i.e. the oldest).
+- Location: src/paa/cli/main.py:1029-1033 (`events_since(..., limit=100_000)`, ascending default) and src/paa/ledger/store.py:501 (an ascending scan with a limit keeps the first `limit` rows, i.e. the oldest).
 - Trigger: a deployment with >100k MANDATE_* events.
 - Expected: counts labeled as bounded ("first 100k") or computed newest-first.
 - Actual: the newest mandate activity is dropped from all four counts, so the doctor's authority picture skews stale and understates recent implicit mandates.
