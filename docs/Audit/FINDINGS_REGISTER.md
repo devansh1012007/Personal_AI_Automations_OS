@@ -56,9 +56,9 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-01-01 | Medium | testing / consistency | src/paa_pipeline, tests/conventions | tests/conventions/test_import_conventions.py:81 (`PACKAGE_ROOT = Path(paa.__file | confirmed | not individually verified | OPEN |
 | F-01-02 | Medium | consistency / architecture | src/paa/config.py, src/paa/ledger/replay | src/paa/config.py:369-374 (function-local import; comment: "a module-level impor | confirmed | not individually verified | OPEN |
 | F-01-04 | Medium | docs | docs/architecture/ | docs/architecture/overview.md:6 ("roughly 28,000 lines with ~755 tests" — actual | confirmed | not individually verified | OPEN |
-| F-02-02 (merged alias — see canonical) | Medium | consistency | pipelines/builtin + ledger/replay | src/paa/pipelines/builtin.py:1118-1126 (CRITIQUE_CONCLUDED emitted without `attempt`) | confirmed | not individually verified | OPEN |
-| F-02-03 | Medium | correctness (idempotency) | pipelines/builtin `_execute_steps` + rec | src/paa/pipelines/builtin.py:1287 (`for attempt in range(self._max_step_retries + 1)`) | likely | not individually verified | OPEN |
-| F-02-07 | Medium | consistency | thread/engine | src/paa/thread/engine.py:687-693 (docstring: "Stateless between calls… so two pr | confirmed | not individually verified | OPEN |
+| F-02-02 (merged alias — see canonical) | Medium | consistency | pipelines/builtin + ledger/replay | src/paa/pipelines/builtin.py:853-861 (CRITIQUE_CONCLUDED emitted without `attempt`) | confirmed | not individually verified | OPEN |
+| F-02-03 | Medium | correctness (idempotency) | pipelines/builtin `_execute_steps` + rec | src/paa/pipelines/builtin.py:1014-1088 (`for attempt in range(self._max_step_retries + 1)`) | likely | not individually verified | OPEN |
+| F-02-07 | Medium | consistency | thread/engine | src/paa/thread/engine.py:213-220 (docstring: "Stateless between calls… so two pr | confirmed | not individually verified | OPEN |
 | F-03-02 | Medium | security / consistency | paa.ledger.events, paa.ledger.store | src/paa/ledger/events.py:119-128 (digest material: only `prev`, `correlation_id` | confirmed | not individually verified | OPEN |
 | F-03-03 | Medium | correctness / reliability | paa.ledger.replay | src/paa/ledger/replay.py:265 (`TaskPhase(payload.get("resume_phase", ...))` — Va | confirmed | not individually verified | OPEN |
 | F-03-04 (merged alias — see canonical) | Medium | consistency / reliability | paa.pipelines.builtin ↔ paa.ledger.store | src/paa/pipelines/builtin.py:1279-1289 (`for attempt in range(self._max_step_retri | likely | not individually verified | OPEN |
@@ -194,8 +194,8 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-01-06 | Low | correctness / robustness | src/paa_pipeline | src/paa_pipeline/client.py:691-692 (`run_task`/`ctx` single slots), :823-840 (`p | confirmed | not individually verified | OPEN |
 | F-01-08 | Low | docs / architecture | docs/architecture/overview.md | docs/architecture/overview.md:225 ("sandbox/ <- core errors/types; validation (a | confirmed | not individually verified | OPEN |
 | F-02-04 | Low | correctness | agents/delegation | src/paa/agents/delegation.py:104-113 (`projected = self._node_count + 1` on ever | confirmed | not individually verified | OPEN |
-| F-02-05 | Low | roadmap gap | thread/engine + thread/record + cli/thre | src/paa/thread/record.py:71-80 (`ThreadStatus`); src/paa/thread/engine.py:1254-1260 | confirmed | not individually verified | OPEN |
-| F-02-06 | Low | consistency | thread/engine + thread/journal | src/paa/thread/engine.py:1073-1094 (journal `segment_started` → `open_segment` → ` | confirmed | not individually verified | OPEN |
+| F-02-05 | Low | roadmap gap | thread/engine + thread/record + cli/thre | src/paa/thread/record.py:71-80 (`ThreadStatus`); src/paa/thread/engine.py:451-457 | confirmed | not individually verified | OPEN |
+| F-02-06 | Low | consistency | thread/engine + thread/journal | src/paa/thread/engine.py:571-583 (journal `segment_started` → `open_segment` → ` | confirmed | not individually verified | OPEN |
 | F-02-08 | Low | consistency | agents/orchestrator | src/paa/agents/orchestrator.py:646-662 (`STATE_ROLLBACK_TRIGGERED`, `attempt=0`, | confirmed | not individually verified | OPEN |
 | F-02-09 (merged alias — see canonical) | Low | correctness | agents/policy | src/paa/agents/policy.py:208 (`self._rule_cache: … | None = None`), 267–278 (`_l | confirmed | not individually verified | OPEN |
 | F-02-10 | Low | consistency (migration edge) | agents/orchestrator | src/paa/agents/orchestrator.py:853-868 (release emits `attempt=state.attempts`,  | likely | not individually verified | OPEN |

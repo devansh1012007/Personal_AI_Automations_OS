@@ -22,10 +22,11 @@ from paa.thread.completion import (
     COMPLETION_UNVERIFIED,
     COMPLETION_VERIFIED,
     CompletionContract,
+    CompletionVerification,
     parse_contains_spec,
     verify_completion_contract,
 )
-from paa.thread.engine import ThreadEngine
+from paa.thread.engine import SegmentOutcome, ThreadEngine
 
 runner = CliRunner()
 
@@ -278,3 +279,16 @@ def test_cli_thread_run_with_completion_contract(
     assert [s["task_completion"] for s in segs] == [COMPLETION_VERIFIED, COMPLETION_FAILED]
 
     reset_settings_cache()
+
+
+def test_completion_seam_is_typed_not_any() -> None:
+    """The completion seam carries real types, not ``Any`` (AGENTS.md zero-Any gate).
+
+    ``Any`` on ``SegmentOutcome.completion`` and the ``contract`` parameters stopped
+    the type checker from seeing a mis-typed contract reaching the verifier.
+    """
+    from typing import get_type_hints
+
+    assert get_type_hints(SegmentOutcome)["completion"] == CompletionVerification | None
+    assert get_type_hints(ThreadEngine.run_segment)["contract"] == CompletionContract | None
+    assert get_type_hints(ThreadEngine.swap)["contract"] == CompletionContract | None

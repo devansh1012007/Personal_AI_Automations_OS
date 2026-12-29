@@ -70,7 +70,7 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
     every gate (`tests/marketplace/test_specialist_installer.py:923`) — the crash-window
     reconciliation landed in wave 2 (commit 87b86cd0, task T-201).
   - ledger-side: a deleted workspace is survivable (`tests/ledger/test_recovery.py:467`).
-  - thread: `ThreadEngine.prune_orphan_worktrees` (`src/paa/thread/engine.py:748`) plus 14
+  - thread: `ThreadEngine.prune_orphan_worktrees` (`src/paa/thread/engine.py:601`) plus 14
     fail-first tests in `tests/thread/test_orphan_prune.py` — a planted orphan is removed
     (`tests/thread/test_orphan_prune.py:75`), and the real crash window (birth rows landed,
     registration lost) is parked, not deleted (`tests/thread/test_orphan_prune.py:104`) —
