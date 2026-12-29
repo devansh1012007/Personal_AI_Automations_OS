@@ -51,7 +51,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 ## Execution paths traced
 
 1. **README quick-start walk**: `uv pip install -e ".[dev]"` (dev extra includes api/tui/attest — chat/serve/verify all work; `paa` script entry pyproject.toml:104) → `paa init` (writes 6 keys; scaffold offer printed not run) → `paa doctor` (all rows traced) → `paa submit` → `paa ledger <id>` → `paa recover` → `paa serve`. Friction points recorded as F-17-01, F-17-03, F-17-11.
-2. **`paa serve`**: `_settings_or_refuse` (src/paa/cli/main.py:1417-1432) → `_resolve_bind_host` loopback double-door (src/paa/cli/main.py:1320-1359) → runtime build → `Daemon.start` (boot recovery then 5 supervised loops) → uvicorn config/serve → `finally: daemon.stop(); rt.close()`; KeyboardInterrupt → "shutting down". No pid/lock anywhere (F-17-05).
+2. **`paa serve`**: `_settings_or_refuse` (src/paa/cli/main.py:1490) → `_resolve_bind_host` loopback double-door (src/paa/cli/main.py:1512) → runtime build → `Daemon.start` (boot recovery then 5 supervised loops) → uvicorn config/serve → `finally: daemon.stop(); rt.close()`; KeyboardInterrupt → "shutting down". No pid/lock anywhere (F-17-05).
 3. **Daemon loops**: dispatch claim/ack/nack (daemon.py:162-183), ingestion + embedding drain (173–191), maintenance preview-then-delete discipline (351–483), reflection lock-serialized after prune (212–264), allocation gated default-off (266–311).
 4. **`paa init`**: settings refusal → runtime built *before* any write → checklist in roadmap order → per-entry env-vs-.env precedence → append/replace writers (`_format_value` quoting, header, blank-line rule) → OSError caught → scaffold offer. Exit contract 0/1/2.
 5. **`paa doctor`**: live substrate rows (type names of rt.db/vector/graph/queue/router), sandbox `diagnose()`-before-isolation ordering, mandate basis counts via `events_since(limit=100_000)`, chat-model registry lookup (env-or-dotenv key check — F-17-01), mcp token env, Textual presence probe with markup escape.
@@ -98,7 +98,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: ux / consistency
 - Component: cli/main.py (doctor et al.) vs serve/init
-- Location: src/paa/cli/main.py:764-773 (`doctor` reaches settings through `_settings_or_refuse` at :772), src/paa/cli/main.py:1417-1432 (`_settings_or_refuse`, the only guard) and init_wizard.py:599-612; also unguarded at chat.py:155 (`_resolved_settings`), chat.py:219 (`resolve_theme_option`, the theme door), acp.py:124 (`Runtime.build`), src/paa/cli/mcp.py:141, eval.py:197, thread.py:131, skills.py:76 (`Runtime.build`).
+- Location: src/paa/cli/main.py:764-773 (`doctor` reaches settings through `_settings_or_refuse` at :772), src/paa/cli/main.py:1490 (`_settings_or_refuse`, the only guard) and init_wizard.py:599-612; also unguarded at chat.py:155 (`_resolved_settings`), chat.py:219 (`resolve_theme_option`, the theme door), acp.py:124 (`Runtime.build`), src/paa/cli/mcp.py:141, eval.py:197, thread.py:131, skills.py:76 (`Runtime.build`).
 - Root cause: `Settings` raises `ValidationError` for bad `PAA_*` env/.env values (config.py:1585-1679 validators); only two of ~25 commands convert that into the named refusal + exit 1 the validators wrote.
 - Trigger: e.g. `PAA_API_HOST=0.0.0.0 paa doctor` or `PAA_POLICY__MODE=bogus paa chat`.
 - Expected: the doctor's own charter — test_doctor.py:126-140 states "the doctor's whole point is to survive a misconfigured deployment and describe it" — i.e. `invalid configuration: <field message>`, exit 1.
@@ -196,7 +196,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: confirmed
 - Category: docs
 - Component: cli/pipeline.py
-- Location: src/paa/cli/pipeline.py:48 (`help="List, inspect, run and trace pipelines."`) vs the registered commands `new` (src/paa/cli/pipeline.py:873), `install`/`publish`/`test` (src/paa/cli/main.py:1390,1121,1230).
+- Location: src/paa/cli/pipeline.py:48 (`help="List, inspect, run and trace pipelines."`) vs the registered commands `new` (src/paa/cli/pipeline.py:1178), `install`/`publish`/`test` (src/paa/cli/main.py:1390,1121,1230).
 - Trigger: `paa pipeline --help`.
 - Expected/Actual: the help names 4 of 7 verbs; a newcomer can miss the entire package platform (new/install/publish/test).
 - Recommended fix: "List, inspect, run, trace, author, install, publish and conformance-test pipelines."
@@ -219,7 +219,7 @@ Supporting files read (targeted): `src/paa/config.py` (lines 804–1030: api_hos
 - Confidence: likely
 - Category: correctness
 - Component: cli/main.py + ledger/store.py
-- Location: src/paa/cli/main.py:623-628 (`events_since(..., limit=100_000)`, ascending default) and src/paa/ledger/store.py:362-374 (an ascending scan with a limit keeps the first `limit` rows, i.e. the oldest).
+- Location: src/paa/cli/main.py:623-628 (`events_since(..., limit=100_000)`, ascending default) and src/paa/ledger/store.py:501 (an ascending scan with a limit keeps the first `limit` rows, i.e. the oldest).
 - Trigger: a deployment with >100k MANDATE_* events.
 - Expected: counts labeled as bounded ("first 100k") or computed newest-first.
 - Actual: the newest mandate activity is dropped from all four counts, so the doctor's authority picture skews stale and understates recent implicit mandates.
