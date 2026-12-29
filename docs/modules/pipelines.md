@@ -115,7 +115,11 @@ out-of-process declaration is the RPC transport's, `pipelines/rpc_host.py`), and
 `_scan_installed`, `pipelines/registry.py:561`). Staging *is* registration.
 `declaration_from_manifest` (`:240`) is the one closed parser all three
 layouts and the package flow share; off-contract manifests are named in
-`local_errors`, never silently dropped.
+`local_errors`, never silently dropped. Since #411 so is a local manifest's
+truthy ask for a capability the in-process facade does not serve
+(`BuiltinPipelineFacade.SERVED_CAPABILITIES`): a falsy ask (`recall = false`,
+`sub_run = []`) is not an ask, and an installed package keeps such an ask for
+the RPC transport.
 
 ### `pipelines/conformance.py` — the six-check standard
 `CHECK_NAMES` (`pipelines/conformance.py:80`): double-run call-sequence

@@ -179,8 +179,13 @@ resume = "journal"
 # declarable keys are the closed set: think, use_skill, recall,
 # remember, call_agent, sub_run, commit. Ask for nothing until you need
 # it - every key here is surface a human reviews at install time.
-# think     = { roles = ["worker"] }
-# use_skill = ["read_file", "bash"]
+# call_agent = ["planner", "critic"]
+# commit     = true
+# While this manifest sits in the local directory, an ask the in-process
+# facade does not serve is refused at load (`paa pipeline list` names it
+# under off-contract manifests, and `inspect` cannot see the row); the
+# install door still takes the directory, and the installed package may
+# record the ask for the RPC transport.
 
 [limits]
 # All four, concrete positive ints - an unbounded manifest is off

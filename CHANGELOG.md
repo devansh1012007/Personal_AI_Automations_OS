@@ -93,6 +93,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
   id the agent does not know fails the run instead of silently starting fresh. The `builtin.acp-client`
   pipeline gets the same handle as a `session_id` param, and every exchange's id rides its
   `acp.exchange` journal row and result (#416).
+- The pipeline registry refuses a local manifest (`PAA_HOME/pipelines/<name>/pipeline.toml`) whose
+  truthy ask names a capability the in-process facade does not serve
+  (`BuiltinPipelineFacade.SERVED_CAPABILITIES`) at load: `paa pipeline list` names the capability
+  under off-contract manifests and `inspect`/`fork` no longer see the row, instead of a host-minted
+  run passing the grant check and failing mid-run with -32017. A falsy ask (`recall = false`,
+  `sub_run = []`) is not an ask, and an installed package keeps such an ask for the RPC transport
+  (#411).
 
 ### Fixed
 
