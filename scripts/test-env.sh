@@ -122,7 +122,7 @@ PY
 }
 
 # ---- PostgreSQL (pgserver's binaries; pg_trgm compiled from the PG source,
-#      pgvector rebuilt against the same headers) ----
+#      pgvector built from a pinned release when pgserver omits it) ----
 # The package is located through the RUNNING interpreter, not a hardwired
 # minor version: the prerequisites block pins no python version, and a
 # `lib/python3.12/...` path in a 3.11/3.13 venv made `up_postgres` fail with
