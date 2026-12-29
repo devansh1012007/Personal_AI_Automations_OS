@@ -6,7 +6,7 @@ holds no application state, makes no model calls, and writes directly to neither
 operational tables nor the ledger; a request becomes either a ledger event (via
 the orchestrator) or a cold-lake row (via the signal repository) (`api/app.py:8`).
 
-The app is built by `create_app(runtime)` (`src/paa/api/app.py:60`) and imported
+The app is built by `create_app(runtime)` (`src/paa/api/app.py:125`) and imported
 lazily (FastAPI is imported inside the function) so the package imports on a
 minimal install.
 
@@ -23,7 +23,7 @@ minimal install.
 
 ### `GET /health`
 **Handler:** `api/app.py:151`
-**Response:** `HealthResponse` (`api/schemas.py:181`)
+**Response:** `HealthResponse` (`api/schemas.py:195`)
 ```json
 {
   "status": "ok",
@@ -40,7 +40,7 @@ minimal install.
 `open_tasks` = `len(await runtime.ledger.open_correlations(limit=10_000))`.
 
 ### `POST /tasks`
-**Request:** `TaskRequestBody` (`api/schemas.py:53`)
+**Request:** `TaskRequestBody` (`api/schemas.py:61`)
 ```json
 {
   "goal": "string (min 1)",
@@ -71,7 +71,7 @@ minimal install.
    `run=true` + `pending_approval=true` is refused **422 before submit**, so
    the combination leaves zero trace.
 
-**Response:** `TaskSubmitResponse` (`api/schemas.py:69`)
+**Response:** `TaskSubmitResponse` (`api/schemas.py:83`)
 ```json
 { "correlation_id": "uuid", "phase": "QUEUED|<final phase>", "queued": bool }
 ```
@@ -101,12 +101,12 @@ for the projection. Invalid UUID → 400.
 Bearer token required. Unlike the by-id reads, these enumerate every open
 task and its goal, so they require the token (deliberate; see the inline note
 at `api/app.py:241`).
-**Handler:** `api/app.py:243` (`list_tasks`), `api/app.py:253` (`list_gates`)
+**Handler:** `api/app.py:243` (`list_tasks`), `api/app.py:275` (`list_gates`)
 **Query parameters:** `GET /tasks` — `phase` (a `TaskPhase` value; unknown → 422),
 `requester` (the mandate's asserted requester id), `limit` 1-500 (default 100).
 `GET /gates` — `limit` 1-500 (default 100).
-**Response:** list of `TaskSummaryView` (`api/schemas.py:105`) for `/tasks`, list of
-`OpenGateView` (`api/schemas.py:112`) for `/gates` — both read models live in
+**Response:** list of `TaskSummaryView` (`api/schemas.py:111`) for `/tasks`, list of
+`OpenGateView` (`api/schemas.py:118`) for `/gates` — both read models live in
 `api/listing.py` (`list_open_tasks`, `list_open_gates`).
 `GET /tasks` lists non-terminal tasks, newest first. `GET /gates` lists
 unanswered human gates with role, question and age, longest-waiting first; the
@@ -115,7 +115,7 @@ back to `reason`), so gates opened through the pipeline-package path surface
 their text too.
 
 ### `POST /tasks/{correlation_id}/gate`
-**Request:** `GateRequest` (`api/schemas.py:90`) `{ "approved": bool, "note": "string|null", "approver": {"kind", "id"} }` (approver required; asserted, not authenticated)
+**Request:** `GateRequest` (`api/schemas.py:126`) `{ "approved": bool, "note": "string|null", "approver": {"kind", "id"} }` (approver required; asserted, not authenticated)
 **Behavior:** `runtime.orchestrator.clear_human_gate(cid, approved, note, approver)`.
 409 if the task is not awaiting human attestation (`PaaError`). Returns the
 updated task status.
@@ -171,7 +171,7 @@ explainability endpoint — walk the causal chain backwards via `causation_id`.
 **Behavior:**
 1. `_admit(runtime, essential=False)` → 429 under backpressure.
 2. Builds `SignalRepository` over `runtime.db` + cold-lake CAS
-   (`_signal_repo`, `api/app.py:559`); 503 if cold lake not configured.
+   (`_signal_repo`, `api/app.py:583`); 503 if cold lake not configured.
 3. `repo.record(channel, payload, external_id)` → idempotent insert that
    reports insert-winner vs incumbent atomically
    (`SignalRecordResult.created`).
@@ -204,16 +204,16 @@ FastAPI):
 
 | Status | Condition | Source |
 |---|---|---|
-| 400 | Invalid correlation_id UUID | `_parse_uuid` (`api/app.py:579`) |
-| 404 | No such task (head is None / no events) | `task_status` (`api/app.py:259`), `ledger` (`api/app.py:368`) |
-| 409 | Task not awaiting human gate | `clear_gate` (`api/app.py:282`) |
-| 429 | Queue under backpressure (SHEDDING) | `_admit` (`api/app.py:533`) |
+| 400 | Invalid correlation_id UUID | `_parse_uuid` (`api/app.py:608`) |
+| 404 | No such task (head is None / no events) | `task_status` (`api/app.py:281`), `ledger` (`api/app.py:368`) |
+| 409 | Task not awaiting human gate | `clear_gate` (`api/app.py:302`) |
+| 429 | Queue under backpressure (SHEDDING) | `_admit` (`api/app.py:562`) |
 | 503 | Cold lake not configured | `ingest_signal` (`api/app.py:443`) |
 
 Backpressure: essential control-plane traffic is always admitted; only
 discretionary ingestion (`/tasks` without `run`? actually all task submission and signals)
 is shed when depth ≥ `shed_load_depth` (`api/app.py:533`, `backpressure.py:115`).
-| 409 | Task not awaiting human gate; closed/segmentless thread swap | `clear_gate` (`api/app.py:280`), `swap_thread_harness` (`api/app.py:346`) |
+| 409 | Task not awaiting human gate; closed/segmentless thread swap | `clear_gate` (`api/app.py:302`), `swap_thread_harness` (`api/app.py:772`) |
 
 Backpressure: essential control-plane traffic is always admitted; only
 discretionary ingestion (`/tasks` without `run`? actually all task submission and signals)

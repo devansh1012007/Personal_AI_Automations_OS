@@ -6,7 +6,7 @@
 - **Path:** `src/paa/pipelines/`
 - **Main responsibility:** The vocabulary every structured run speaks (SPEC 2's pipeline platform, `docs/plans/archive/2026-11-21-pipeline-platform-spec.md`): a closed declaration contract (ADR-0052), a capability-granting host and facade, a ledger-backed call journal with replay (ADR-0050), a registry of what exists, a six-check conformance standard, the `pipeline` package kind installed from local dirs, pinned git URLs, signed `.paapkg` files and hub listings through the marketplace's five gates (C8.6) — and, since C9.1 lifted the spec's P5 gate by operator order, the hosted half: a publish flow that builds and signs packages into a hub, and hub-source installs that read them back through the same stages; and — since C9.5, the spec's P7 — the authoring kit: `paa pipeline new` scaffolds the four files a new pipeline starts from, proven through the closed parser before success is reported ([`authoring.md`](authoring.md) carries the kit, its worked examples and the protocol compatibility matrix).
 - **Architectural layer:** Core / orchestration vocabulary
-- **Entrypoints:** `PipelineRegistry.default()` and `select()` (`pipelines/registry.py:503`, `pipelines/registry.py:692`); `declaration_from_manifest()` (`pipelines/registry.py:316`); `SandboxedPipelineRunner` (`pipelines/sandboxed.py:171`); `plan_declared_effects()` (`pipelines/effects_declare.py:286`); `install_pipeline_package()` (`pipelines/packages.py:1509`); `publish_pipeline_package()` (`pipelines/publish.py:309`); the CLI doors `paa pipeline …` (`cli/pipeline.py:48`), `paa pipeline install` (`src/paa/cli/main.py:1875`) and `paa pipeline publish` (`cli/main.py:2025`), `paa pipeline test` (`cli/main.py:2083`) and `paa pipeline new` (`src/paa/cli/pipeline.py:825`)
+- **Entrypoints:** `PipelineRegistry.default()` and `select()` (`pipelines/registry.py:482`, `pipelines/registry.py:692`); `declaration_from_manifest()` (`pipelines/registry.py:316`); `SandboxedPipelineRunner` (`pipelines/sandboxed.py:177`); `plan_declared_effects()` (`pipelines/effects_declare.py:286`); `install_pipeline_package()` (`pipelines/packages.py:1509`); `publish_pipeline_package()` (`pipelines/publish.py:309`); the CLI doors `paa pipeline …` (`cli/pipeline.py:48`), `paa pipeline install` (`src/paa/cli/main.py:1875`) and `paa pipeline publish` (`cli/main.py:2025`), `paa pipeline test` (`cli/main.py:2083`) and `paa pipeline new` (`src/paa/cli/pipeline.py:825`)
 - **Public interfaces:** `PipelineDeclaration`, `ParamSpec`, `SlotDeclaration`, `declaration_for` (`slots.py`); `Capability`, `CapabilitySet`, `compute_grants`, `Pipeline`, `CapabilityFacade`, `PipelineResult`, `RunLimits`, `PipelineTask` (`base.py`); `BuiltinPipelineFacade` (`builtin.py`); `SubRunComposer`, `ManagerPipeline`, `run_composition` (`compose.py`); `CallJournal`, `fingerprint`, `read_call_journal` (`journal.py`); `ReplayView`, `ReplayAction` (`replay.py`); `Overlay`, `load_overlay`, `tightened_limits` (`overlay.py`); `PipelineRegistry`, `RegisteredPipeline`, `LocalManifestError` (`registry.py`); `ConformanceCheck`, `ConformanceReport`, `CHECK_NAMES`, `installed_conformance`, `every_builtin_conformance` (`conformance.py`); `SandboxedPipelineRunner`, `PIPELINE_ENTRYPOINT`, `ENTRYPOINT_METHOD` (`sandboxed.py`); `plan_declared_effects`, `parse_declared_effects`, `validate_against_jail`, `mint_declared_effect`, `DeclaredEffect`, `DeclaredEffectRefused`, `MAX_DECLARE_ENTRIES`, `DECLARE_METHOD` (`effects_declare.py`); `PipelinePackageInstaller`, `CapabilityReview`, `ReviewApprover`, `render_review`, `terminal_review_approver`, `refuse_review`, `install_pipeline_package`, `compatibility_refusal`, `registry_for_hub` (`packages.py`); `PublishReport`, `PipelinePublishError`, `load_or_generate_publisher_key`, `publish_pipeline_package` (`publish.py`); `SCAFFOLD_FILES`, `ScaffoldError`, `ScaffoldReport`, `scaffold_pipeline` (`scaffold.py`); `RpcPipelineHost` (`rpc_host.py`)
 - **Other modules that depend on it:** `agents/orchestrator.py`, `chat/` (loop, service, extensions), `coder/pipeline.py`, `improve/pipeline.py`, `observe/pipeline.py`, `mcp/` (protocol, server, host), `tui/chat/`, and the CLI (`cli/pipeline.py`, `cli/main.py`, `cli/improve.py`, `cli/observe.py`)
 
@@ -17,18 +17,18 @@ declaration is a closed TOML contract (`pipeline.toml`, ADR-0052): identity,
 `run` facts (`resume`, the external-harness shape), an `evidence` tier, a
 `capabilities` ask, `limits`, typed `params` and slot wiring. The host is the
 capability authority: a pipeline runs only with the grants its mandate
-allows (`compute_grants`, `pipelines/base.py:259`), and a foreign ask is
+allows (`compute_grants`, `pipelines/base.py:278`), and a foreign ask is
 refused by name — never scored, never auto-approved.
 
 Three rules the module holds at all costs:
 
 1. **The journal is the pipeline's memory, and it is ledger-before-effect.**
    Every capability call is PROPOSED before the effect and COMPLETED/FAILED
-   after (`CallJournal`, `pipelines/journal.py:201`); a crash between them
+   after (`CallJournal`, `pipelines/journal.py:209`); a crash between them
    leaves the unknown outcome the D-6 rule refuses to auto-repeat
    (`OutcomeUnknownError`, `pipelines/base.py:198`).
 2. **Replay never re-executes what it can serve, and never resyncs what
-   diverged** (ADR-0050). `ReplayView` (`pipelines/replay.py:120`) reads the
+   diverged** (ADR-0050). `ReplayView` (`pipelines/replay.py:146`) reads the
    record; a changed call halts the run with `PIPELINE_RUN_DIVERGED`, and the
    host never resyncs.
 3. **No gate is ever model-decided** (SPEC 2 §9). Selection is explicit and
@@ -88,7 +88,7 @@ refused delegation drains its in-flight siblings to their journalled
 outcomes and then propagates its control error to the root.
 
 ### `pipelines/journal.py` — the call journal
-`CallJournal` (`pipelines/journal.py:201`) writes the `PIPELINE_RUN_*` /
+`CallJournal` (`pipelines/journal.py:209`) writes the `PIPELINE_RUN_*` /
 `PIPELINE_CALL_*` rows on one run lineage; `fingerprint` (`:149`) is the
 SHA-256 over `{method, params}` that makes a call's identity; the fold
 (`fold_call_journal`, `:494`; `read_call_journal`, `:586`) is what recovery
@@ -96,7 +96,7 @@ and `paa pipeline trace` read. Params ride the PROPOSED row as fingerprint +
 shape + digest — never as raw text.
 
 ### `pipelines/replay.py` — the decision table
-`ReplayView` (`pipelines/replay.py:120`) answers `serve_or_execute`
+`ReplayView` (`pipelines/replay.py:146`) answers `serve_or_execute`
 (`:208`) per call: SERVE the recorded result, DIVERGE (halt, never resync),
 OUTCOME-UNKNOWN (refuse to auto-repeat a mutating call), or FAIL (the
 recorded failure stands).
@@ -342,7 +342,7 @@ lineage, carry `v: 1` payloads, and ship with goldens and replay/recovery
 coverage (ADR-0046; `tests/ledger/test_pipeline_package_events.py`).
 
 ### `pipelines/scaffold.py` — the authoring kit (C9.5, the spec's P7)
-`scaffold_pipeline` (`pipelines/scaffold.py:501`) renders the four files a
+`scaffold_pipeline` (`pipelines/scaffold.py:514`) renders the four files a
 new pipeline starts from — manifest, entrypoint, README, test skeleton
 (`SCAFFOLD_FILES`, `:76`) — into `PAA_HOME/pipelines/<name>/` (the
 registry's local dir, so the row is listable the moment it lands) or an
@@ -385,7 +385,7 @@ The terminal surfaces are `paa pipeline install <dir|git-url|.paapkg|hub:name>
 `paa pipeline publish <dir-or-installed-name> [--version] [--hub <dir>]
 [--key <path>] [--allow-unverified]` (`cli/main.py:2025`). The install door
 runs the five gates, the conformance standard and the capability-review
-prompt (`terminal_review_approver`, `pipelines/packages.py:334`; a walk-away
+prompt (`terminal_review_approver`, `pipelines/packages.py:344`; a walk-away
 is a refusal, not an error). The publish door builds and signs the package,
 writes it through `LocalDirectoryRegistry.publish`, surfaces the first-use
 publisher-key notice, and names the install command for the next hop. Exit
@@ -407,7 +407,7 @@ order bought:
   (`pipelines/packages.py:1721`), carrying `requires_paa` and `protocol`
   inside `signing_bytes` so the signed manifest is the copy an install
   refuses against. Publisher keys live under `PAA_HOME/keys`
-  (`load_or_generate_publisher_key`, `pipelines/publish.py:190`; mode 0600,
+  (`load_or_generate_publisher_key`, `pipelines/publish.py:194`; mode 0600,
   generated on first use, private half never travels). The compatibility
   floor is checked against the running version before anything is written;
   an unsigned publish refuses unless `--allow-unverified` (the install

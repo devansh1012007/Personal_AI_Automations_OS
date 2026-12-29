@@ -29,7 +29,7 @@ Each row: `name`, `kind`, `default_model`, `default_base_url`, `api_key_env`
 OpenAI-family quirks (chat_path, auth_header, api_version, ...).
 
 ### API key sourcing
-`ProviderSpec.resolved_api_key()` (`models/registry.py:105`): environment first, then
+`ProviderSpec.resolved_api_key()` (`models/registry.py:115`): environment first, then
 `.env` via `config.dotenv_value(name)` — **without** writing to `os.environ`.
 Provider keys are **not** `Settings` fields; they are named per registry row
 (`AGENTS.md:68`). Secret *names* (never values) are stored in config, e.g.
@@ -57,7 +57,7 @@ Default routing: `ModelSettings.local_provider="ollama"`, `local_model=
 ### Structured output
 Every structured call is validated via `validate_against_schema` (pure-Python
 JSON Schema subset) before the caller sees it; up to `max_retries` repair
-attempts, then `StructuredOutputError` (`src/paa/models/base.py:1139`). `ModelTurn.tokens` is
+attempts, then `StructuredOutputError` (`src/paa/models/base.py:153`). `ModelTurn.tokens` is
 always 0 on the `complete_structured` path (`AGENTS.md:160`).
 
 ### Providers not used at module scope
@@ -122,7 +122,7 @@ uvicorn over the FastAPI app plus the daemon loops over one shared runtime
 ## 5. Timeouts, retries, idempotency
 
 - Model: `request_timeout_seconds=120`, `max_retries=2` (`config.py:403`).
-- Structured output: `max_retries` repair attempts per provider (`models/base.py:906`).
+- Structured output: `max_retries` repair attempts per provider (`models/base.py:1574`).
 - Task step: `max_step_retries=2` per step (`src/paa/agents/orchestrator.py:187`); `EXECUTION_STARTED`
   uses `attempt` + `discriminator="step-N"` for idempotency.
 - Queue: `max_delivery_attempts=3`, `visibility_timeout_seconds=300` (`config.py:716`).
