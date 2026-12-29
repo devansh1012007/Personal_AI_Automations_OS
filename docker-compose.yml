@@ -321,6 +321,11 @@ services:
     networks:
       - paa_net
     healthcheck:
+      # `$$` is Compose's escaped dollar: both names are expanded by the
+      # container's own /bin/sh, in double quotes, from the environment
+      # block above — never spliced by Compose from .env into shell source
+      # at config time, so a value holding shell metacharacters reaches
+      # pg_isready as one literal argument (issue #368).
       test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 10s
       timeout: 5s

@@ -14,6 +14,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
 - `paa tui`: command errors are shown in the error colour without literal `[red]` tags, and a failed
   `drive` now shows its error (#118).
 
+- The compose stack's postgres healthcheck no longer splices `POSTGRES_USER` and `POSTGRES_DB`
+  from `.env` into the healthcheck's shell at config time: it expands the container's own values,
+  double-quoted, so a value holding shell metacharacters reaches `pg_isready` as a literal
+  argument (#368).
+
 ### Changed
 
 - The composition manager runs its independent delegations concurrently instead of one after
