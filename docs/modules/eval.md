@@ -94,7 +94,7 @@ PAA_EVAL_OPENCODE_CREDENTIALS=1 PYTHONPATH=src .venv/bin/python \
     scripts/opencode_integration.py
 ```
 
-**No workflow edits ship with this row.** `.github/workflows/eval-integration.yml` still covers claude-code only (pinned by `tests/ci/test_eval_workflow_shape.py:65` — exact semver, dated comment, dispatch-only, one `contents: read`); an `opencode` job is a documented maintainer follow-up that must land with that pin test updated in the same commit. This document states the gap rather than papering over it.
+**No workflow edits ship with this row.** `.github/workflows/eval-integration.yml` still covers claude-code only (pinned by `tests/ci/test_eval_workflow_shape.py:67` — exact semver, dated comment, dispatch-only, one `contents: read`); an `opencode` job is a documented maintainer follow-up that must land with that pin test updated in the same commit. This document states the gap rather than papering over it.
 
 ## The scoring: four machine checks, no judge
 
