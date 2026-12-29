@@ -130,6 +130,7 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-18-03 | Medium | security / ux | paa.tui.chat.screens / paa.tui.chat.cons | src/paa/tui/chat/screens.py:1485 (`await self.service.install(skill, allow_unver | confirmed | not individually verified | OPEN |
 | F-18-04 | Medium | security | paa.tui.chat.plain | src/paa/tui/chat/plain.py:330-341 (`sink` -> `self._write_raw(sanitize(delta))`  | confirmed | not individually verified | OPEN |
 | F-18-05 | Medium | consistency | paa.tui.chat.app | src/paa/tui/chat/app.py:791-846:786-841 (`switch_session` clears the stream without chec | confirmed | not individually verified | OPEN |
+| F-18-05 | Medium | consistency | paa.tui.chat.app | src/paa/tui/chat/app.py:763-818 (`switch_session` clears the stream without chec | confirmed | not individually verified | OPEN |
 | F-18-06 | Medium | performance | paa.tui.chat.screens | src/paa/tui/chat/screens.py:449-452 (`on_input_changed` -> `run_worker(self.refr | confirmed | not individually verified | OPEN |
 | F-18-07 (merged alias — see canonical) | Medium | performance | paa.chat.service / paa.chat.session | src/paa/chat/service.py:279 (`await self.resume_session(session_id)` at the top  | confirmed | not individually verified | OPEN |
 | F-18-08 | Medium | correctness / policy | paa.chat.loop | src/paa/chat/loop.py:757 (`del role, budget` — `facade.think(prompt, budget=faca | confirmed | not individually verified | OPEN |
@@ -294,6 +295,10 @@ Every finding links to its complete explanation in the corresponding agent repor
 | F-18-16 | Low | ux | paa.tui.chat.app | src/paa/tui/chat/app.py:553-599:548-594 (`_scan_session_turns` walks `iter_by_channel(CHAT_CHA | confirmed | not individually verified | OPEN |
 | F-18-17 | Low | correctness | paa.chat.loop | src/paa/chat/loop.py:1118-1132 (`skill_results=(result_text,)` each iteration —  | confirmed | not individually verified | OPEN |
 | F-18-18 (merged alias — see canonical) | Low | performance | paa.tui.chat.app / widgets | src/paa/tui/chat/app.py:805-831:800-826 (`_stream_buf` is never cleared on flush; each f | confirmed | not individually verified | OPEN |
+| F-18-16 | Low | ux | paa.tui.chat.app | src/paa/tui/chat/app.py:503-518 (`iter_by_channel(CHAT_CHANNEL, newest_first=Tru | confirmed | not individually verified | OPEN |
+| F-18-18 (merged alias — see canonical) | Low | performance | paa.tui.chat.app / widgets | src/paa/tui/chat/app.py:651-664 (`_stream_buf` is never cleared on flush; each f | confirmed | not individually verified | OPEN |
+| F-18-16 | Low | ux | paa.tui.chat.app | src/paa/tui/chat/app.py:525-571 (`_scan_session_turns` walks `iter_by_channel(CHAT_CHA | confirmed | not individually verified | OPEN |
+| F-18-18 (merged alias — see canonical) | Low | performance | paa.tui.chat.app / widgets | src/paa/tui/chat/app.py:777-803 (`_stream_buf` is never cleared on flush; each f | confirmed | not individually verified | OPEN |
 | F-18-19 | Low | ux | paa.tui.runner | src/paa/tui/runner.py:67-96 (`_gather_rows` catches Exception, logs `tui.rows_fa | confirmed | not individually verified | OPEN |
 | F-18-20 | Low | robustness | paa.chat.loop / service | src/paa/chat/service.py:276-277 (only an empty-check), src/paa/chat/loop.py:1276-1277 | confirmed | not individually verified | OPEN |
 | F-18-21 | Low | consistency | paa.tui.runner | src/paa/tui/runner.py:876 (`rt = await Runtime.build(run_recovery=False)`) | confirmed | not individually verified | OPEN |
