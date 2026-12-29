@@ -39,7 +39,7 @@ returned (`sealed()`, `events.py:201`).
 `canonical_json()` (`src/paa/ledger/events.py:41`): sorted keys, no whitespace, non-ASCII
 preserved — any serialization change breaks the hash chain (data migration).
 
-`compute_idempotency_key()` (`src/paa/ledger/events.py:104`):
+`compute_idempotency_key()` (`src/paa/ledger/events.py:107`):
 `SHA-256(correlation_id|event_type|attempt|discriminator)`. `attempt` permits
 genuine retries; `discriminator` distinguishes concurrent same-typed events
 (e.g. step index). This is ADR-0008 — the RFC's original key (without attempt)
@@ -72,7 +72,7 @@ the grants column is read from the mode's matrix row, so the digest cannot
 drift from enforcement (`profile_digest()`, `src/paa/ledger/profiles.py:182`;
 the frozen table `src/paa/ledger/profiles.py:125`; precomputed at import,
 `src/paa/ledger/profiles.py:199`). The vocabulary is the four NPS strings
-(the `PolicyProfile` enum, `src/paa/core/types.py:1063`, re-exported by the
+(the `PolicyProfile` enum, `src/paa/core/types.py:1173`, re-exported by the
 profiles module); nothing normalizes a label (NPS:252).
 The golden file is `tests/ledger/test_policy_events.py:53` — a version bump
 updates those rows in the same commit (ADR-0046's rule).
@@ -129,7 +129,7 @@ The producer's capture seam and the loop ordering live in
 [`coder.md`](coder.md); this section pins what the rows look like.
 
 ### `store.py` — append-only store
-`LedgerStore.append()` (`ledger/store.py:143`) inside one transaction:
+`LedgerStore.append()` (`ledger/store.py:145`) inside one transaction:
 1. Suppress duplicates by idempotency key → return existing event (`ledger/store.py:173`).
 2. Read chain tip (highest `state_version` + its `event_hash`) → `state_version
    + 1`, `prev_hash` (`ledger/store.py:146`).
@@ -142,21 +142,21 @@ The producer's capture seam and the loop ordering live in
 `read_correlation()` orders by `state_version` (dense), not `sequence_id`
 (which can gap on rollback) (`ledger/store.py:326`).
 
-`open_correlations()` (`ledger/store.py:379`) reads `WHERE is_terminal = 0` from the
+`open_correlations()` (`ledger/store.py:429`) reads `WHERE is_terminal = 0` from the
 head projection — the recovery sweep's entry point; replaces the RFC's partial
 index (ADR-0010).
 
-`verify_chain()` (`ledger/store.py:397`): per event, checks digest recomputes,
+`verify_chain()` (`ledger/store.py:536`): per event, checks digest recomputes,
 `prev_hash` matches predecessor, versions dense/monotonic.
 
-Snapshots: `save_snapshot`/`load_snapshot` (`ledger/store.py:450`) checkpoint a
+Snapshots: `save_snapshot`/`load_snapshot` (`ledger/store.py:608`) checkpoint a
 `TaskProjection` as a replay optimisation; safe to delete.
 
 ### `replay.py` — deterministic projection
 `TaskProjection` (`ledger/replay.py:89`) is the derived read model. `TaskPhase`
 (`ledger/replay.py:35`) is the coarse lifecycle position (`CREATED`…`ABANDONED`).
 
-`apply_event()` (`ledger/replay.py:175`) is pure and total: never raises on unknown
+`apply_event()` (`ledger/replay.py:235`) is pure and total: never raises on unknown
 events (records them in `unknown_events`). `_PHASE_MAP` (`ledger/replay.py:154`) maps
 each `EventType` to a phase; event-specific state (plan steps, policy decision,
 attempts, completed steps, tokens) applied in the `match` block.
@@ -165,7 +165,7 @@ attempts, completed steps, tokens) applied in the `match` block.
 stays `EXECUTING` until all steps are done (`ledger/replay.py:267`). This is ADR-0010
 — treating `EXECUTION_COMPLETED` as terminal would skip remaining steps.
 
-`project()` (`ledger/replay.py:634`) loads a snapshot (if compatible) then replays
+`project()` (`ledger/replay.py:698`) loads a snapshot (if compatible) then replays
 from that version.
 
 ### `recovery.py` — crash recovery

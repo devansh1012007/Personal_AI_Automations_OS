@@ -19,7 +19,7 @@ typed operation through the call journal (PROPOSED before any effect, then
 COMPLETED or FAILED) and each replay-aware:
 
 1. **Reflection** — the existing Weekly Reflection Engine reads the real
-   ledger: `ReflectionEngine.analyze_window` (`improvement/reflection.py:270`)
+   ledger: `ReflectionEngine.analyze_window` (`improvement/reflection.py:306`)
    is called unchanged, not forked. The finding is a reflection finding
    because the engine produced it.
 2. **Patch proposal** — a deterministic artifact, never auto-applied:
@@ -84,7 +84,7 @@ all human text outside it.
 
 ### `improve/validation.py` — exit codes, nothing else
 
-`run_validation` (`improve/validation.py:294`) copies the repository into a
+`run_validation` (`improve/validation.py:361`) copies the repository into a
 scratch root (skipping `.git` and caches), applies the proposal there, and
 runs the operator's commands with the scratch copy as their working
 directory. Zero commands is a refusal, not a pass. Each command's streams
@@ -95,14 +95,14 @@ attests.
 
 ### `improve/gate.py` — the human decision
 
-`HumanDecision` (`improve/gate.py:65`) is the recorded artifact: who, when, what,
+`HumanDecision` (`improve/gate.py:69`) is the recorded artifact: who, when, what,
 why — the vocabulary is closed (`approved`/`rejected`), an anonymous
-approval is refused, and `refuse_all` (`improve/gate.py:116`) is the default when
+approval is refused, and `refuse_all` (`improve/gate.py:120`) is the default when
 a host wires no seam: a loop that cannot ask must not silently approve.
 
 ### `improve/gitcommit.py` — host-side git behind the integrity gate
 
-`guarded_git_commit` (`src/paa/improve/gitcommit.py:247`) probes the repository's local
+`guarded_git_commit` (`src/paa/improve/gitcommit.py:259`) probes the repository's local
 config against the coder package's deny table (ADR-0047) before anything
 is staged, stages named files only (jailed inside the repository, never
 protected paths), commits with fixed argv under a hardened child
