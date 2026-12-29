@@ -1,0 +1,42 @@
+# 01-work-ledger — 20261229-issues (source of truth for resume)
+
+## Status at last save (2026-12-29 ~07:20Z): WAVE 0 IN PROGRESS — NO CODE CHANGES COMMITTED YET
+
+### Plan coverage
+| Issue | PR | Disposition |
+|---|---|---|
+| #290 | NEW branch fix/290-opencode-probe-hygiene | T-290 (INV W0-INV-01 running; report partial in reports/w0-investigation/) |
+| #303 | #558 extend | T-303 (INV W0-INV-02 running; report partial) |
+| #304 | #548 extend | T-304 (INV W0-INV-05 NOT STARTED; brief ready at briefs/W0-INV-05.md) |
+| #307 | NEW branch fix/307-listing-surface | T-307 (INV W0-INV-04 running; report partial) |
+| #311 | NEW branch fix/311-claude-code-acp-bridge-pin | T-311 (INV W0-INV-03 running; report partial) |
+| #416 | #550 extend | T-416 (INV W0-INV-06 NOT STARTED; brief ready) |
+| CI/conventions mechanics | — | W0-INV-07 NOT STARTED; brief ready |
+| ACP cross-cutting map | — | W0-INV-08 NOT STARTED; brief ready |
+
+### Resume procedure (for the next session)
+1. gh CLI lives in /tmp (lost on recycle). Reinstall: download gh_2.63.2_linux_amd64.tar.gz to /tmp/gh-install,
+   store the PAT (user supplied it in chat) in /tmp/gh-install/.gh-token (mode 600), use GH_TOKEN + GH_CONFIG_DIR.
+2. Clone repo to /home/z/projects/PAA/Personal_AI_Automations_OS; git config user.name devansh1012007,
+   user.email 100227472+devansh1012007@users.noreply.github.com; credential helper via gh auth git-credential.
+3. Worktrees (recreate if lost): `git worktree add -q /home/z/projects/PAA/wt/fix-303-codex-acp -b fix/303-codex-acp-adapter --track origin/fix/303-codex-acp-adapter`
+   (same for fix/304-acp-write-terminal-residual, fix/416-acp-client-session-load; new branches fix/290-opencode-probe-hygiene,
+   fix/307-listing-surface, fix/311-claude-code-acp-bridge-pin from origin/main). Each: `uv venv --python 3.12 -q && uv sync --frozen --extra dev -q`.
+4. Read reports in reports/w0-investigation/ (W0-INV-01/02 were ~22KB, near-complete; 03/04 partial — RE-RUN INV-03, INV-04, then launch INV-05..08, max 4 concurrent).
+5. Then: write plan → ask the user the open decisions (see 00-mission.md §Assumptions + "Questions for operator" below) → waves:
+   implement (1 agent/issue, in its worktree) → REV + TREV reviewers → IMPR → delta review → optimisation → push → CI → auto-merge in order.
+6. Push the run trail with /home/z/projects/PAA/scripts/sync-run-trail.sh after every wave (branch ops/20261229-issues already exists).
+
+### Questions for operator (ask after Wave 0 completes)
+Q1 [blocking] Confirm "1 PR per issue" = extend the 3 existing partial PRs (#558/#548/#550) to full scope and switch Refs→Closes, rather than opening second PRs? (default: yes)
+Q2 [blocking] #303/#311 pins: may the PRs pin REAL current versions/digests verified from the npm registry (codex-acp 2.18.0, claude-code-acp 0.16.2) and run the downloaded binary once for --version in CI-less local verification, keeping evidence_tier honest per ADR-0060? (default: pin real facts; mark verified only what was executed)
+Q3 [important] #304: the live opencode permission-ask check needs the pinned opencode build (~download). Run it in the sandbox and record the observed posture, or leave the row "unverified" and close #304 on the documentation+fake-agent test? (default: attempt the live run)
+Q4 [important] Merge order of overlapping ACP PRs; default #307 → #290 → #311 → #303 → #304 → #416 (each regenerates README status block after the previous merge; CI backlog is ~40 queued runs, expect slow cycles).
+Q5 [nice-to-know] Run trail branch ops/20261229-issues: merge a SUMMARY into main at the end via the last PR, or leave it unmerged as backup? (default: leave unmerged)
+
+### Facts already established (orchestrator-verified)
+- Branch protection: 9 required checks, strict up-to-date, 0 approvals, enforce_admins=true (no bypass possible), ruleset requires attributed commits.
+- CI runs on PR #558/#548 are queued behind ~40 runs; #550 is CONFLICTING (456 behind main) with a failed run on f93a0ba3.
+- README STATUS block (scripts/status.py --check) and Build-status table counts are regenerated per PR → guaranteed conflicts; CHANGELOG per PR.
+- npm reachable: @agentclientprotocol/codex-acp latest 2.18.0; @zed-industries/claude-code-acp latest 0.16.2 (sha512 integrity present; sha256 of tarball computable).
+- Baseline on main 8eeaf897: ruff 0 / mypy 0 (334 files) / status OK / full pytest NOT completed (killed at 39% at step limit; rerun).
