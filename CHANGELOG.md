@@ -96,6 +96,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
 
 ### Fixed
 
+- `paa thread run` (and `paa thread swap`): the spawned claude/codex/opencode child is told
+  to "Read TASK.md in the current directory", but nothing wrote the file — the child ran with
+  no work order and exited 0 having done nothing. The engine now materializes the workspace's
+  `TASK.md` from the thread's title (a `# Task:` heading, the shape the vendor CLIs are told to
+  read) before the segment spawns. The write is write-if-absent — an operator-authored
+  `TASK.md`, or one a previous stint wrote, is never overwritten — atomic (temp file then
+  rename), and journaled nowhere of its own: the `THREAD_SEGMENT_STARTED` row's start manifest
+  commits to the bytes. A `TASK.md` that is a symbolic link (dangling or live) is refused
+  rather than written through, and a workspace that cannot hold the file refuses the segment
+  before any `THREAD_SEGMENT_STARTED` row instead of spawning a child pointed at a file that
+  cannot exist (#414).
 - In chat, Esc on a tool confirmation now declines the request and closes the dialog
   without cancelling the turn (#316).
 - Cancelling a run while it awaits an in-process (internal) subagent now stops the run: the
