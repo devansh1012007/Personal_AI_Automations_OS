@@ -54,3 +54,9 @@ Q5 [nice-to-know] Run trail branch ops/20261229-issues: merge a SUMMARY into mai
   OPERATOR DECISIONS NEEDED: which adapter (official @agentclientprotocol/codex-acp vs savid Go); approval_mode value; add a second digest over the resolved `codex` binary.
 - W0-INV-03 #311, W0-INV-04 #307: reports partial on disk — RE-RUN both next session.
 - Baseline full pytest: killed at 39% (step limit) — rerun next session; ruff/mypy/status baseline are recorded in 00-mission.md.
+- W0-INV-03 #311 DONE (final) → report complete. main has ONLY enforcement: no row sets third_party_acp_bridge=True; package_digest shape-validated but never consumed at launch; approval_mode never read.
+  KEY FACT: @zed-industries/claude-code-acp (the issue's example) is DEPRECATED in all 73 versions, frozen since 2026-02-17, and ships no --version flag (PAA's default probe would refuse it by timeout).
+  Live successor: @agentclientprotocol/claude-agent-acp@0.120.1 (supports --version); tarballs cross-checked against registry attestation; real sha256 pins in report (5d583e2c… 0.120.1, 4713b3bb… 0.16.2).
+  Baseline: tests/thread/test_harness_rows.py + test_harness.py → 84 passed, 3 skipped; bridge class 24 passed.
+  OPERATOR DECISIONS: D1 which bridge to bind (recommend successor @agentclientprotocol/claude-agent-acp, not the dead package); D2 what artifact package_digest names at launch (options ranked in report §11).
+- Remaining Wave 0: W0-INV-04 #307 (report partial on disk — re-run), W0-INV-05 #304, W0-INV-06 #416, W0-INV-07 CI/conventions, W0-INV-08 ACP map (briefs ready, NOT started).
