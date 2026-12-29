@@ -111,4 +111,5 @@ T-311 D2 choice: option (a) — package_digest = npm tarball sha256 (provenance 
 - WAVE_BASE_SHA: origin/main 69f76506 (+ per-branch merge of main)
 - Agents: W1-IMPL-307/290/304/311 (parallel, 4 = cap)
 - Pre-mortem: (1) reports predate main's move → every path:line must be re-verified (in briefs); (2) README STATUS + CHANGELOG collisions → regenerate per branch, orchestrator merges; (3) harness.py edited by 3 branches in different regions → order + re-merge; (4) status (--check) forgotten → checklist item 1 in brief; (5) disk 5.7G fine.
-- Status: DISPATCHING
+- Status: DISPATCHED 2026-12-29 (4 implementers running; W-REVIEW-COMMON + W2-DEEP-416 briefs prepared)
+- W1 DISPOSITION 09:44Z: W1-IMPL-311 NEED answered — write-set extended to tests/agents/test_dispatch.py exact-ids assertion; bounded scratch 'npm install --ignore-scripts' authorised for the --version probe (verified=False if it fails).
