@@ -185,11 +185,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
   (a `RecursionError`). Such a frame is dropped with a one-line note on stderr (its type, never
   its content) and the loop keeps serving, instead of cancelling the live run and failing every
   pending ctx call (#352).
-- When two or more messages in a claimed batch fail to settle (the queue substrate refusing an
-  `ack`/`nack` under disk pressure), the daemon's dispatch pass now logs a
-  `daemon.batch_settlement_failed` line for *every* failing outcome before surfacing the first to
-  the supervisor — previously only the first refusal was logged and the rest of the multi-failure
-  pass stayed silent (#406).
+- The MCP client (`skills/adapters/mcp.py`) and the ACP client (`paa acp client`) no longer end
+  their read loop and fail every in-flight call over one hostile reply frame: an unhashable reply
+  id (a JSON array or object), an integer past CPython's int-string conversion limit, or nesting
+  past the scanner's recursion guard is logged and dropped, and the read loop keeps serving. A
+  reply whose `id` is not an integer — including `true` or `1.0`, which hash to the same pending
+  key as `1` — no longer resolves another call's pending future (#277).
 
 - `paa memory facts <entity>` now distinguishes an unknown entity from an entity with no facts:
   an unresolvable name prints `unknown entity: <name>` and exits 1, while a resolved entity with

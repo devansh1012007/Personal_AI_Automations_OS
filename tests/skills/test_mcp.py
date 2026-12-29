@@ -1628,26 +1628,60 @@ def test_dispatch_survives_unhashable_ids_and_hostile_numbers() -> None:
 
     An unhashable reply id raised TypeError at the pending-table pop, and an
     oversized integer or deep nesting escaped json.loads. Either one ended the
-    read loop and failed every in-flight call.
+    read loop and failed every in-flight call; each is logged and dropped, and
+    the in-flight call still resolves on its own reply.
     """
-    import asyncio
-
-    from paa.skills.adapters.mcp import MCPClient
-
     client = object.__new__(MCPClient)
     loop = asyncio.new_event_loop()
     try:
         pending = loop.create_future()
         client._pending = {7: pending}
-        for frame in (
-            '{"id": [1], "result": {}}',
-            '{"id": {"nested": true}, "result": {}}',
-            "[" * 70_000,
-            "1" * 5_000,
-        ):
-            client._dispatch(frame)
+        with structlog.testing.capture_logs() as logs:
+            for frame in (
+                '{"id": [1], "result": {}}',
+                '{"id": {"nested": true}, "result": {}}',
+                "[" * 70_000,
+                "1" * 5_000,
+            ):
+                client._dispatch(frame)
         assert not pending.done()
+        assert [entry["event"] for entry in logs] == [
+            "skills.mcp.malformed_reply_id",
+            "skills.mcp.malformed_reply_id",
+            "skills.mcp.malformed_json",
+            "skills.mcp.malformed_json",
+        ]
         client._dispatch('{"id": 7, "result": {"ok": true}}')
         assert pending.result()["result"] == {"ok": True}
+    finally:
+        loop.close()
+
+
+def test_bool_and_float_reply_ids_do_not_alias_the_integer_ids() -> None:
+    """``True`` and ``1.0`` hash to the same key as ``1`` (issue #277).
+
+    ``isinstance(True, int)`` is true, which is why the int-only gate refuses
+    ``bool`` by name; a string id is malformed the same way. Before the gate a
+    reply carrying one of them resolved pending call ``1`` — another call's
+    answer. Each is logged and dropped, and the real reply for ``1`` still lands.
+    """
+    client = object.__new__(MCPClient)
+    loop = asyncio.new_event_loop()
+    try:
+        first = loop.create_future()
+        seventh = loop.create_future()
+        client._pending = {1: first, 7: seventh}
+        with structlog.testing.capture_logs() as logs:
+            for frame in (
+                '{"id": true, "result": {"who": 1}}',
+                '{"id": 1.0, "result": {"who": 1}}',
+                '{"id": "1", "result": {"who": 1}}',
+            ):
+                client._dispatch(frame)
+        assert not first.done() and not seventh.done()
+        assert [entry["event"] for entry in logs] == ["skills.mcp.malformed_reply_id"] * 3
+        client._dispatch('{"id": 1, "result": {"ok": true}}')
+        assert first.result()["result"] == {"ok": True}
+        assert not seventh.done()
     finally:
         loop.close()
