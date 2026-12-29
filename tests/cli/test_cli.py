@@ -1449,6 +1449,8 @@ class TestThreadSurfaceHardening:
 
         buf = io.StringIO()
         monkeypatch.setattr(thread_cli, "console", Console(file=buf, width=200))
+        # SegmentOutcome declares ``completion`` (a verified-contract report or
+        # None); the printer reads the field, so the double carries it.
         outcome = SimpleNamespace(
             stdout="out has a [/foo] token",
             stderr="err has a [/dim] token",
@@ -1458,6 +1460,7 @@ class TestThreadSurfaceHardening:
             record_run_dir=None,
             packet_path=Path("/tmp/packet.json"),
             segment=SimpleNamespace(harness="fake", packet_sha256="a" * 64),
+            completion=None,
         )
 
         thread_cli._print_outcome(outcome, as_json=False, verb="run")
