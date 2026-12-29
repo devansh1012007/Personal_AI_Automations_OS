@@ -112,7 +112,7 @@ from paa.tui.chat.widgets import (
     RailFact,
 )
 from paa.tui.chat.wiring import ChatWiring
-from paa.tui.commands import COMMANDS_BY_NAME, Surface, resolve_command, slash_help_map
+from paa.tui.commands import Surface, resolve_command, slash_help_map
 from paa.tui.theme import (
     BUILTIN_THEME_NAMES,
     DEFAULT_THEME,
@@ -158,18 +158,22 @@ def _markdown_code_fence(text: str) -> str:
 
 @dataclass(frozen=True)
 class _CommandSpec:
-    """One command row — the single source for both chat surfaces.
+    """One command row — the handlers behind the chat surface's slash verbs.
 
-    ``name``/``help_text`` build the public slash set and the /help
-    listing; ``display`` is the palette's first column; ``slash`` is the
-    dispatcher's ``(chat, argument)`` handler (async handlers return a
-    coroutine, sync ones return ``None``); ``palette`` builds the
-    palette's callable — argument-less by design, because the palette
-    cannot type one.
+    ``name`` is the slash spelling :meth:`ChatApp._dispatch_slash` indexes the
+    table by, and it must be a verb the shared command table exposes on the
+    chat surface (:data:`paa.tui.commands.COMMANDS`) — the dispatcher resolves
+    the typed token through that table before this one is consulted, and the
+    ``/help`` listing (:data:`SLASH_COMMANDS`) and the palette's help column
+    both come from it. Help text deliberately does not live here: one verb,
+    one description, shared with the dashboard and the plain REPL (#320).
+    ``display`` is the palette's first column; ``slash`` is the dispatcher's
+    ``(chat, argument)`` handler (async handlers return a coroutine, sync
+    ones return ``None``); ``palette`` builds the palette's callable —
+    argument-less by design, because the palette cannot type one.
     """
 
     name: str
-    help_text: str
     display: str
     slash: Callable[[ChatApp, str], Any]
     palette: Callable[[ChatApp], Callable[[], Any]]
@@ -210,19 +214,17 @@ def _palette_theme(chat: ChatApp) -> Callable[[], Any]:
     return run
 
 
-def _chat_help(canonical: str) -> str:
-    """Return the chat-surface help text from the shared command table."""
-    return COMMANDS_BY_NAME[canonical].help_for(Surface.CHAT)
-
-
-#: The command table (issue #124, #320) — one row per slash command; the
-#: palette and the slash set are both derived from it, while names/help text
-#: come from :data:`paa.tui.commands.COMMANDS` so dashboard, chat, and plain
-#: help screens never drift apart.
+#: The chat handlers (issue #124, #320) — one row per slash command. This
+#: table carries what only the chat app can know: the palette display and the
+#: handlers. Which verbs exist on the chat surface, and what ``/help`` says
+#: about them, come from :data:`paa.tui.commands.COMMANDS` — the same table the
+#: dashboard and the plain REPL render their help from — so a verb has one
+#: name and one description everywhere, and a row whose verb that table does
+#: not expose on the chat surface is unreachable from the dispatcher (pinned in
+#: ``tests/tui/test_commands.py``).
 _COMMANDS: Final[tuple[_CommandSpec, ...]] = (
     _CommandSpec(
         name="/new",
-        help_text=_chat_help("new"),
         display="new session",
         slash=lambda chat, argument: chat.new_session(argument or None),
         palette=lambda chat: lambda: chat.run_worker(
@@ -231,7 +233,6 @@ _COMMANDS: Final[tuple[_CommandSpec, ...]] = (
     ),
     _CommandSpec(
         name="/rename",
-        help_text=_chat_help("rename"),
         display="rename — set the session's name",
         slash=lambda chat, argument: chat.rename_command(argument),
         palette=lambda chat: lambda: chat.run_worker(
@@ -240,42 +241,36 @@ _COMMANDS: Final[tuple[_CommandSpec, ...]] = (
     ),
     _CommandSpec(
         name="/sessions",
-        help_text=_chat_help("sessions"),
         display="sessions — list, switch, archive",
         slash=lambda chat, argument: chat.action_show_sessions(),
         palette=lambda chat: chat.action_show_sessions,
     ),
     _CommandSpec(
         name="/memory",
-        help_text=_chat_help("memory"),
         display="memory dashboard",
         slash=lambda chat, argument: chat.action_show_memory(),
         palette=lambda chat: chat.action_show_memory,
     ),
     _CommandSpec(
         name="/ledger",
-        help_text=_chat_help("ledger"),
         display="ledger — this session's event chain",
         slash=lambda chat, argument: chat.action_show_ledger(),
         palette=lambda chat: chat.action_show_ledger,
     ),
     _CommandSpec(
         name="/policy",
-        help_text=_chat_help("policy"),
         display="policy — grants and denials",
         slash=lambda chat, argument: chat.action_show_policy(),
         palette=lambda chat: chat.action_show_policy,
     ),
     _CommandSpec(
         name="/console",
-        help_text=_chat_help("console"),
         display="loops console — registry, install, fork, conformance",
         slash=lambda chat, argument: chat.action_show_console(),
         palette=lambda chat: chat.action_show_console,
     ),
     _CommandSpec(
         name="/context",
-        help_text=_chat_help("context"),
         display="context packet — verbatim",
         slash=lambda chat, argument: chat.show_context(),
         palette=lambda chat: lambda: chat.run_worker(
@@ -284,21 +279,18 @@ _COMMANDS: Final[tuple[_CommandSpec, ...]] = (
     ),
     _CommandSpec(
         name="/compact",
-        help_text=_chat_help("compact"),
         display="toggle compact density",
         slash=lambda chat, argument: chat.toggle_compact(),
         palette=lambda chat: chat.toggle_compact,
     ),
     _CommandSpec(
         name="/fork",
-        help_text=_chat_help("fork"),
         display="fork — not yet in this build",
         slash=lambda chat, argument: chat.fork_notice(),
         palette=lambda chat: chat.fork_notice,
     ),
     _CommandSpec(
         name="/export",
-        help_text=_chat_help("export"),
         display="export transcript",
         slash=lambda chat, argument: chat.export_transcript(argument or None),
         palette=lambda chat: lambda: chat.run_worker(
@@ -307,14 +299,12 @@ _COMMANDS: Final[tuple[_CommandSpec, ...]] = (
     ),
     _CommandSpec(
         name="/model",
-        help_text=_chat_help("model"),
         display="model — show, or set via /model <name>",
         slash=lambda chat, argument: chat.model_command(argument),
         palette=_palette_model,
     ),
     _CommandSpec(
         name="/naming",
-        help_text=_chat_help("naming"),
         display="naming — manual or auto session names",
         slash=lambda chat, argument: chat.naming_command(argument),
         palette=lambda chat: lambda: chat.run_worker(
@@ -323,14 +313,12 @@ _COMMANDS: Final[tuple[_CommandSpec, ...]] = (
     ),
     _CommandSpec(
         name="/theme",
-        help_text=_chat_help("theme"),
         display="theme — show, set, or save the palette",
         slash=lambda chat, argument: chat.theme_command(argument),
         palette=_palette_theme,
     ),
     _CommandSpec(
         name="/doctor",
-        help_text=_chat_help("doctor"),
         display="doctor — surface checks",
         slash=lambda chat, argument: chat.show_doctor(),
         palette=lambda chat: lambda: chat.run_worker(
@@ -339,14 +327,12 @@ _COMMANDS: Final[tuple[_CommandSpec, ...]] = (
     ),
     _CommandSpec(
         name="/help",
-        help_text=_chat_help("help"),
         display="help — list the slash commands",
         slash=lambda chat, argument: chat.show_help(),
         palette=lambda chat: chat.show_help,
     ),
     _CommandSpec(
         name="/quit",
-        help_text=_chat_help("quit"),
         display="quit",
         slash=lambda chat, argument: chat.action_quit(),
         palette=lambda chat: chat.action_quit,

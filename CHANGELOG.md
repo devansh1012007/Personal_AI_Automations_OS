@@ -16,6 +16,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
 
 ### Changed
 
+- `paa tui`, `paa chat` and `paa chat --plain`: the three interactive surfaces read one command
+  table (`paa.tui.commands`), so a verb has one name and one help text everywhere and both help
+  screens are generated from it. The dashboard accepts a leading `/` on its verbs (`/new`,
+  `/ledger`, `/doctor`, `/help`, `/quit`, …), and the chat and plain surfaces accept the quit
+  spellings `q`, `:q`, `:quit`, `exit` and `quit!` and the help spellings `?` and `h` as slash
+  commands (#320).
 - The composition manager runs its independent delegations concurrently instead of one after
   another: `builtin.manager` launches every delegation as its own task, in the operator's order,
   under `MAX_DELEGATION_CONCURRENCY` (4) in-flight slots, so a fan-out of slow workers no longer

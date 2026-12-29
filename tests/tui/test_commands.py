@@ -3,20 +3,22 @@
 from __future__ import annotations
 
 import io
+from collections.abc import Callable
+from types import SimpleNamespace
 
 import pytest
 from rich.console import Console
 
-from paa.tui.chat.app import SLASH_COMMANDS
-from paa.tui.chat.plain import PLAIN_SLASH_COMMANDS
+from paa.tui.chat.app import _COMMANDS, _COMMANDS_BY_NAME, SLASH_COMMANDS
+from paa.tui.chat.plain import PLAIN_SLASH_COMMANDS, PlainChat
 from paa.tui.commands import (
     COMMANDS,
+    COMMANDS_BY_NAME,
     QUIT_SPELLINGS,
     Surface,
     commands_for,
     dashboard_help_lines,
     resolve_command,
-    slash_help_map,
 )
 from paa.tui.dashboard import render_help
 from paa.tui.dispatcher import CommandKind, dispatch
@@ -28,9 +30,111 @@ def test_canonical_command_names_are_unique() -> None:
     assert len(names) == len(set(names))
 
 
-def test_chat_and_plain_slash_maps_are_generated_from_shared_table() -> None:
-    assert slash_help_map(Surface.CHAT) == SLASH_COMMANDS
-    assert slash_help_map(Surface.PLAIN) == PLAIN_SLASH_COMMANDS
+def test_every_advertised_chat_slash_verb_reaches_a_handler() -> None:
+    """/help, the palette and the dispatcher must agree on the chat verb set.
+
+    ``SLASH_COMMANDS`` comes from the shared table and ``_COMMANDS`` carries
+    the handlers; the dispatcher consults both, so a verb in one and not the
+    other is either advertised-but-unrunnable or runnable-but-undiscoverable.
+    """
+    for name in SLASH_COMMANDS:
+        canonical = resolve_command(name, Surface.CHAT)
+        assert canonical is not None, name
+        assert f"/{canonical}" in _COMMANDS_BY_NAME, (
+            f"{name} is listed by /help but has no chat handler"
+        )
+    for spec in _COMMANDS:
+        assert spec.name in SLASH_COMMANDS, (
+            f"{spec.name} has a chat handler but is not a chat verb in the shared table"
+        )
+
+
+class _RecordingPlain:
+    """Stands in for ``PlainChat``: every private handler call is recorded by name.
+
+    Attributes set in ``__init__`` resolve normally; anything else the
+    dispatcher calls is unknown to the real class only if its name is missing
+    here too, which is exactly what the test is looking for.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self._stop = False
+        self._journal = SimpleNamespace(log=lambda *args, **kwargs: None)
+
+    def __getattr__(self, name: str) -> Callable[..., object]:
+        if not name.startswith("_"):
+            raise AttributeError(name)
+
+        def record(*args: object, **kwargs: object) -> None:
+            self.calls.append(name)
+
+        return record
+
+
+def test_every_advertised_plain_slash_verb_reaches_its_handler() -> None:
+    """Each ``/help`` entry on the plain surface dispatches to a handler.
+
+    ``PlainChat._dispatch_slash`` is a hand-written ``if`` chain; a verb the
+    shared table exposes on the plain surface without a branch falls through
+    to the "unknown command" note while ``/help`` still advertises it.
+    """
+    plain = _RecordingPlain()
+    for name in PLAIN_SLASH_COMMANDS:
+        plain.calls.clear()
+        plain._stop = False
+        PlainChat._dispatch_slash(plain, name)
+        assert "_note" not in plain.calls, f"{name} is listed by /help but has no handler"
+        assert plain.calls or plain._stop, f"{name} reached neither a handler nor _stop"
+
+
+def test_quit_aliases_are_exactly_the_spellings_help_advertises() -> None:
+    """#145 for the shared table: the accepted quit spellings are one list.
+
+    ``QUIT_SPELLINGS`` is what dashboard help prints; the ``quit`` entry's
+    aliases are what every dispatcher accepts. A second hand-kept copy is how
+    the two drifted in the first place, so the aliases are derived and this
+    pins the derivation against a re-hardcoded tuple.
+    """
+    quit_entry = COMMANDS_BY_NAME["quit"]
+    assert quit_entry.aliases == tuple(s for s in QUIT_SPELLINGS if s != "quit")
+    assert set(QUIT_SPELLINGS) == {"quit", *quit_entry.aliases}
+    assert quit_entry.dashboard_label == " / ".join(QUIT_SPELLINGS)
+
+
+def test_dashboard_help_follows_the_table_order() -> None:
+    """Dashboard help renders the dashboard verbs in :data:`COMMANDS` order.
+
+    ``quit`` renders last, bracketed by its two footnotes, and the ``cancel``
+    footnote follows ``cancel`` — both rely on the table order being the help
+    order, so the order is a pinned fact rather than a convention.
+    """
+    dashboard_verbs = [entry.canonical for entry in commands_for(Surface.DASHBOARD)]
+    assert dashboard_verbs == [
+        "new",
+        "drive",
+        "cancel",
+        "status",
+        "ledger",
+        "gate",
+        "doctor",
+        "refresh",
+        "help",
+        "quit",
+    ]
+    lines = dashboard_help_lines()
+    starts = [
+        next(i for i, line in enumerate(lines) if line.startswith(entry.dashboard_syntax()))
+        for entry in commands_for(Surface.DASHBOARD)
+    ]
+    assert starts == sorted(starts)
+    cancel_at = lines.index(
+        "Ctrl+C              aborts the in-flight drive; at the prompt it quits"
+    )
+    assert lines[cancel_at - 1].startswith("cancel")
+    enter_at = lines.index("press Enter to submit a command; Ctrl+D also leaves")
+    assert lines[enter_at - 1].startswith("q / :q / :quit / quit / exit / quit!")
+    assert lines[enter_at - 2].startswith("dashboard refreshes after each command")
 
 
 def test_shared_verbs_are_present_on_all_three_surfaces() -> None:
@@ -127,8 +231,6 @@ def test_naming_usage_is_the_well_formed_choice_grammar() -> None:
 
 
 async def test_chat_app_dispatch_slash_resolves_aliases() -> None:
-    from types import SimpleNamespace
-
     from paa.tui.chat.app import ChatApp
 
     events: list[str] = []
@@ -148,10 +250,6 @@ async def test_chat_app_dispatch_slash_resolves_aliases() -> None:
 
 
 def test_plain_chat_dispatch_slash_resolves_aliases() -> None:
-    from types import SimpleNamespace
-
-    from paa.tui.chat.plain import PlainChat
-
     notes: list[str] = []
     plain = SimpleNamespace(
         _journal=SimpleNamespace(log=lambda *args, **kwargs: None),
