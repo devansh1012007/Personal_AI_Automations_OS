@@ -280,6 +280,10 @@ def client(
     if mode not in _POLICY_MODES:
         console.print(f"[red]--mode must be one of {_POLICY_MODES}, got {mode!r}[/red]")
         raise typer.Exit(2)
+    # The same trim the pipeline gives its ``session_id`` param: the id is
+    # pasted back from this command's own output and a terminal selection can
+    # carry the surrounding whitespace, which no agent will answer to.
+    session_id = session_id.strip()
     policy = ToolPermissionPolicy(
         mode=PermissionMode(mode),
         allow=list(allow or []),
@@ -345,7 +349,10 @@ def client(
             console.print(hint, markup=False, highlight=False)
         raise typer.Exit(1) from exc
     colour = "green" if stop == "end_turn" else "yellow"
-    console.print(f"[{colour}]stop reason: {stop or 'none'}[/{colour}]")
+    # ``stop`` is the agent's ``stopReason`` byte for byte — the client returns
+    # whatever string the agent sent — so it is escaped like every other
+    # agent-controlled value this door prints (_render_update's rule).
+    console.print(f"[{colour}]stop reason: {rich.markup.escape(stop) or 'none'}[/{colour}]")
     # The id is the resume handle: a later ``--session-id`` run continues
     # this agent session (session/load) instead of re-priming a new one.
     console.print(f"[dim]session id: {rich.markup.escape(live_session_id)}[/dim]")

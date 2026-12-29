@@ -372,7 +372,11 @@ class AcpClient:
     @property
     def session_id(self) -> str | None:
         """The agent's id for the live session — new or loaded — or ``None``
-        before one exists. The id a later :meth:`load_session` resumes."""
+        before one exists. The id a later :meth:`load_session` resumes.
+
+        :meth:`close` does not clear it, so a finished run can still read the
+        handle it should hand back; it names a session, not a live one.
+        """
         return self._session_id
 
     async def prompt(

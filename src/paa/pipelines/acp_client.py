@@ -11,12 +11,11 @@ new, or — when the run's ``session_id`` param carries the id a previous
 exchange's result and journal row recorded — the agent's prior session
 resumed over ``session/load`` (#416): the id is the run-to-run handle, and
 every exchange's id lands in the ``acp.exchange`` result so the next run
-can name it. The mediation
-itself — permission asks answered by the deterministic policy, file reads
-answered from the jailed workspace, every ask and read journalled — is
-:class:`paa.acp.client.AcpClient`'s, unchanged; this module is the
-pipeline-shaped wrapper around it, exactly as :mod:`paa.observe.pipeline`
-is the wrapper around the observer.
+can name it. The mediation itself — permission asks answered by the
+deterministic policy, file reads answered from the jailed workspace, every
+ask and read journalled — is :class:`paa.acp.client.AcpClient`'s, unchanged;
+this module is the pipeline-shaped wrapper around it, exactly as
+:mod:`paa.observe.pipeline` is the wrapper around the observer.
 
 What the run journals, honestly:
 
