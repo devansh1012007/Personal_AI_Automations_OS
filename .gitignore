@@ -52,3 +52,12 @@ docs/agent-ops/**/*.gz
 # 20261215-p1-make-undo-real/gates/ was untracked; the written gate report
 # (gates/gate-*.md) stays tracked.
 docs/agent-ops/**/*.log
+
+# Demo artifact (#355): scripts/record_demo.py builds paa-record-demo/ under
+# <repo>/download/ by default (--out DIR writes it elsewhere). It is
+# regenerable by re-running the script and read by nothing in CI, tests or
+# docs, so a default run must not leave it as untracked files for `git add -A`
+# to sweep in — the way the coverage binary (e000368) and the gate-tool state
+# (bcc030c) were. Anchored at the root: a directory merely named download
+# elsewhere in the tree stays trackable.
+/download/
