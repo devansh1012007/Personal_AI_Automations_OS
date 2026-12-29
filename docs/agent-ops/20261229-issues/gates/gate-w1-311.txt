@@ -1,0 +1,4 @@
+# Gate (local, branch fix/311 @ 2f9408ed) — 2026-12-29T10:21:36Z
+ruff: All checks passed!
+mypy: Success: no issues found in 338 source files
+status: status: README.md block matches the generated block

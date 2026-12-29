@@ -1,0 +1,11 @@
+# Gate (local, branch fix/304 @ 387f3c87) — 2026-12-29T09:59:09Z
+ruff: All checks passed!
+mypy: Success: no issues found in 337 source files
+status: status: README.md block matches the generated block
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/sandbox/test_session.py::TestMemoryCeiling::test_a_breaching_child_is_killed_by_the_envelope_not_the_clock
+1 failed, 11475 passed, 271 skipped, 2 xfailed, 4 warnings in 2427.37s (0:40:27)
+pytest exit=1
