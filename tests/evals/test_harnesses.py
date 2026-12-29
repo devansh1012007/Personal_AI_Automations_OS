@@ -8,11 +8,14 @@ from it. These tests pin both, plus the two scripted fixtures' own
 contract: their scripts exist and their ids are what the matrix cites.
 The module overview is pinned the derived way (issue #265): its rows come
 from known_adapters() itself, so an adapter the overview forgot fails a
-test instead of misleading a reader.
+test instead of misleading a reader. The vendor launchers' version gate is
+locked the structural way (issue #367): the scripts read a vendor banner
+through the registry's one parser, never through a regex of their own.
 """
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -185,3 +188,43 @@ class TestTheModuleOverview:
             f"its tier; missing: {', '.join(unmentioned)} — update the "
             "overview when the registry grows (issue #265)"
         )
+
+
+class TestTheOneVersionParser:
+    """Issue #367: the vendor launchers carry no private version regex.
+
+    The decision on a vendor banner and the refusal message that quotes it
+    must name the same token, and the only way that holds by construction is
+    one parser: each launcher imports ``parse_reported_version`` and none of
+    them imports ``re``. The pre-#367 launchers each carried
+    ``re.search(r"(\\d+)\\.(\\d+)\\.(\\d+)")`` -- byte-identical to the
+    registry's pattern, so no behavioural test could tell the two apart;
+    this lock reads the modules' imports instead and fails on that shape.
+    """
+
+    #: The repository data scripts a vendor binary is launched through.
+    #: ``droid`` is included: its probe had the same shape under another
+    #: name (``_STUB_VERSION_RE``), which the issue named too.
+    LAUNCHERS = ("claude_code.py", "droid.py", "opencode.py")
+
+    def test_each_launcher_imports_the_shared_parser_and_no_regex(self) -> None:
+        for name in self.LAUNCHERS:
+            path = task_set_root() / "harnesses" / name
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            regex_modules: set[str] = set()
+            parsed_through: set[str] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    regex_modules.update(alias.name.split(".")[0] for alias in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.module is not None:
+                    if node.module == "paa.evals.harnesses":
+                        parsed_through.update(alias.name for alias in node.names)
+                    else:
+                        regex_modules.add(node.module.split(".")[0])
+            assert "parse_reported_version" in parsed_through, (
+                f"{name} must quote the registry parser's own token"
+            )
+            assert "re" not in regex_modules, (
+                f"{name} compiles or searches a regex of its own; a version "
+                "is read through paa.evals.harnesses (one parser, no drift)"
+            )
