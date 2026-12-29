@@ -248,7 +248,7 @@ beyond existence.
 - Expected: A delegated child either runs or the run reports otherwise.
 - Actual: The door prints `completed` per child and journals a completed delegation lineage without any worker code executing; a reader of the ledger would conclude the workers did their work.
 - Impact: A shipped CLI surface can record success with no work behind it — the "succeeding wrongly" pattern the vision exists to prevent, albeit loudly documented in the docstring with the follow-up named (cross-ref: agent-15 F-15-01 — independently confirmed here).
-- Recommended fix: Wire the per-builtin one-shot drivers (the CLI already contains them, e.g. `_run_observe_pipeline` at `cli/pipeline.py:692+`) into `default_host_runners`, or refuse composition until they are wired.
+- Recommended fix: Wire the per-builtin one-shot drivers (the CLI already contains them, e.g. `_run_observe_pipeline` at `cli/pipeline.py:892+`) into `default_host_runners`, or refuse composition until they are wired.
 - Missing test: A door-level test asserting each `default_host_runners` runner actually executes its builtin would have caught it.
 
 ### [F-24-09] Workspace snapshotter is a protocol with no wired implementation — README's crash-recovery claim overreaches
