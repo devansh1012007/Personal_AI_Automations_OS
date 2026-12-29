@@ -15,6 +15,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
   must be an absolute `http(s)` URL and, with the door enabled, loopback unless
   `PAA_ALLOW_NON_LOOPBACK=1` is set — the API bearer travels to it.
 
+- The daemon runs an ambient intake loop (ADR-0061), a sixth supervised loop, but only while
+  `PAA_AMBIENT__ENABLED=true` — off (the default) it returns without polling an adapter, writing a
+  ledger row or touching the network. Every polled trigger is journalled (`TRIGGER_RECEIVED`, then
+  `ELIGIBILITY_DECIDED` on the same deterministic lineage, so a redelivered trigger id dedupes)
+  before anything is sent; a needs-approval decision is pushed through the Telegram adapter under
+  the quiet-hours and push gates, and the digest is folded at `PAA_AMBIENT__DIGEST_TIMES` and sent
+  to the operator chat, its window advancing only on a confirmed delivery (#425).
+
 ### Security
 
 - The RPC pipeline host compares the run nonce with `secrets.compare_digest` over the

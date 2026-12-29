@@ -130,7 +130,7 @@ responsibility and the files it contains. All paths are repository-relative.
 | API factory | `src/paa/api/app.py:58` | `create_app(runtime)` |
 | Programmatic runtime | `src/paa/runtime.py:1406` | `Runtime.build()` |
 | API factory | `src/paa/api/app.py:60` | `create_app(runtime)` |
-| Daemon | `src/paa/daemon.py:67` | `Daemon(runtime)` |
+| Daemon | `src/paa/daemon.py:80` | `Daemon(runtime)` |
 
 ## tests/
 

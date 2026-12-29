@@ -96,7 +96,7 @@ flowchart TD
 | `EscalatingModelRouter` (`models/router.py:179`) | Local-first routing with explicit, logged escalation to frontier | `complete()` / `complete_structured()` | Local provider, optional frontier provider, `LedgerStore` | `RouterModelAdapter` (via agents) | Writes `MODEL_ESCALATED` ledger event before frontier call |
 | `RouterModelAdapter` (`src/paa/runtime.py:180`) | Bridges agents' `ModelLike` protocol to the escalation router | `complete_structured()` (`src/paa/runtime.py:209`) | `EscalatingModelRouter` | All reasoning agents | No persistence (router logs escalations) |
 | `RecoveryEngine` (`ledger/recovery.py:1145`) | Post-crash boot sweep: replay, reconcile workspace, re-queue | `RecoveryEngine.boot_sweep()` (`recovery.py:1297`) | `LedgerStore`, `Database`, optional `WorkspaceSnapshotter`, optional queue requeuer | `ChiefOrchestrator.boot()` (`src/paa/agents/orchestrator.py:1388`) | Writes `RECOVERY_REPLAY_COMPLETED`/`STATE_ROLLBACK_TRIGGERED`/`TASK_ABANDONED` events; restores workspace |
-| `Daemon` (`daemon.py:64`) | Background loops: dispatch, ingestion, maintenance | `Daemon.start()` (`daemon.py:108`) | `Runtime`, `MemoryCreator`, `DecaySweeper` | `paa serve` (`cli/main.py:1257-1329`) | Claims queue messages; runs decay sweep; ingests signals |
+| `Daemon` (`daemon.py:77`) | Background loops: dispatch, ingestion, maintenance | `Daemon.start()` (`daemon.py:121`) | `Runtime`, `MemoryCreator`, `DecaySweeper` | `paa serve` (`cli/main.py:1257-1329`) | Claims queue messages; runs decay sweep; ingests signals |
 | `MemoryCreator` (`memory/creator.py`) | Ingests unprocessed signals into hot-serving facts | `MemoryCreator.run_batch()` | `Database`, `FactRepository` | Daemon ingestion loop | Writes entities/facts |
 | `DecaySweeper` (`memory/decay.py`) | Evicts stale facts via `C(t)=C₀·e⁻ˡᵃᵐᵇᵈᵃ·t` | `DecaySweeper.sweep()` | `Database`, `DomainPolicy` | Daemon maintenance loop | Deletes/archives stale fact rows |
 | `DeterministicValidationEngine` (`validation/engine.py:192`) | Binary PASS/FAIL: schema → AST → patch → drift → tests | `validate()` (`validation/engine.py:215`) | `AstSecurityScanner`, `SchemaValidator`, `UnifiedDiffValidator`, `WorkspaceSnapshot`, optional `PytestRunner`/`Sandbox` | `CriticValidatorAdapter` (`runtime.py:115`) | Runs tests in sandbox (only check that executes code) |
@@ -153,7 +153,7 @@ Agent.handle (reasoning.py)
 API POST /signals (api/app.py:172)
   → SignalRepository.record() (signals.py:173)
     → cold_lake_signals row (+ CAS blob if oversized)
-Daemon ingestion loop (daemon.py:239)
+Daemon ingestion loop (daemon.py:252)
   → MemoryCreator.run_batch() (memory/creator.py)
     → claim_unprocessed signals
     → FactRepository.add_fact / upsert_entity (memory/facts.py:844, :373)

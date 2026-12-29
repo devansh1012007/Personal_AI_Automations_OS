@@ -126,7 +126,7 @@ beyond existence.
 5. **Recovery/snapshotter wiring**: `runtime.py:718-723` constructs `RecoveryEngine`
    without a snapshotter → `recovery.py:988-997` logs `checkpoint_skipped`
    (F-24-09).
-6. **Allocator wiring**: `daemon.py:266-311` tick (gated off by default) →
+6. **Allocator wiring**: `daemon.py:279-324` tick (gated off by default) →
    `orchestrator.run_allocation` → `context/allocator.py:270` claim on
    `workers:alloc` — no enqueue site exists anywhere in `src` (F-24-12).
 7. **Usage/cost path**: providers parse `usage`
@@ -298,7 +298,7 @@ beyond existence.
 - Confidence: confirmed
 - Category: consistency
 - Component: src/paa/context/allocator.py ↔ queue producers
-- Location: `src/paa/context/allocator.py:270` (the only `queue.claim(StreamName.WORKERS_ALLOC, …)` site); repo-wide grep shows no enqueue site for `WORKERS_ALLOC` in `src/` (stream constant `src/paa/storage/queue/base.py:60`); daemon wiring exists but gated off (`src/paa/daemon.py:266-311`; `AllocatorSettings.enabled` default `False` per ADR-0036)
+- Location: `src/paa/context/allocator.py:270` (the only `queue.claim(StreamName.WORKERS_ALLOC, …)` site); repo-wide grep shows no enqueue site for `WORKERS_ALLOC` in `src/` (stream constant `src/paa/storage/queue/base.py:60`); daemon wiring exists but gated off (`src/paa/daemon.py:279-324`; `AllocatorSettings.enabled` default `False` per ADR-0036)
 - Root cause: The allocator loop, scoring, and daemon supervision were built (ADR-0036's "off by default"), but the producer of candidate work items was never implemented (cross-ref: agent-08 — independently confirmed here).
 - Trigger: Enabling `allocator.enabled` and running the daemon.
 - Expected: The allocator scores a populated queue.
