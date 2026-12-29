@@ -1,0 +1,16 @@
+# ci run 52303827462 (PR #548 fix/304 5802eb85 2026-12-28T13:21Z FAILURE)
+# workflow=ci status=completed conclusion=failure head=5802eb85 branch=n/a created=n/a updated=n/a
+# source: [RAN] ghw run view <id> --json jobs,status,conclusion (read-only). ghw run view <id> --log-failed returned 0 bytes / exit 0.
+# jobs: name | conclusion | start..end | failed steps
+  ChatApp lifecycle regression (verbose) | success | 2026-12-28T15:25:28Z..2026-12-28T15:26:32Z
+  coverage (floor 84) | success | 2026-12-28T15:00:57Z..2026-12-28T15:19:47Z
+  dependency audit (pip-audit) | success | 2026-12-28T14:59:45Z..2026-12-28T15:00:22Z
+  embed image separation | success | 2026-12-28T15:20:40Z..2026-12-28T15:26:34Z
+  gate (all) | success | 2026-12-28T15:10:10Z..2026-12-28T15:24:50Z
+  gate (dev) | success | 2026-12-28T15:09:06Z..2026-12-28T15:22:32Z
+  gate (minimal) | success | 2026-12-28T15:08:12Z..2026-12-28T15:20:32Z
+  packaging (build + twine) | success | 2026-12-28T15:08:54Z..2026-12-28T15:09:11Z
+  platform tests (macos-latest) | success | 2026-12-28T14:55:34Z..2026-12-28T14:58:23Z
+  platform tests (windows-latest) | success | 2026-12-28T14:44:07Z..2026-12-28T14:46:43Z
+  secret scan (gitleaks) | failure | 2026-12-28T14:55:55Z..2026-12-28T14:56:04Z | FAILED: step 4 scan
+  status (--check) | failure | 2026-12-28T15:13:14Z..2026-12-28T15:14:07Z | FAILED: step 6 check the README status block

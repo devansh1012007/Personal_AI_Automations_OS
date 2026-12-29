@@ -1,0 +1,10 @@
+# gitleaks local reproduction of ci.yml:635 (./gitleaks git --redact --no-banner --log-opts="--full-history HEAD" .)
+# gitleaks 8.28.0 from the release URL pinned at ci.yml:629-630, sha256 verified OK against ci.yml:631; isolated scratch clone, each commit checked out so its own .gitleaks.toml/.gitleaksignore applied.
+HEAD=5802eb85: 2376 commits scanned. no leaks found
+HEAD=bb3141a1: 2389 commits scanned. no leaks found
+HEAD=f93a0ba3: 2375 commits scanned. no leaks found
+HEAD=fba61670: 2377 commits scanned. no leaks found
+HEAD=2671e311: 2388 commits scanned. no leaks found
+HEAD=f12ce287: 2636 commits scanned. no leaks found
+HEAD=40deda1f: 2635 commits scanned. no leaks found
+HEAD=8eeaf897: 2632 commits scanned. no leaks found

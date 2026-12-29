@@ -1,0 +1,17 @@
+# ci run 52413728348 (PR #548 fix/304 bb3141a1 2026-12-29T00:04Z FAILURE)
+# workflow=ci status=completed conclusion=failure head=bb3141a1 branch=fix/304-acp-write-terminal-residual created=2026-12-29T00:04:34Z updated=2026-12-29T00:24:37Z
+# source: [RAN] ghw run view <id> --json jobs,status,conclusion (read-only). ghw run view <id> --log-failed returned 0 bytes / exit 0.
+# jobs: name | conclusion | start..end | failed steps
+  ChatApp lifecycle regression (verbose) | success | 2026-12-29T00:04:42Z..2026-12-29T00:05:37Z
+  bundle-verify (trusted) | neutral | 2026-12-29T00:05:04Z..2026-12-29T00:05:04Z
+  coverage (floor 84) | success | 2026-12-29T00:04:43Z..2026-12-29T00:24:37Z
+  dependency audit (pip-audit) | success | 2026-12-29T00:04:43Z..2026-12-29T00:05:28Z
+  embed image separation | success | 2026-12-29T00:04:42Z..2026-12-29T00:10:45Z
+  gate (all) | success | 2026-12-29T00:04:55Z..2026-12-29T00:20:44Z
+  gate (dev) | success | 2026-12-29T00:04:43Z..2026-12-29T00:22:04Z
+  gate (minimal) | success | 2026-12-29T00:04:41Z..2026-12-29T00:15:12Z
+  packaging (build + twine) | success | 2026-12-29T00:04:42Z..2026-12-29T00:05:03Z
+  platform tests (macos-latest) | success | 2026-12-29T00:04:39Z..2026-12-29T00:07:09Z
+  platform tests (windows-latest) | success | 2026-12-29T00:04:38Z..2026-12-29T00:07:50Z
+  secret scan (gitleaks) | failure | 2026-12-29T00:04:42Z..2026-12-29T00:04:52Z | FAILED: step 4 scan
+  status (--check) | success | 2026-12-29T00:04:42Z..2026-12-29T00:05:42Z
