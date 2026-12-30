@@ -822,3 +822,89 @@ class TestRecordProxyMcpConfig:
             and node.value.startswith("from paa.cli.main import app")
         ]
         assert unrooted == []
+
+
+class TestThirdPartyBridgeArtifactDigestVerification:
+    """``HarnessBinding.verify_package_digest`` verifies sha256/sha512 pins fail-closed (#311)."""
+
+    def _pinned_bridge(self, digest: str) -> HarnessBinding:
+        return HarnessBinding(
+            name="claude-code-acp-test",
+            description="Synthetic pinned bridge for digest verification tests",
+            argv_factory=lambda _ctx: ("/usr/bin/true",),
+            version_range="==1.2.3",
+            evidence_tier_cap="T2",
+            third_party_acp_bridge=True,
+            package_name="@example/claude-code-acp",
+            package_digest=digest,
+            approval_mode="mediated",
+            verified=False,
+        )
+
+    def test_verify_package_digest_accepts_matching_sha256_and_sha512(
+        self, tmp_path: Path
+    ) -> None:
+        import hashlib
+
+        artifact = tmp_path / "bridge.bin"
+        payload = b"verified-bridge-artifact-bytes"
+        artifact.write_bytes(payload)
+
+        sha256_pin = f"sha256:{hashlib.sha256(payload).hexdigest()}"
+        sha512_pin = f"sha512:{hashlib.sha512(payload).hexdigest()}"
+        assert self._pinned_bridge(sha256_pin).verify_package_digest(artifact) == sha256_pin
+        assert self._pinned_bridge(sha512_pin).verify_package_digest(artifact) == sha512_pin
+
+    def test_verify_package_digest_refuses_mismatch_missing_and_unpinned(
+        self, tmp_path: Path
+    ) -> None:
+        artifact = tmp_path / "bridge.bin"
+        artifact.write_bytes(b"actual-bytes")
+
+        wrong_pin = "sha256:" + ("0" * 64)
+        binding = self._pinned_bridge(wrong_pin)
+        with pytest.raises(ThreadError, match="ACP_BRIDGE_DIGEST_MISMATCH"):
+            binding.verify_package_digest(artifact)
+
+        with pytest.raises(ThreadError, match="ACP_BRIDGE_ARTIFACT_UNREADABLE"):
+            binding.verify_package_digest(tmp_path / "does-not-exist.bin")
+
+        unpinned = _binding("claude-code")
+        with pytest.raises(ThreadError, match="ACP_BRIDGE_UNPINNED"):
+            unpinned.verify_package_digest(artifact)
+
+
+def test_segment_persists_acp_session_id_and_last_acp_session_id_lookup() -> None:
+    """``Segment.acp_session_id`` and ``ThreadRecord.last_acp_session_id()`` round-trip (#416)."""
+    from paa.thread.record import Segment, ThreadRecord
+
+    rec = ThreadRecord(
+        id="t-416",
+        title="ACP resume test",
+        workspace="/tmp/ws",
+        created_at="2026-12-30T00:00:00.000+00:00",
+        updated_at="2026-12-30T00:00:00.000+00:00",
+        mandate={"mandate_id": "m-1"},
+    )
+    assert rec.last_acp_session_id() is None
+
+    seg1 = Segment(
+        segment_id="seg-1",
+        harness="opencode-acp",
+        started_at="2026-12-30T00:00:01.000+00:00",
+        packet_sha256="a" * 64,
+    )
+    rec.open_segment(seg1)
+    rec.close_segment(
+        "seg-1",
+        ended_at="2026-12-30T00:00:05.000+00:00",
+        reason="completed",
+        exit_code=0,
+        timed_out=False,
+        duration_ms=4000.0,
+        record_run_dir=None,
+        acp_session_id="sess-opencode-1",
+    )
+    assert rec.last_acp_session_id() == "sess-opencode-1"
+    assert rec.last_acp_session_id(harness="opencode-acp") == "sess-opencode-1"
+    assert rec.last_acp_session_id(harness="codex-acp") is None

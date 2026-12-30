@@ -40,6 +40,8 @@ it has not marked is a registry that lies about what it can run.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 import re
 import shutil
@@ -571,6 +573,44 @@ class HarnessBinding:
                 harness=self.name,
                 verified_at=self.verified_at,
             )
+
+    def verify_package_digest(self, artifact_path: Path | str) -> str:
+        """Verify an installed bridge artifact against ``package_digest`` (#311).
+
+        Fails closed when ``package_digest`` is unset, when ``artifact_path``
+        cannot be read as a regular file, or when the computed digest does not
+        match the pinned digest in constant time.
+        """
+        if self.package_digest is None:
+            raise ThreadError(
+                "ACP_BRIDGE_UNPINNED: cannot verify artifact without a pinned package_digest",
+                harness=self.name,
+            )
+        algo, expected_hex = self.package_digest.split(":", 1)
+        target = Path(artifact_path)
+        try:
+            if not target.is_file():
+                raise OSError("artifact path is not a regular file")
+            hasher = hashlib.new(algo)
+            with target.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(65536), b""):
+                    hasher.update(chunk)
+        except OSError as exc:
+            raise ThreadError(
+                "ACP_BRIDGE_ARTIFACT_UNREADABLE: bridge artifact could not be read",
+                harness=self.name,
+                error_type=type(exc).__name__,
+            ) from exc
+        actual_hex = hasher.hexdigest()
+        actual_digest = f"{algo}:{actual_hex}"
+        if not hmac.compare_digest(actual_hex, expected_hex):
+            raise ThreadError(
+                "ACP_BRIDGE_DIGEST_MISMATCH: bridge artifact digest does not match pin",
+                harness=self.name,
+                expected=self.package_digest,
+                actual=actual_digest,
+            )
+        return actual_digest
 
     def command_for(self, context: BindingContext) -> tuple[str, ...]:
         return self.argv_factory(context)
