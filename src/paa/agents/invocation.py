@@ -84,6 +84,7 @@ class InvocationContext:
     granted_capabilities: frozenset[str] | None = None
     granted_effects: frozenset[str] | None = None
     thread_id: str | None = None
+    acp_session_id: str | None = None
 
 
 class InvocationOutcome(str, enum.Enum):
@@ -243,6 +244,7 @@ class InvocationResult:
     record_run_dir: str | None = None
     record_bundle_digest: str | None = None
     usage: InvocationUsage | None = None
+    acp_session_id: str | None = None
 
 
 @runtime_checkable
