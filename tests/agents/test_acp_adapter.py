@@ -807,3 +807,98 @@ class TestClientFactorySeam:
         assert isinstance(captured[0], AcpClient)
         expected = uuid.uuid5(uuid.NAMESPACE_URL, f"paa:acp-invocation:{ctx.correlation_id}")
         assert captured[0].correlation_id == expected
+
+
+
+class TestAcpAdapterSessionLoad:
+    """``AcpSubagentAdapter`` returns live session id and resumes via ``load_session`` (#416)."""
+
+    async def test_fresh_invocation_returns_acp_session_id(
+        self, ledger, tmp_path: Path
+    ) -> None:
+        from paa.coder.permissions import ToolPermissionPolicy
+
+        fake = _FakeAcpClient()
+        adapter = AcpSubagentAdapter(
+            sandbox=_RecordingSandbox(),
+            policy=ToolPermissionPolicy(),
+            ledger=ledger,
+            client_factory=lambda argv: fake,
+        )
+        result = await adapter.invoke(_ctx(tmp_path))
+        assert result.outcome is InvocationOutcome.COMPLETED
+        assert isinstance(result.acp_session_id, str) and result.acp_session_id
+
+    async def test_invocation_with_acp_session_id_calls_load_session(
+        self, ledger, tmp_path: Path
+    ) -> None:
+        from paa.coder.permissions import ToolPermissionPolicy
+
+        loaded: list[str] = []
+
+        class _ResumableFakeClient(_FakeAcpClient):
+            async def load_session(
+                self, session_id: str, *, timeout_seconds: float = 10.0
+            ) -> str:
+                loaded.append(session_id)
+                return session_id
+
+        fake = _ResumableFakeClient()
+        adapter = AcpSubagentAdapter(
+            sandbox=_RecordingSandbox(),
+            policy=ToolPermissionPolicy(),
+            ledger=ledger,
+            client_factory=lambda argv: fake,
+        )
+        base = _ctx(tmp_path)
+        resumed_ctx = InvocationContext(
+            invocation_id=base.invocation_id,
+            correlation_id=base.correlation_id,
+            parent_task_id=base.parent_task_id,
+            child_task_id=base.child_task_id,
+            manifest=base.manifest,
+            mandate=base.mandate,
+            obligations=base.obligations,
+            adapter_kind=base.adapter_kind,
+            task_prompt=base.task_prompt,
+            timeout_s=base.timeout_s,
+            env_release=base.env_release,
+            task_context=base.task_context,
+            acp_session_id="sess-resume-42",
+        )
+        result = await adapter.invoke(resumed_ctx)
+        assert result.outcome is InvocationOutcome.COMPLETED
+        assert loaded == ["sess-resume-42"]
+        assert result.acp_session_id == "sess-resume-42"
+
+    async def test_invocation_with_acp_session_id_fails_closed_without_load_session(
+        self, ledger, tmp_path: Path
+    ) -> None:
+        from paa.coder.permissions import ToolPermissionPolicy
+
+        fake = _FakeAcpClient()
+        adapter = AcpSubagentAdapter(
+            sandbox=_RecordingSandbox(),
+            policy=ToolPermissionPolicy(),
+            ledger=ledger,
+            client_factory=lambda argv: fake,
+        )
+        base = _ctx(tmp_path)
+        resumed_ctx = InvocationContext(
+            invocation_id=base.invocation_id,
+            correlation_id=base.correlation_id,
+            parent_task_id=base.parent_task_id,
+            child_task_id=base.child_task_id,
+            manifest=base.manifest,
+            mandate=base.mandate,
+            obligations=base.obligations,
+            adapter_kind=base.adapter_kind,
+            task_prompt=base.task_prompt,
+            timeout_s=base.timeout_s,
+            env_release=base.env_release,
+            task_context=base.task_context,
+            acp_session_id="sess-resume-42",
+        )
+        result = await adapter.invoke(resumed_ctx)
+        assert result.outcome is InvocationOutcome.FAILED
+        assert "session/load" in result.detail

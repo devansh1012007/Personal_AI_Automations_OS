@@ -315,9 +315,18 @@ class AcpSubagentAdapter:
             self._assert_budget_left(budget_s, started_at)
             await self._within_budget(client.initialize, budget_s, started_at)
             self._assert_budget_left(budget_s, started_at)
-            session_id = await self._within_budget(
-                client.new_session, budget_s, started_at
-            )
+            requested_session = (ctx.acp_session_id or "").strip()
+            if requested_session:
+                load_fn = getattr(client, "load_session", None)
+                if not callable(load_fn):
+                    raise RuntimeError("ACP client does not support session/load")
+                session_id = await self._within_budget(
+                    lambda: load_fn(requested_session), budget_s, started_at
+                )
+            else:
+                session_id = await self._within_budget(
+                    client.new_session, budget_s, started_at
+                )
             turn_in_flight = True
             self._assert_budget_left(budget_s, started_at)
             stop_reason = await self._within_budget(
@@ -387,6 +396,7 @@ class AcpSubagentAdapter:
             started_at=started_at,
             ended_at=ended_at,
             detail=detail,
+            acp_session_id=session_id,
         )
 
     # -- the runnable facts --------------------------------------------------
