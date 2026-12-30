@@ -34,6 +34,7 @@ import json
 import uuid
 from collections.abc import Callable, Mapping
 from typing import Any, Final
+from urllib.parse import urlencode
 
 import httpx
 
@@ -55,6 +56,8 @@ CHAT_TASK_TOOL_NAMES: Final[frozenset[str]] = frozenset(
     {
         "api_submit_task",
         "api_task_status",
+        "api_list_tasks",
+        "api_list_open_approvals",
         "api_swap_thread_harness",
         "api_message_agent",
     }
@@ -66,6 +69,12 @@ _TOOL_DESCRIPTIONS: Final[dict[str, str]] = {
         "(args: goal, optional modality, workspace_path, target_agent)."
     ),
     "api_task_status": "Read status of a PAA task by correlation_id.",
+    "api_list_tasks": (
+        "List open PAA tasks (optional args: phase, requester, limit 1..500)."
+    ),
+    "api_list_open_approvals": (
+        "List open human approval prompts waiting on a decision (optional arg: limit 1..500)."
+    ),
     "api_swap_thread_harness": (
         "Swap the harness of an existing PAA thread "
         "(args: thread_id, to_harness, optional reason)."
@@ -217,6 +226,30 @@ def _plan(name: str, args: dict[str, Any]) -> tuple[str, str, dict[str, Any] | N
         return "POST", "/tasks", body
     if name == "api_task_status":
         return "GET", f"/tasks/{_uuid_arg(args, 'correlation_id')}", None
+    if name == "api_list_tasks":
+        params: dict[str, str] = {}
+        phase = args.get("phase")
+        if isinstance(phase, str) and phase.strip():
+            params["phase"] = phase.strip()
+        requester = args.get("requester")
+        if isinstance(requester, str) and requester.strip():
+            params["requester"] = requester.strip()
+        limit = args.get("limit")
+        if limit is not None:
+            if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 500):
+                raise ValueError("limit must be an integer between 1 and 500")
+            params["limit"] = str(limit)
+        qs = f"?{urlencode(params)}" if params else ""
+        return "GET", f"/tasks{qs}", None
+    if name == "api_list_open_approvals":
+        params = {}
+        limit = args.get("limit")
+        if limit is not None:
+            if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 500):
+                raise ValueError("limit must be an integer between 1 and 500")
+            params["limit"] = str(limit)
+        qs = f"?{urlencode(params)}" if params else ""
+        return "GET", f"/gates{qs}", None
     if name == "api_swap_thread_harness":
         tid = _uuid_arg(args, "thread_id")
         to_harness = str(args.get("to_harness", "")).strip()

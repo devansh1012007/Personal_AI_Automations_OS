@@ -454,3 +454,59 @@ async def test_an_invalid_uuid_argument_refuses_before_any_request(
         ]
     finally:
         await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_list_tasks_and_open_approvals_plan_and_validate_limit(
+    settings: Settings,
+) -> None:
+    """``api_list_tasks`` and ``api_list_open_approvals`` hit GET /tasks and GET /gates (#307)."""
+    runtime = await Runtime.build(settings, run_recovery=False)
+    seen: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, str(request.url.raw_path.decode("ascii"))))
+        return httpx.Response(200, json={"items": []})
+
+    try:
+        session_id = uuid.uuid4()
+        door = ChatTaskTools(
+            runtime.ledger,
+            base_url="http://127.0.0.1:9",
+            api_token="test-bearer-token-307",
+            client_factory=lambda: httpx.AsyncClient(
+                base_url="http://127.0.0.1:9",
+                transport=httpx.MockTransport(handler),
+            ),
+        )
+        out_tasks = await door.dispatch(
+            "api_list_tasks",
+            {"phase": "awaiting_human", "requester": "alice", "limit": 25},
+            session_id=session_id,
+        )
+        assert out_tasks == '{"items": []}'
+        out_gates = await door.dispatch(
+            "api_list_open_approvals",
+            {"limit": 10},
+            session_id=session_id,
+        )
+        assert out_gates == '{"items": []}'
+        assert seen == [
+            ("GET", "/tasks?phase=awaiting_human&requester=alice&limit=25"),
+            ("GET", "/gates?limit=10"),
+        ]
+
+        bad = await door.dispatch(
+            "api_list_tasks",
+            {"limit": 999},
+            session_id=session_id,
+        )
+        assert bad == "error: ValueError: limit must be an integer between 1 and 500"
+        bad_bool = await door.dispatch(
+            "api_list_open_approvals",
+            {"limit": True},
+            session_id=session_id,
+        )
+        assert bad_bool == "error: ValueError: limit must be an integer between 1 and 500"
+    finally:
+        await runtime.close()
