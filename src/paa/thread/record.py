@@ -158,6 +158,7 @@ class Segment(BaseModel):
     record_run_dir: str | None = None
     task_completion: str = "unverified"
     completion_checks: list[dict[str, Any]] | None = None
+    acp_session_id: str | None = None
 
     @property
     def is_open(self) -> bool:
@@ -220,6 +221,7 @@ class ThreadRecord(BaseModel):
         workspace_state: dict[str, Any] | None = None,
         task_completion: str | None = None,
         completion_checks: list[dict[str, Any]] | None = None,
+        acp_session_id: str | None = None,
     ) -> Segment:
         """Fill in one open segment's end fields, exactly once.
 
@@ -268,6 +270,8 @@ class ThreadRecord(BaseModel):
                 update["task_completion"] = task_completion
             if completion_checks is not None:
                 update["completion_checks"] = completion_checks
+            if acp_session_id is not None:
+                update["acp_session_id"] = acp_session_id
             closed = existing.model_copy(update=update)
             self.segments[index] = closed
             self.updated_at = _utc_now_iso()
@@ -290,6 +294,15 @@ class ThreadRecord(BaseModel):
             if segment.is_open:
                 return segment
             return None
+        return None
+
+    def last_acp_session_id(self, *, harness: str | None = None) -> str | None:
+        """Most recent recorded ACP session id on this thread, optionally per harness (#416)."""
+        for segment in reversed(self.segments):
+            if harness is not None and segment.harness != harness:
+                continue
+            if segment.acp_session_id:
+                return segment.acp_session_id
         return None
 
     # -- views ---------------------------------------------------------------
