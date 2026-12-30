@@ -126,7 +126,7 @@ beyond existence.
 5. **Recovery/snapshotter wiring**: `runtime.py:719-724` constructs `RecoveryEngine`
    without a snapshotter → `recovery.py:988-997` logs `checkpoint_skipped`
    (F-24-09).
-6. **Allocator wiring**: `daemon.py:275-320` tick (gated off by default) →
+6. **Allocator wiring**: `daemon.py:279-324` tick (gated off by default) →
    `orchestrator.run_allocation` → `context/allocator.py:270` claim on
    `workers:alloc` — no enqueue site exists anywhere in `src` (F-24-12).
 7. **Usage/cost path**: providers parse `usage`
@@ -248,7 +248,7 @@ beyond existence.
 - Expected: A delegated child either runs or the run reports otherwise.
 - Actual: The door prints `completed` per child and journals a completed delegation lineage without any worker code executing; a reader of the ledger would conclude the workers did their work.
 - Impact: A shipped CLI surface can record success with no work behind it — the "succeeding wrongly" pattern the vision exists to prevent, albeit loudly documented in the docstring with the follow-up named (cross-ref: agent-15 F-15-01 — independently confirmed here).
-- Recommended fix: Wire the per-builtin one-shot drivers (the CLI already contains them, e.g. `_run_observe_pipeline` at `cli/pipeline.py:692+`) into `default_host_runners`, or refuse composition until they are wired.
+- Recommended fix: Wire the per-builtin one-shot drivers (the CLI already contains them, e.g. `_run_observe_pipeline` at `cli/pipeline.py:892+`) into `default_host_runners`, or refuse composition until they are wired.
 - Missing test: A door-level test asserting each `default_host_runners` runner actually executes its builtin would have caught it.
 
 ### [F-24-09] Workspace snapshotter is a protocol with no wired implementation — README's crash-recovery claim overreaches
@@ -298,7 +298,7 @@ beyond existence.
 - Confidence: confirmed
 - Category: consistency
 - Component: src/paa/context/allocator.py ↔ queue producers
-- Location: `src/paa/context/allocator.py:270` (the only `queue.claim(StreamName.WORKERS_ALLOC, …)` site); repo-wide grep shows no enqueue site for `WORKERS_ALLOC` in `src/` (stream constant `src/paa/storage/queue/base.py:60`); daemon wiring exists but gated off (`src/paa/daemon.py:275-320`; `AllocatorSettings.enabled` default `False` per ADR-0036)
+- Location: `src/paa/context/allocator.py:270` (the only `queue.claim(StreamName.WORKERS_ALLOC, …)` site); repo-wide grep shows no enqueue site for `WORKERS_ALLOC` in `src/` (stream constant `src/paa/storage/queue/base.py:60`); daemon wiring exists but gated off (`src/paa/daemon.py:279-324`; `AllocatorSettings.enabled` default `False` per ADR-0036)
 - Root cause: The allocator loop, scoring, and daemon supervision were built (ADR-0036's "off by default"), but the producer of candidate work items was never implemented (cross-ref: agent-08 — independently confirmed here).
 - Trigger: Enabling `allocator.enabled` and running the daemon.
 - Expected: The allocator scores a populated queue.

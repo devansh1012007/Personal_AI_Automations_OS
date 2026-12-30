@@ -45,7 +45,13 @@ class Surface(str, enum.Enum):
 
 
 #: Canonical quit spellings in the exact order shown by dashboard help (#145).
+#: The ``quit`` entry's aliases are derived from this one tuple, so help can
+#: neither advertise a spelling the input refuses nor hide one it accepts.
 QUIT_SPELLINGS: Final[tuple[str, ...]] = ("q", ":q", ":quit", "quit", "exit", "quit!")
+
+#: The non-canonical quit spellings — exactly what dashboard help lists, minus
+#: the canonical verb the entry already carries.
+_QUIT_ALIASES: Final[tuple[str, ...]] = tuple(s for s in QUIT_SPELLINGS if s != "quit")
 
 _ALL_SURFACES: Final[frozenset[Surface]] = frozenset(
     {Surface.DASHBOARD, Surface.CHAT, Surface.PLAIN}
@@ -98,7 +104,8 @@ class CommandEntry:
 
 
 #: Single canonical command table. Ordering matches the chat palette / help
-#: screen order for chat verbs and dashboard order for dashboard help.
+#: screen order for chat verbs, and is the dashboard help order for the
+#: dashboard verbs (``new`` first, ``quit`` last) — no second order list.
 COMMANDS: Final[tuple[CommandEntry, ...]] = (
     CommandEntry(
         canonical="new",
@@ -270,7 +277,7 @@ COMMANDS: Final[tuple[CommandEntry, ...]] = (
         canonical="quit",
         summary="exit the dashboard",
         surfaces=_ALL_SURFACES,
-        aliases=("q", ":q", ":quit", "exit", "quit!"),
+        aliases=_QUIT_ALIASES,
         dashboard_label=" / ".join(QUIT_SPELLINGS),
         surface_help=(
             (Surface.CHAT, "leave paa chat"),
@@ -323,25 +330,14 @@ def slash_help_map(surface: Surface) -> dict[str, str]:
     }
 
 
-def _dashboard_order_key(entry: CommandEntry) -> int:
-    order = (
-        "new",
-        "drive",
-        "cancel",
-        "status",
-        "ledger",
-        "gate",
-        "doctor",
-        "refresh",
-        "help",
-        "quit",
-    )
-    return order.index(entry.canonical) if entry.canonical in order else len(order)
-
-
 def dashboard_help_lines() -> list[str]:
-    """Generate the dashboard help panel lines from :data:`COMMANDS`."""
-    entries = sorted(commands_for(Surface.DASHBOARD), key=_dashboard_order_key)
+    """Generate the dashboard help panel lines from :data:`COMMANDS`.
+
+    The dashboard verbs render in the table's own order (``quit`` last, which
+    the lines around it rely on), which is the order the COMMANDS comment
+    promises and ``tests/tui/test_commands.py`` pins.
+    """
+    entries = commands_for(Surface.DASHBOARD)
     lines: list[str] = [
         "paa dashboard — command reference",
         "",

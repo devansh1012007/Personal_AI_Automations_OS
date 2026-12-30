@@ -6,7 +6,7 @@
 - **Path:** `src/paa/tui/chat/console.py` (the textual-free service) + `ConsoleScreen` and its modals in `src/paa/tui/chat/screens.py:1079`
 - **Main responsibility:** loop management as a TUI surface — the registry panel (trust, tier, version, evidence badge), install/activate/fork, and the six-check conformance run. A view plus a thin dispatcher: no new authority, no new gate, nothing model-decided.
 - **Architectural layer:** Presentation, on the C4.4 chat kit's thin-boundary rule (the operator dashboard stays Rich; the console is a screen of the chat app, not a sibling product)
-- **Entrypoints:** `ChatApp.console_service` (`src/paa/tui/chat/app.py:579:574`), the Ctrl+B binding (`src/paa/tui/chat/app.py:268-274:263-269`), and `paa chat --console` (`src/paa/cli/chat.py:355-357`)
+- **Entrypoints:** `ChatApp.console_service` (`src/paa/tui/chat/app.py:655`), the Ctrl+B binding (`src/paa/tui/chat/app.py:529`), and `paa chat --console` (`src/paa/cli/chat.py:383-388`)
 - **Public interfaces:** `ConsoleService`, `SkillPanelRow`, `PipelineForkRow`, `render_fork_overlay` (`src/paa/tui/chat/console.py`)
 - **Other modules that depend on it:** none — it is a leaf view; the chat app constructs it lazily, so a session that never opens the console pays nothing for it.
 
@@ -18,7 +18,7 @@ delegates to a surface that already exists and already decides, so the
 console can only ever be a thinner or thicker view of the same rules the
 CLI verbs enforce:
 
-- **The registry panel** reads `PipelineRegistry` (`src/paa/pipelines/registry.py:432`) — rows come from `registry.list()`, never a parallel hand-maintained list, so the panel cannot disagree with `paa pipeline list`. Installed extensions merge their two sources of truth: the marketplace package row (the five-gate record) and the skills-registry row (what a chat turn can dispatch) in `skill_rows` (`src/paa/tui/chat/console.py:336`).
+- **The registry panel** reads `PipelineRegistry` (`src/paa/pipelines/registry.py:457`) — rows come from `registry.list()`, never a parallel hand-maintained list, so the panel cannot disagree with `paa pipeline list`. Installed extensions merge their two sources of truth: the marketplace package row (the five-gate record) and the skills-registry row (what a chat turn can dispatch) in `skill_rows` (`src/paa/tui/chat/console.py:351`).
 - **Install / activate** drive the C8.4 `ChatExtensionSurface` (`src/paa/chat/extensions.py:418`) whole — discovery through the Claw-Hub adapter, install through ALL five gates (the smoke gate really stages and runs the entrypoint under the sandbox), activation against the staged bytes. The surface is built per action (`src/paa/tui/chat/console.py:429`) with the operator's own opt-in for unsigned local skills, so what runs is exactly what `paa skills` runs.
 - **Fork** is pinned to the two mechanisms the kit already offers, one per kind of loop (see below).
 - **The conformance run** drives the six-check runner for the chosen pipeline on a throwaway ledger (`src/paa/tui/chat/console.py:557`); the page rendered is the standard's own `render_reports` output (`src/paa/pipelines/conformance.py:130`), so the console cannot show a verdict the standard would phrase differently.
@@ -27,7 +27,7 @@ CLI verbs enforce:
 
 ### `console.py` — the service
 
-`ConsoleService` (`src/paa/tui/chat/console.py:286`) is constructed from the pieces the chat wiring already holds (ledger, relational backend, `PAA_HOME`, permission mode, and the runtime's sandbox — carried by `ChatWiring.sandbox`, `src/paa/tui/chat/wiring.py:82`). It owns no state beyond those references:
+`ConsoleService` (`src/paa/tui/chat/console.py:301`) is constructed from the pieces the chat wiring already holds (ledger, relational backend, `PAA_HOME`, permission mode, and the runtime's sandbox — carried by `ChatWiring.sandbox`, `src/paa/tui/chat/wiring.py:82`). It owns no state beyond those references:
 
 - `pipeline_rows()` / `fork_rows()` — the registry's own rows, plus the personal forks with their load verdicts (`ok`, `invalid (reason)`, `source no longer registered`).
 - `discover()` / `install()` / `activate()` — pass-throughs to the extension surface; a gate's refusal is returned as a refusal and rendered as one, never retried around.
@@ -50,7 +50,7 @@ The one-line status area names outcomes with glyphs (✓/✗), never colour alon
 
 ### The doors
 
-Ctrl+B and `/console` from the chat (`src/paa/tui/chat/app.py:519:514`), and `paa chat --console` opens the app on the console with Esc climbing back to the conversation (`src/paa/tui/chat/app.py:688-699:683-694`). The flag refuses the `--plain` combination rather than silently opening a surface the plain loop does not have (`src/paa/cli/chat.py:378-382`).
+Ctrl+B and `/console` from the chat (`src/paa/tui/chat/app.py:2249`), and `paa chat --console` opens the app on the console with Esc climbing back to the conversation (`src/paa/tui/chat/app.py:727-731`). The flag refuses the `--plain` combination rather than silently opening a surface the plain loop does not have (`src/paa/cli/chat.py:419-424`).
 
 ## Inputs and outputs
 

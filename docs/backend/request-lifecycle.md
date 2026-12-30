@@ -12,17 +12,17 @@ outcome through the backend. It reflects the actual execution order in
 | `paa run <id>` | `cli/main.py:358` | `run` → `Runtime.run()` |
 | API `POST /tasks` (`?run=true`) | `api/app.py:226` | `submit_task` → `Runtime.submit()` then `Runtime.run()` |
 | API `POST /tasks` (`?run=false`) | `api/app.py:226` | Submit + queue only; daemon drains later |
-| Daemon dispatch loop | `daemon.py:214` | `_claim_and_run()` → `Runtime.run(cid)` |
+| Daemon dispatch loop | `daemon.py:193` | `_claim_and_run()` → `Runtime.run(cid)` |
 | Recovery requeue | `recovery.py:1966` | `_requeue()` → queue → daemon dispatch |
 
-All converge on `ChiefOrchestrator.run()` (`src/paa/agents/orchestrator.py:597`).
+All converge on `ChiefOrchestrator.run()` (`src/paa/agents/orchestrator.py:808`).
 
 ## Phase 1 — Project existing state
 
 `run(correlation_id)` calls `project(self._ledger, correlation_id)`
 (`src/paa/agents/orchestrator.py:582`). If the projection is terminal, it returns immediately
 (`src/paa/agents/orchestrator.py:582`). Otherwise it builds an `AgentContext` from the
-modality profile (`_context_for`, `src/paa/agents/orchestrator.py:721`).
+modality profile (`_context_for`, `src/paa/agents/orchestrator.py:949`).
 
 ## Phase 2 — Hydrate context
 
@@ -55,7 +55,7 @@ Every emit re-projects (`project()`) so the next phase reads current state.
 
 ## Phase 4 — Policy check
 
-`check_policy()` (`src/paa/pipelines/builtin.py:792` — the facade method the
+`check_policy()` (`src/paa/pipelines/builtin.py:802` — the facade method the
 pipeline's `ctx.check_policy` reaches):
 - If a policy decision already exists or no policy agent, skip.
 - Sends `POLICY_CHECK` to `PolicyRiskAgent` (`policy.py:228`).
@@ -103,11 +103,11 @@ else (budget exhausted):
 
 `EXECUTION_COMPLETED` fires **per step**, not per task, and is not terminal
 (`ADR-0010`). After each step, the orchestrator re-projects
-(`src/paa/pipelines/builtin.py:1395:1390`).
+(`src/paa/pipelines/builtin.py:1433`).
 
 ## Phase 6 — Commit
 
-`commit()` (`src/paa/pipelines/builtin.py:967`) emits `MUTATION_COMMITTED`
+`commit()` (`src/paa/pipelines/builtin.py:977`) emits `MUTATION_COMMITTED`
 {steps_completed, tokens_consumed}; phase becomes `COMMITTED` (terminal).
 
 ## Alternative and failure paths

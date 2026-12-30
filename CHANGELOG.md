@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
 
 ### Added
 
+- `paa thread run` declares a post-run completion contract — repeatable `--expect-file`,
+  `--expect-contains`, `--check-cmd` and `--require-git-diff`, checked against the workspace after
+  the segment. The verdict (`verified` / `failed` / `unknown`) is journalled on
+  `THREAD_SEGMENT_ENDED`, persisted on the segment (`paa thread show`) and a failed or unknown
+  contract exits `1` even when the harness exited `0` (#381, PR #568).
 - Chat task-tools door (#306), opt-in with `PAA_CHAT__TASK_TOOLS_ENABLED=true`: a chat turn can
   submit a task parked for human approval (`pending_approval` on `POST /tasks`, refused together with
   `run=true`), read a task's status, swap a thread's harness and record a steering message for its
@@ -14,6 +19,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
   and `POST /tasks/{id}/message` sit behind the same token as the gate route. `PAA_CHAT__API_BASE_URL`
   must be an absolute `http(s)` URL and, with the door enabled, loopback unless
   `PAA_ALLOW_NON_LOOPBACK=1` is set — the API bearer travels to it.
+
+- The daemon's ambient loop reads the configured trigger rules when no matcher is injected: `Daemon(rt)`
+  in the CLI injected nothing, so the default was an empty matcher and every trigger was refused as
+  `refused_no_matching_rule` even with `PAA_AMBIENT__RULES` set. The default is now built from the settings
+  rows; an empty `rules` keeps the nothing-runs-until-configured posture (cross-PR fix for #431 + #425).
+- Ambient trigger rules are configurable (ADR-0061 §6): `PAA_AMBIENT__RULES` takes a JSON list of
+  rule rows (`rule_id`, `channel`, `mandate_template_ref`, optional `sender` — `null` matches
+  every allowlisted sender — and `requires_approval`), and `paa.ambient.intake.build_rule_matcher`
+  builds the matcher from them. Empty by default, so an enabled module with an allowlisted sender
+  still refuses every trigger with `refused_no_matching_rule` until a rule is declared. A row with a
+  duplicate or blank `rule_id`, an unknown channel, or an empty, whitespace-only or padded
+  identity fails at config load (#431).
+- The daemon runs an ambient intake loop (ADR-0061) — one of its seven supervised loops, with the
+  watchdog (#433) — but only while
+  `PAA_AMBIENT__ENABLED=true` — off (the default) it returns without polling an adapter, writing a
+  ledger row or touching the network. Every polled trigger is journalled (`TRIGGER_RECEIVED`, then
+  `ELIGIBILITY_DECIDED` on the same deterministic lineage, so a redelivered trigger id dedupes)
+  before anything is sent; a needs-approval decision is pushed through the Telegram adapter under
+  the quiet-hours and push gates, and the digest is folded at `PAA_AMBIENT__DIGEST_TIMES` and sent
+  to the operator chat, its window advancing only on a confirmed delivery (#425).
 
 ### Security
 
@@ -77,8 +102,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
   with the workspace as its cwd, and under `python -c` the cwd is first on `sys.path`, so a `paa/`
   package planted in an untrusted workspace could previously become the policy proxy (#415).
 
+- The compose stack's postgres healthcheck no longer splices `POSTGRES_USER` and `POSTGRES_DB`
+  from `.env` into the healthcheck's shell at config time: it expands the container's own values,
+  double-quoted, so a value holding shell metacharacters reaches `pg_isready` as a literal
+  argument (#368).
+
 ### Changed
 
+- `paa tui`, `paa chat` and `paa chat --plain`: the three interactive surfaces read one command
+  table (`paa.tui.commands`), so a verb has one name and one help text everywhere and both help
+  screens are generated from it. The dashboard accepts a leading `/` on its verbs (`/new`,
+  `/ledger`, `/doctor`, `/help`, `/quit`, …), and the chat and plain surfaces accept the quit
+  spellings `q`, `:q`, `:quit`, `exit` and `quit!` and the help spellings `?` and `h` as slash
+  commands (#320).
 - The composition manager runs its independent delegations concurrently instead of one after
   another: `builtin.manager` launches every delegation as its own task, in the operator's order,
   under `MAX_DELEGATION_CONCURRENCY` (4) in-flight slots, so a fan-out of slow workers no longer
@@ -116,6 +152,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
 
 ### Fixed
 
+- `nack` and `reclaim_expired` on the relational message queue now guard their
+  `UPDATE` with the status and `attempts` they read (`status IN ('ready', 'claimed') AND
+  attempts = ?`, `status = 'claimed' AND attempts = ? AND visible_after <= ?`) and treat
+  zero affected rows as "lost the race": a `nack` that lost returns `None` instead of
+  resurrecting or double-counting a row another consumer already moved to `done`/`dead`,
+  and `reclaim_expired` returns — and logs — only the rows it actually transitioned,
+  instead of every expired row it saw (#345).
 - In chat, Esc on a tool confirmation now declines the request and closes the dialog
   without cancelling the turn (#316).
 - Cancelling a run while it awaits an in-process (internal) subagent now stops the run: the
@@ -144,17 +187,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
   (a `RecursionError`). Such a frame is dropped with a one-line note on stderr (its type, never
   its content) and the loop keeps serving, instead of cancelling the live run and failing every
   pending ctx call (#352).
-- When two or more messages in a claimed batch fail to settle (the queue substrate refusing an
-  `ack`/`nack` under disk pressure), the daemon's dispatch pass now logs a
-  `daemon.batch_settlement_failed` line for *every* failing outcome before surfacing the first to
-  the supervisor — previously only the first refusal was logged and the rest of the multi-failure
-  pass stayed silent (#406).
+- The MCP client (`skills/adapters/mcp.py`) and the ACP client (`paa acp client`) no longer end
+  their read loop and fail every in-flight call over one hostile reply frame: an unhashable reply
+  id (a JSON array or object), an integer past CPython's int-string conversion limit, or nesting
+  past the scanner's recursion guard is logged and dropped, and the read loop keeps serving. A
+  reply whose `id` is not an integer — including `true` or `1.0`, which hash to the same pending
+  key as `1` — no longer resolves another call's pending future (#277).
 
 - `paa memory facts <entity>` now distinguishes an unknown entity from an entity with no facts:
   an unresolvable name prints `unknown entity: <name>` and exits 1, while a resolved entity with
   zero facts still prints `no facts` and exits 0. Previously both cases printed `no facts` and
   exited 0, so a typo could not be told apart from an empty result without inspecting output.
   Scripts that relied on exit 0 for an unknown entity must handle the new exit 1 (#325).
+- `scripts/routing_eval.py` exits `1` when any task of its 50-task routing corpus misses its
+  expected outcome, and `0` only when all 50 match. The module docstring and the report it
+  regenerates both promised that gate, but `main()` returned `None`, so the process exited `0` on
+  a red corpus (#354).
+- The six agent-ops scripts (`acp_live_smoke`, `harness_conformance_report`, `routing_corpus_eval`,
+  `routing_eval`, `routing_corpus_gen`, `record_demo`) derive the repository root from their own
+  location instead of a hardcoded developer checkout, so they run from any clone.
+  `scripts/record_demo.py` writes its `paa-record-demo/` artifact under `<repo>/download/` — a
+  git-ignored directory, since the artifact is regenerable — or under the parent directory
+  `--out DIR` names (#355).
 - `paa record run` looks a bare harness name up on your `PATH` when the sandbox cannot find it
   (process-isolation backend only), and a command missing from the sandbox `PATH` now says so
   instead of only "failed to start sandboxed session process" (#133).

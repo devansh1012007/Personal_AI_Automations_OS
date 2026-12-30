@@ -289,3 +289,63 @@ class TestTheGateLogRider:
             f"gate-log files are tracked under docs/agent-ops: {logs!r} — the #288 "
             "untrack removed the one committed log; these must not return"
         )
+
+
+# Issue #355: scripts/record_demo.py builds its paa-record-demo/ artifact under
+# <repo>/download/ by default, where it is regenerable by re-running the script
+# and read by nothing in CI, tests or docs. The rider keeps a default run from
+# leaving the artifact as untracked files for `git add -A` to sweep in — the
+# failure mode that landed the coverage binary (e000368) and the gate-tool
+# state (bcc030c). The pattern is anchored at the root on purpose: a directory
+# merely *named* download elsewhere in the tree is source and stays trackable.
+DOWNLOAD_PATTERN = "/download/"
+DOWNLOAD_MUST_IGNORE = (
+    # The script's own artifact, at the two depths it writes to.
+    "download/paa-record-demo/record.jsonl",
+    "download/paa-record-demo/attested-bundle/manifest.json",
+    # The directory is ignored as a whole, not per file name.
+    "download/anything-else.txt",
+)
+DOWNLOAD_MUST_NOT_IGNORE = (
+    "src/paa/download/x.py",
+    "docs/guides/download/README.md",
+)
+
+
+class TestTheDownloadRider:
+    """Issue #355's pattern is present, ignores the demo artifact, spares source."""
+
+    def test_the_download_pattern_is_present(self) -> None:
+        assert DOWNLOAD_PATTERN in _gitignore_patterns(), (
+            f".gitignore lost the #355 demo-artifact pattern {DOWNLOAD_PATTERN!r}"
+        )
+
+    @pytest.mark.parametrize("path", DOWNLOAD_MUST_IGNORE)
+    def test_a_download_path_is_ignored(self, tmp_path: Path, path: str) -> None:
+        repo = _scratch_repo(tmp_path)
+        probe = _git("check-ignore", "-q", "--", path, cwd=repo)
+        assert probe.returncode == 0, (
+            f"{path!r} is not ignored by the repo's .gitignore "
+            f"(exit {probe.returncode}, stderr: {probe.stderr!r})"
+        )
+
+    @pytest.mark.parametrize("path", DOWNLOAD_MUST_NOT_IGNORE)
+    def test_a_directory_merely_named_download_is_not_swallowed(
+        self, tmp_path: Path, path: str
+    ) -> None:
+        # The over-broad guard: an unanchored ``download/`` would match a
+        # directory of that name at any depth. Exactly exit 1 is git's honest
+        # not-ignored verdict (R-W1-105, see TestWhatThePatternsDoNotCover).
+        repo = _scratch_repo(tmp_path)
+        probe = _git("check-ignore", "-q", "--", path, cwd=repo)
+        assert probe.returncode == 1, (
+            f"{path!r}: expected the not-ignored verdict (exit 1), got exit "
+            f"{probe.returncode} — the #355 pattern lost its root anchor"
+        )
+
+    def test_nothing_is_tracked_under_download(self) -> None:
+        probe = _git("ls-files", "--", "download", cwd=REPO_ROOT)
+        assert probe.stdout.strip() == "", (
+            f"the demo artifact is tracked: {probe.stdout.strip()!r} — "
+            "download/ is regenerable output and must stay out of the index"
+        )

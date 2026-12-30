@@ -70,7 +70,7 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
     every gate (`tests/marketplace/test_specialist_installer.py:923`) — the crash-window
     reconciliation landed in wave 2 (commit 87b86cd0, task T-201).
   - ledger-side: a deleted workspace is survivable (`tests/ledger/test_recovery.py:467`).
-  - thread: `ThreadEngine.prune_orphan_worktrees` (`src/paa/thread/engine.py:728`) plus 14
+  - thread: `ThreadEngine.prune_orphan_worktrees` (`src/paa/thread/engine.py:729`) plus 14
     fail-first tests in `tests/thread/test_orphan_prune.py` — a planted orphan is removed
     (`tests/thread/test_orphan_prune.py:75`), and the real crash window (birth rows landed,
     registration lost) is parked, not deleted (`tests/thread/test_orphan_prune.py:104`) —
@@ -192,7 +192,7 @@ heartbeat class (11*) is PINNED and recorded here per the wave-0 investigation's
   re-sweep dedup at the engine, the guarded-contract wiring, the sqlite regression leg,
   and the lease-takeover mid-lineage composition).
   Commits: 52bf056f (T-302). The queue-layer primitive for the other substrate —
-  `requeue_if_absent` on both backends (`src/paa/storage/queue/base.py:287`) — landed with
+  `requeue_if_absent` on both backends (`src/paa/storage/queue/base.py:301`) — landed with
   T-306 (commits 2a69cf7a + 68042e99); the call-site rewire itself landed in the wave-3
   improve pass (commit ea7f4f39, task T-311, R-W3-001 — the substrate-local probe it
   deleted is what the redis topology's double re-enqueue rode on).

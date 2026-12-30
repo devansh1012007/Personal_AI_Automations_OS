@@ -99,8 +99,8 @@
 #     the default branch and is therefore NOT PR-authored) consumes by
 #     run id. The upload is gated on the detection step's bundle_present
 #     alone (not on gate_present), so the trusted gate can verify a
-#     bundle even during the bootstrap window when the base ref does not
-#     yet carry the gate files. A bundle-less PR uploads nothing, and
+#     bundle even during the bootstrap window when the trusted checkout
+#     does not yet carry the gate files. A bundle-less PR uploads nothing, and
 #     the trusted gate names that absence honestly (the A-010
 #     vocabulary travels with the delivery, not just the tree).
 #
@@ -163,8 +163,9 @@ jobs:
         # bundle-verify-required.yml and avoiding stale event-time base.sha
         # on aged PRs, while staying outside PR-author control -- never a
         # PR head/base ref). On workflow_dispatch it uses github.sha, the
-        # dispatched commit. fetch-depth 0 and persist-credentials false,
-        # least privilege.
+        # dispatched commit. persist-credentials false, least privilege.
+        # fetch-depth 0 predates #366 (the event-time base.sha needed it);
+        # nothing in the trusted action reads this checkout's history.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -223,7 +224,7 @@ jobs:
         # The delivery the trusted gate consumes by run id. Gated on
         # bundle_present ALONE (never on gate_present): the trusted gate
         # on the default branch must be able to verify a bundle even when
-        # the base ref does not yet carry the gate files (the bootstrap
+        # the trusted checkout does not yet carry the gate files (the bootstrap
         # window). Only the pull_request path uploads -- a dispatch on a
         # ref is already end-to-end trusted and produces no PR check.
         if: >-

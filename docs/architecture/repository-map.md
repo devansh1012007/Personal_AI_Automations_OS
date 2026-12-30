@@ -121,16 +121,15 @@ responsibility and the files it contains. All paths are repository-relative.
 | `paa recover` | `cli/main.py:855` | `recover` |
 | `paa ledger` | `cli/main.py:454` | `ledger` |
 | `paa gate` | `cli/main.py:821` | `gate` |
-| `paa agent` | `src/paa/cli/coder.py:109:107` | `register_agent` → `agent` |
+| `paa agent` | `src/paa/cli/coder.py:109` | `register_agent` → `agent` |
 | `paa dashboard` | `cli/main.py:1421` | `dashboard` |
 | `paa memory` | `cli/main.py:1195` | `memory_app`: facts/search/signals/drain/world-model |
 | `paa observe` | `src/paa/cli/observe.py:136` | `observe`: run a CLI under observation, leave a T1 bundle (SPEC 2 W7) |
 | `paa chat` | `src/paa/cli/chat.py:334` | the chat surface — TUI, or `--plain` (SPEC 2 W4) |
 | `paa mcp serve` | `src/paa/cli/mcp.py:163` | stdio MCP server (SPEC 2 W4) |
-| API factory | `src/paa/api/app.py:58` | `create_app(runtime)` |
 | Programmatic runtime | `src/paa/runtime.py:1432` | `Runtime.build()` |
 | API factory | `src/paa/api/app.py:60` | `create_app(runtime)` |
-| Daemon | `src/paa/daemon.py:76` | `Daemon(runtime)` |
+| Daemon | `src/paa/daemon.py:80` | `Daemon(runtime)` |
 
 ## tests/
 

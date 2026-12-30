@@ -9,18 +9,18 @@ to `MUTATION_COMMITTED`. All paths verified against `src/paa/agents/orchestrator
 |---|---|---|
 | CLI | `paa submit "fix the login bug"` | `cli/main.py:160` → `Runtime.submit()` |
 | API | `POST /tasks?run=true` | `api/app.py:113` → `Runtime.submit()` + `Runtime.run()` |
-| Programmatic | `rt.submit_and_run("...")` | `runtime.py:753` |
+| Programmatic | `rt.submit_and_run("...")` | `runtime.py:1413` |
 
 ## Step-by-step execution
 
 ### 1. Submit — durable intake
 
-`ChiefOrchestrator.submit()` (`src/paa/agents/orchestrator.py:315`):
-1. Mint `CorrelationId` (`new_correlation_id()`, `core/types.py:50`).
-2. Classify modality (`_classify()`, `src/paa/agents/orchestrator.py:403`) — heuristic: keywords
+`ChiefOrchestrator.submit()` (`src/paa/agents/orchestrator.py:454`):
+1. Mint `CorrelationId` (`new_correlation_id()`, `core/types.py:57`).
+2. Classify modality (`_classify()`, `src/paa/agents/orchestrator.py:745`) — heuristic: keywords
    (`refactor`, `implement`, `build`, `debug`, `fix`) → `COMPLEX`; `migrate`/`redesign`
    → `MAX`; target agent + short goal → `SIMPLE`; else `STANDARD`.
-3. Emit `TASK_REQUESTED` (`emit()`, `src/paa/agents/orchestrator.py:277`) → `LedgerStore.append()`
+3. Emit `TASK_REQUESTED` (`emit()`, `src/paa/agents/orchestrator.py:422`) → `LedgerStore.append()`
    (`ledger/store.py:143`) → row in `system_state_ledger`, head projection upserted.
 4. Apply backpressure (`_apply_backpressure()` — may degrade modality if queue
    deep, `src/paa/agents/orchestrator.py:436`; `backpressure.py:77`).
@@ -33,8 +33,8 @@ is durable before any work (`orchestrator.py` docstring).
 
 ### 2. Run — project existing state
 
-`ChiefOrchestrator.run(cid)` (`src/paa/agents/orchestrator.py:428`):
-1. `project(ledger, cid)` (`ledger/replay.py:543`) → `TaskProjection`.
+`ChiefOrchestrator.run(cid)` (`src/paa/agents/orchestrator.py:808`):
+1. `project(ledger, cid)` (`ledger/replay.py:698`) → `TaskProjection`.
 2. If `state.is_terminal`, return immediately (`src/paa/agents/orchestrator.py:428`).
 3. Build `AgentContext` from `MODALITY_PROFILES[state.modality]` (`_context_for`,
    `src/paa/agents/orchestrator.py:527`) — token budget, permission mode, recursion depth.
@@ -111,7 +111,7 @@ on budget exhausted: raise PaaError → EXECUTION_FAILED (terminal)
 
 `EXECUTION_COMPLETED` fires **per step**, not per task; phase stays `EXECUTING`
 until all steps done (`ledger/replay.py:240`, ADR-0010). Re-project after each step
-(`src/paa/pipelines/builtin.py:1395:1390`).
+(`src/paa/pipelines/builtin.py:1433`).
 
 ### 7. Commit — terminal
 

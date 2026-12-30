@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from paa.ambient import (
+    DECISION_REFUSED_NO_MATCHING_RULE,
     DECISION_REFUSED_UNKNOWN_SENDER,
     DECISION_TASK_CREATED,
     ScheduleAdapter,
@@ -19,7 +20,12 @@ from paa.ambient import (
     TriggerPayload,
     TriggerRule,
 )
-from paa.config import AmbientSettings, Settings, TelegramChannelSettings
+from paa.config import (
+    AmbientSettings,
+    AmbientTriggerRuleSettings,
+    Settings,
+    TelegramChannelSettings,
+)
 from paa.core.types import EventType
 from paa.daemon import Daemon, _trigger_lineage
 from paa.ledger.store import LedgerStore
@@ -356,3 +362,77 @@ class TestDaemonAmbientLoop:
         assert isinstance(first, uuid.UUID)
         assert first == second
         assert first != _trigger_lineage("telegram-43")
+
+
+class TestTheConfiguredRulesAreTheDefaultMatcher:
+    """#431 declared the rows and #425 ran the loop; the daemon must read one
+    from the other. An uninjected matcher is built from
+    ``AmbientSettings.rules`` — the empty default keeps the
+    nothing-runs-until-configured posture.
+    """
+
+    def _settings(self, tmp_path: Path, *, rules: tuple[AmbientTriggerRuleSettings, ...]):
+        tg_cfg = TelegramChannelSettings(
+            bot_token="tok-123",
+            allowed_sender_ids=("111",),
+            operator_chat_id="111",
+        )
+        return (
+            Settings(
+                home=tmp_path,
+                ambient=AmbientSettings(enabled=True, telegram=tg_cfg, rules=rules),
+            ),
+            tg_cfg,
+        )
+
+    async def test_a_configured_rule_admits_its_trigger_without_an_injected_matcher(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        settings, tg_cfg = self._settings(
+            tmp_path,
+            rules=(
+                AmbientTriggerRuleSettings(
+                    rule_id="tg-ops",
+                    channel="telegram",
+                    mandate_template_ref="ambient.ops",
+                    sender="111",
+                    requires_approval=True,
+                ),
+            ),
+        )
+        transport = _FakeTelegramTransport(updates=[_tg_update(201, "111", "run daily check")])
+        tg_adapter = TelegramAdapter(tg_cfg, transport=transport)
+        daemon = Daemon(
+            _runtime(settings, ledger),
+            ambient_adapters=(tg_adapter,),
+            telegram_adapter=tg_adapter,
+        )
+
+        processed = await daemon._run_ambient_tick(now=AWAKE_NOW)
+
+        assert processed == 1
+        rows = await ledger.read_correlation(_trigger_lineage("telegram-201"))
+        assert [r.event_type for r in rows] == [
+            EventType.TRIGGER_RECEIVED,
+            EventType.ELIGIBILITY_DECIDED,
+        ]
+        assert rows[1].payload["decision"] == DECISION_TASK_CREATED
+        assert rows[1].payload["mandate_id"] == "ambient.ops"
+
+    async def test_no_declared_rule_still_refuses_every_trigger(
+        self, tmp_path: Path, ledger: LedgerStore
+    ) -> None:
+        settings, tg_cfg = self._settings(tmp_path, rules=())
+        transport = _FakeTelegramTransport(updates=[_tg_update(202, "111", "run daily check")])
+        tg_adapter = TelegramAdapter(tg_cfg, transport=transport)
+        daemon = Daemon(
+            _runtime(settings, ledger),
+            ambient_adapters=(tg_adapter,),
+            telegram_adapter=tg_adapter,
+        )
+
+        processed = await daemon._run_ambient_tick(now=AWAKE_NOW)
+
+        assert processed == 1
+        rows = await ledger.read_correlation(_trigger_lineage("telegram-202"))
+        assert rows[-1].payload["decision"] == DECISION_REFUSED_NO_MATCHING_RULE

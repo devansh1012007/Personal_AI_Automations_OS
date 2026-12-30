@@ -12,7 +12,6 @@ where a meaning is inferred rather than verified, it is labelled.
 - **SessionId** — A UUID isolation boundary for one workspace/session.
   `src/paa/core/types.py:46`.
 - **TaskId** — A UUID per agent invocation/task within a lineage.
-  `src/paa/core/types.py:47`.
 - **Causation id** — The `event_id` of the event that directly caused another
   event; enables walking the causal chain backwards ("explain why it did that").
   `src/paa/ledger/events.py:159`.
@@ -33,10 +32,8 @@ where a meaning is inferred rather than verified, it is labelled.
   digest after it. Verified by `LedgerStore.verify_chain`.
   `src/paa/ledger/events.py:117`, `src/paa/ledger/store.py:315`.
 - **GENESIS_HASH** — `"0" * 64`, the `prev_hash` of a lineage's first event.
-  `src/paa/ledger/events.py:37`.
 - **canonical_json** — Sorted-key, whitespace-free JSON used for payload hashing;
   any serialization change breaks the hash chain (a data migration).
-  `src/paa/ledger/events.py:41`.
 - **Correlation head / head projection** — One row per lineage in
   `system_state_correlation_head` tracking the latest state version, event type,
   and whether the lineage is terminal. Recovery scans only `is_terminal = 0`
@@ -45,7 +42,6 @@ where a meaning is inferred rather than verified, it is labelled.
   recovery sweep: `MUTATION_COMMITTED`, `EXECUTION_FAILED`, `POLICY_BLOCKED`,
   `SECURITY_VIOLATION`, `HUMAN_GATE_REJECTED`, `TASK_ABANDONED`. Note
   `EXECUTION_COMPLETED` is deliberately *not* terminal (it fires per step).
-  `src/paa/core/types.py:273`.
 - **Task projection / TaskPhase** — The deterministic left-fold projection of a
   lineage's events into coarse lifecycle phase (`CREATED`, `QUEUED`,
   `PLANNING`, `POLICY_REVIEW`, `EXECUTING`, `VALIDATING`, `AWAITING_HUMAN`,
@@ -151,7 +147,7 @@ Branches: `POLICY_BLOCKED / SECURITY_VIOLATION` (terminal blocked),
   modality) / SHEDDING (refuse discretionary ingestion, HTTP 429). Control-plane
   streams always accepted. `src/paa/storage/queue/backpressure.py:77`.
 - **Daemon** — Dispatch, ingestion, and maintenance loops over one shared runtime;
-  boot recovery runs first. `src/paa/daemon.py:140`.
+  boot recovery runs first. `src/paa/daemon.py:127`.
 - **Recovery / boot sweep** — Replays open lineages from the ledger (never the
   queue), reconciles the workspace against a checksum manifest, restores drift,
   re-queues resumable tasks, parks human-gated tasks. `src/paa/ledger/recovery.py`.

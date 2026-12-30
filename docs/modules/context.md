@@ -62,7 +62,7 @@ reproducibility (`context_agents.py` module docstring).
 | `WorkerContextBuilder` → `BoundedContextGatherer` | `compile_worker_packet()` | Pack worker packet (dispatched by the execute stage before each step) | `context_agents.py:544` |
 | `Gatherer` → `TokenBudget` | `try_consume` | Enforce ceiling | `gatherer.py` |
 | `ChiefOrchestrator` → planner context builder | `handle()` | Hydrate phase (the worker builder is dispatched per execution step by the execute stage) | `src/paa/pipelines/builtin.py:1221` |
-| `BuiltinPlanExecuteCritique` → `WorkerContextBuilder` | `handle()` | Hydrate one worker packet before each execution step | `src/paa/pipelines/builtin.py:1452:1447` |
+| `BuiltinPlanExecuteCritique` → `WorkerContextBuilder` | `handle()` | Hydrate one worker packet before each execution step | `src/paa/pipelines/builtin.py:1437` |
 
 ## Runtime behavior
 
@@ -84,7 +84,6 @@ reproducibility (`context_agents.py` module docstring).
 ## Modification impact
 
 - Changing `token_ceiling`/`worker_token_ceiling` affects packet size
-  (`config.py:240`, `:243`).
 - Changing `density_proceed`/`density_hydrate` changes routing behavior
   (`config.py:257`, `:260`) with validator `density_hydrate < density_proceed`
   (`config.py:269`).

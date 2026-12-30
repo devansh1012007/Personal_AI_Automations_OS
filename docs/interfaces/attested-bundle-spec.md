@@ -345,7 +345,7 @@ spec's P1.1 (NEW_PRODUCT_SPEC.md:284-292) as named mechanisms:
   not by the trigger: for a `pull_request` event GitHub runs the workflow
   file from the PR's merge ref and resolves a local `uses: ./path` action
   from the job workspace, so the thin workflow checks out the trusted ref
-  (the event-time tip of the pull request's base branch, or the dispatched
+  (the live head of the base repository's default branch, or the dispatched
   commit) into `paa-verify-trusted/` and runs the composite action from that
   checkout — the PR-authored copy of the action files never executes. The
   honest residual is stated where the boundary lives

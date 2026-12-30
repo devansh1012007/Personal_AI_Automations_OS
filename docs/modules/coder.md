@@ -69,7 +69,7 @@ runs strictly between the PRE hook and `journal.before`
 (`src/paa/coder/loop.py:508`, called at `src/paa/coder/loop.py:361`):
 
 1. **File tools** (`write_file` / `edit_file` / single-file `apply_patch`):
-   `plan_file_effect` (`src/paa/coder/fs_write_tools.py:197`) jails the
+   `plan_file_effect` (`src/paa/coder/fs_write_tools.py:201`) jails the
    target and captures the prior — bytes (`capture_prior`) or bytes **and**
    permission mode (`capture_prior_for_delete`, `src/paa/effects/files.py:471`)
    — into the blob store, always before the mutation. The minted `EffectSpec`
@@ -158,7 +158,7 @@ Custom commands from `.md` files with `$ARGUMENTS`/`$1`..`$9` substitution.
 | `AgentLoop` → `HookRegistry` | `fire()` | Hooks pre/post tool | `coder/loop.py:320`, `:447` |
 | `AgentLoop` → `Session` | record turns | Transcript persistence | `coder/loop.py:204` |
 | runtime tools → `Runtime.submit/run` | drive tasks | Ledger writes | `coder/runtime_tools.py:290`, `:329` |
-| `cli/coder.py` → `CoderAgent.build` | compose | `paa agent` CLI | `cli/coder.py:284:250` |
+| `cli/coder.py` → `CoderAgent.build` | compose | `paa agent` CLI | `cli/coder.py:333` |
 
 ## Runtime behavior
 
@@ -175,7 +175,7 @@ Custom commands from `.md` files with `$ARGUMENTS`/`$1`..`$9` substitution.
 - Hook raising → logged, treated as non-block (`hooks.py:96`).
 - Tool execution exception → recorded as error result, loop continues
   (`coder/loop.py:246`).
-- `PaaError` from agent turn → reported cleanly at CLI (`cli/coder.py:287:253`).
+- `PaaError` from agent turn → reported cleanly at CLI (`cli/coder.py:503`).
 
 ## Modification impact
 

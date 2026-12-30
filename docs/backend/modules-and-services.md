@@ -21,21 +21,19 @@ section cited. Pydantic-settings `Settings` with prefix `PAA_`, nested delimiter
   API keys are named per registry row, not stored as settings fields
   (`config.py:267`).
 - `_enforce_loopback` refuses non-loopback `api_host` unless
-  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:1561`).
+  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:1575`).
 - `_propagate_home` re-roots storage paths when `home` is overridden directly
-  (`config.py:1589`).
-- `ensure_directories()` creates every directory the runtime needs (`config.py:1763`).
-  (`config.py:1677`).
+  (`config.py:1603`).
+- `ensure_directories()` creates every directory the runtime needs (`config.py:1777`).
+  (`config.py:1691`).
 - `_enforce_loopback` refuses non-loopback `api_host` unless
-  `PAA_ALLOW_NON_LOOPBACK=1` (`config.py:1607`).
 - `_propagate_home` re-roots storage paths when `home` is overridden directly
-  (`config.py:1643`).
-- `ensure_directories()` creates every directory the runtime needs (`config.py:1667`).
+  (`config.py:1657`).
 
 **Configuration precedence:** explicit kwargs > environment (`PAA_*`) >
 `.env` file > defaults (`config.py:7`).
 
-**Consumers:** `Runtime.build()` (`runtime.py:576`), `PolicyRiskAgent`
+**Consumers:** `Runtime.build()` (`runtime.py:1465`), `PolicyRiskAgent`
 (`policy.py:141`), `BackpressureController` (`backpressure.py:86`), model router
 (`router.py:146`), and essentially every subsystem.
 
@@ -334,7 +332,7 @@ Python-computed normalisation to close
 ([**ADR-0029**](../adr/0029-entity-resolution-parity.md)).
 
 ### `memory/creator.py`, `curator.py`, `contradiction.py`, `world_model.py`
-- `MemoryCreator.run_batch()` — ingests signals into facts (`daemon.py:194`).
+- `MemoryCreator.run_batch()` — ingests signals into facts (`daemon.py:185`).
 - `MemoryCurator` — nightly consolidation.
 - `contradiction.py` — quarantines conflicting facts above threshold; demands
   human tie-break (never auto-resolves).
@@ -352,9 +350,9 @@ subset); `redact` (secret scrubbing); `extract_json_object`; `minimal_instance_f
 **Public interface:** `ModelProvider`, `CompletionRequest`, `Message`,
 `ModelTier`, `validate_against_schema`, `redact`.
 
-**Failure behavior:** `healthcheck()` must never raise (`models/base.py:897`).
+**Failure behavior:** `healthcheck()` must never raise (`models/base.py:1588`).
 `complete_structured` retries up to `max_retries`, then raises
-`StructuredOutputError` with schema errors (`src/paa/models/base.py:1139`).
+`StructuredOutputError` with schema errors (`src/paa/models/base.py:153`).
 
 ### `models/registry.py` — Provider registry
 **Responsibility:** `ProviderSpec` rows for ~20 providers (OpenAI family +
@@ -487,7 +485,7 @@ passed>0).
 | Structured output invalid | `src/paa/models/router.py:364` | Escalate trigger; `StructuredOutputError` after retries |
 | Policy violation | `policy.py:166` | `STATUS_BLOCKED` verdict → `POLICY_BLOCKED`/`SECURITY_VIOLATION` event |
 | Missing permission | `agents/base.py:333` | `AgentResult.failure` (`PermissionDeniedError`) |
-| Sandbox step failure | `src/paa/pipelines/builtin.py:1346:1341` | `VALIDATION_FAILED`; retry up to `max_step_retries` |
+| Sandbox step failure | `src/paa/pipelines/builtin.py:1400` | `VALIDATION_FAILED`; retry up to `max_step_retries` |
 | Validation failure | `validation/engine.py:235` | Binary FAIL; critic can only downgrade |
 | Sandbox memory breach | `watchdog.py` | Kill; `killed_reason="memory"` |
 | Queue depth (backpressure) | `backpressure.py:115` | Degrade modality / shed discretionary ingestion (HTTP 429) |

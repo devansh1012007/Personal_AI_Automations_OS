@@ -31,7 +31,6 @@ Cheap-to-expensive ordering with short-circuit on hard failure:
 CRITICAL` or `structural_failure`; ordinary failures accumulate so one report
 lists everything wrong (`validation/engine.py:215`). `ValidationReport` is binary
 `PASS`/`FAIL`; `raise_for_verdict()` raises `ValidationError` on fail
-(`validation/engine.py:180`).
 
 ### `ast_scanner.py` — AstSecurityScanner
 Deny-by-default static scan. Denied modules/attributes/builtins (`:125`–`:247`);

@@ -28,7 +28,7 @@ never decide whether an action is safe** — that decision is deterministic Pyth
 
 ### 2. Loopback-only ingestion
 
-- `Settings.api_host` validator (`_enforce_loopback`, `config.py:1651`) refuses
+- `Settings.api_host` validator (`_enforce_loopback`, `config.py:1665`) refuses
   non-loopback binds unless `PAA_ALLOW_NON_LOOPBACK=1`. This is a **startup
   check**, not a deployment note (`api/app.py:11`).
 - Docker publishes no host ports for Postgres/Redis/Qdrant/the object store; only the
@@ -133,7 +133,7 @@ correlations (`delegation.py:167`).
 
 - Model provider errors and exceptions redact secrets via `redact()`
   (`models/base.py:256`, patterns for `sk-`, Bearer, `api_key=`).
-- `CompletionResponse.to_payload()` excludes generated text (`models/base.py:599`).
+- `CompletionResponse.to_payload()` excludes generated text (`models/base.py:921`).
 - Skills never receive secrets; they emit a `get_secret` system call resolved by
   the host `SecretBroker` after checking `PERM_SECRET_READ`
   (`skills/secrets.py:304`). Plaintext exists only in the host process for one
@@ -153,7 +153,7 @@ backend.py` `_read_capped`).
 
 `AWAITING_HUMAN_ATTESTATION` parks a task; recovery explicitly never clears it
 (`ledger/replay.py:62`, `recovery.py:1157`). Only an external caller
-(`clear_human_gate`, `src/paa/agents/orchestrator.py:708`) can approve/reject.
+(`clear_human_gate`, `src/paa/agents/orchestrator.py:1446`) can approve/reject.
 
 ## Trust boundaries
 
@@ -163,7 +163,7 @@ backend.py` `_read_capped`).
 | Agent ↔ model | `ModelLike` protocol; router mediates escalation | Yes (models/) |
 | Runtime ↔ external network | Default-deny network (`allow_network=False`); LOCKDOWN severance | Partially (subprocess cannot enforce network; policy + AST scan cover it) |
 | MCP client ↔ server | Stdio spawn pipe is the trust boundary when token env is unset; non-stdio transports fail closed without a token | Yes (src/paa/mcp/server.py) |
-| User ↔ API | Loopback bind enforced at startup | Yes (config.py:1651) |
+| User ↔ API | Loopback bind enforced at startup | Yes (config.py:1665) |
 | Ledger ↔ tampering | Hash chain, verify_chain | Yes (ledger/) |
 | Skill ↔ secrets | Bound SecretProxy; PERM_SECRET_READ check | Yes (skills/secrets.py) |
 | Operator ↔ policy rules | Regex rules in DB; malformed rules skipped | Yes (policy.py:471-508) |
@@ -191,7 +191,7 @@ backend.py` `_read_capped`).
   via structlog and not verified to be emitted in all paths.
 - **Provider API keys in `.env`** are read by `dotenv_value` without
   `os.environ`, but the process environment may still contain them if exported
-  by the user (`config.py:1677`).
+  by the user (`config.py:1691`).
 - **`EvalProvider`/`EchoProvider` cannot drive a plan** — its minimal-schema
   output isn't a plan; this is a correctness property, not a security control
   (`AGENTS.md:215`).

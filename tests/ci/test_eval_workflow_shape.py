@@ -31,7 +31,9 @@ durable; only the *choice* of version ages.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -171,3 +173,90 @@ class TestThePipInstallRetries:
         assert 'retry python -m pip install -e ".[dev]"' in block, (
             'install step must wrap `python -m pip install -e ".[dev]"` in `retry`'
         )
+
+
+# The install step's literal script, executed rather than string-matched: the
+# two locks above stay green through a `-ge 50` or a `sleep 0`. `python` and
+# `sleep` are stubbed on PATH (the test_trusted_gate_steps.py pattern), so the
+# convention AGENTS.md documents — 5 attempts, 10 s x attempt of backoff — is
+# read off what the helper did, never waited for.
+_PYTHON_STUB = r"""#!/usr/bin/env bash
+# Test stub: record the call, fail while the call count is at or below
+# $FAIL_TIMES, succeed afterwards.
+n=$(( $(cat "$STUB_LOG" 2>/dev/null | wc -l) + 1 ))
+printf '%s\n' "$*" >> "$STUB_LOG"
+[ "$n" -gt "$FAIL_TIMES" ]
+"""
+
+_SLEEP_STUB = r"""#!/usr/bin/env bash
+# Test stub: record the requested seconds instead of waiting.
+printf '%s\n' "$1" >> "$SLEEP_LOG"
+"""
+
+
+def _install_run_script() -> str:
+    """The install step's ``run:`` script, de-indented, ready to execute."""
+    lines = _install_step_block().splitlines()
+    run_idx = next(i for i, ln in enumerate(lines) if ln.lstrip().startswith("run:"))
+    run_line = lines[run_idx]
+    if not run_line.rstrip().endswith("|"):
+        # A plain scalar: the whole script is what follows `run:` on the line.
+        return run_line.split("run:", 1)[1].strip() + "\n"
+    indent = len(run_line) - len(run_line.lstrip())
+    script: list[str] = []
+    for line in lines[run_idx + 1 :]:
+        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+            break
+        script.append(line[indent + 2 :] if len(line) > indent + 2 else "")
+    return "\n".join(script) + "\n"
+
+
+def _run_install_script(
+    tmp_path: Path, *, fail_times: int
+) -> tuple[subprocess.CompletedProcess[str], list[str], list[int]]:
+    """Run the install script with ``python``/``sleep`` stubbed; return it and their logs."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "python-calls.log"
+    sleeps = tmp_path / "sleeps.log"
+    for name, body in (("python", _PYTHON_STUB), ("sleep", _SLEEP_STUB)):
+        stub = bin_dir / name
+        stub.write_text(body, encoding="utf-8")
+        stub.chmod(0o755)
+    script = tmp_path / "install.sh"
+    script.write_text(_install_run_script(), encoding="utf-8")
+    # `bash -e` is the shell GitHub Actions gives a `run:` step by default.
+    proc = subprocess.run(
+        ["bash", "-e", str(script)],
+        env={
+            "PATH": f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+            "FAIL_TIMES": str(fail_times),
+            "STUB_LOG": str(calls),
+            "SLEEP_LOG": str(sleeps),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    call_log = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+    sleep_log = sleeps.read_text(encoding="utf-8").splitlines() if sleeps.exists() else []
+    return proc, call_log, [int(seconds) for seconds in sleep_log]
+
+
+class TestTheRetryLoopBehaves:
+    """The retry helper, executed: five attempts, a backoff of 10 s x attempt."""
+
+    def test_a_transient_failure_is_retried_until_the_install_succeeds(self, tmp_path: Path):
+        proc, calls, sleeps = _run_install_script(tmp_path, fail_times=2)
+        assert proc.returncode == 0, proc.stderr
+        assert calls == ["-m pip install -e .[dev]"] * 3
+        assert sleeps == [10, 20], "the backoff must grow with the attempt (10 s x attempt)"
+        assert "giving up" not in proc.stderr
+
+    def test_a_persistent_failure_gives_up_after_five_attempts(self, tmp_path: Path):
+        proc, calls, sleeps = _run_install_script(tmp_path, fail_times=99)
+        assert proc.returncode == 1, "an install that never succeeds must fail the step"
+        assert calls == ["-m pip install -e .[dev]"] * 5
+        assert sleeps == [10, 20, 30, 40], "no sleep after the attempt that gives up"
+        assert "giving up after 5 attempts" in proc.stderr

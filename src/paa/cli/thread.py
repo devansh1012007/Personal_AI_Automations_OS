@@ -219,7 +219,7 @@ def _print_outcome(outcome: SegmentOutcome, *, as_json: bool, verb: str) -> None
         head = f"swapped to {outcome.segment.harness}, {state}"
     else:
         head = f"segment {state} harness={outcome.segment.harness}"
-    comp = getattr(outcome, "completion", None)
+    comp = outcome.completion
     if comp is None:
         comp_tag = "[dim]task_completion=unverified[/dim]"
     elif comp.status == "verified":
@@ -245,7 +245,7 @@ def _exit_code_of(outcome: SegmentOutcome) -> int:
     """``0`` only for a clean, untimed-out exit whose declared completion contract passed."""
     if outcome.exit_code != 0 or outcome.timed_out:
         return 1
-    comp = getattr(outcome, "completion", None)
+    comp = outcome.completion
     if comp is not None and comp.status in ("failed", "unknown"):
         return 1
     return 0

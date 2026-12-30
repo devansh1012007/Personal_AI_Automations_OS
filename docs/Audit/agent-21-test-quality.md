@@ -107,7 +107,7 @@ Coverage statement: all 12 assigned directories were visited; every file was at 
 - Category: testing
 - Component: src/paa/sandbox/wsl_backend.py
 - Location: tests/sandbox/test_wsl_backend.py:1-33 (single test `test_the_wsl_backend_says_it_has_no_start_phase`, line 17); tests/sandbox/test_session.py:904-906 (only that `open()` refuses); tests/sandbox/test_auto_selection.py:56-111 (healthcheck faked)
-- Root cause: the backend's behavioral logic — `to_wsl_path` (src/paa/sandbox/wsl_backend.py:87-106), shell-quoting of workspace paths (comment block after line 60), `_build_inner_command` unshare/ulimit assembly (220-269), the `run()` drain/timeout path (293+) — is Windows-gated at the `wsl.exe` boundary, so it was never given Linux-executable unit tests.
+- Root cause: the backend's behavioral logic — `to_wsl_path` (src/paa/sandbox/wsl_backend.py:113), shell-quoting of workspace paths (comment block after line 60), `_build_inner_command` unshare/ulimit assembly (220-269), the `run()` drain/timeout path (293+) — is Windows-gated at the `wsl.exe` boundary, so it was never given Linux-executable unit tests.
 - Trigger: any Windows machine without Docker, where auto-selection order `("docker","wsl","subprocess")` lands on `WslSandbox` (the containment tier the docs call "better than subprocess").
 - Expected: isolation-level NAMESPACE behavior (PID/net namespace flags, address-space cap, env rebuild) proven somewhere.
 - Actual: verified wave claim "WSL backend untested, 33 LOC vs 409": the only test asserts a metadata string; zero coverage of the containment command construction that is pure logic and could be tested on Linux.

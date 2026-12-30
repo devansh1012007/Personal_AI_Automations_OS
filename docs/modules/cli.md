@@ -7,7 +7,7 @@
 - **Main responsibility:** The `paa` Typer command line — the primary human entry point; every command except `serve` is one-shot (build Runtime, do one thing, print, close).
 - **Architectural layer:** Edge
 - **Entrypoints:** `cli/main.py:app` (Typer), `cli/coder.py:register_agent` (`paa agent`), `cli/chat.py:app` (`paa chat`), `cli/mcp.py:app` (`paa mcp`)
-- **Public interfaces:** `app` (`cli/main.py:67`), `register_agent` (`cli/coder.py:109:107`), `observe` (`cli/observe.py:136`), `record_app` (`cli/record.py:39`)
+- **Public interfaces:** `app` (`cli/main.py:67`), `register_agent` (`cli/coder.py:109`), `observe` (`cli/observe.py:146`), `record_app` (`cli/record.py:39`)
 - **Other modules that depend on it:** `runtime.py` (all commands build `Runtime`), `coder/agent.py` (`paa agent`)
 
 ## Purpose and responsibilities
@@ -49,7 +49,7 @@ the command is inherently long-running):
 
 All one-shot commands use `_build_runtime(run_recovery=False)` (`cli/main.py:133`) —
 recovery is opt-in per command (an operator decision, `coder/agent.py:139`);
-`serve` also does not run recovery at build (daemon does it at start, `daemon.py:132`).
+`serve` also does not run recovery at build (daemon does it at start, `daemon.py:119`).
 
 ### `paa agent` (`coder.py`)
 `--mode ask|plan|accept_edits|bypass`, `--yes` (auto-approve), `--max-steps`,
@@ -58,7 +58,7 @@ per-step session transcript), `--timeout <seconds>` (opt-in whole-call bound on
 every provider HTTP request; positive and finite, refused otherwise; overrides
 `PAA_MODELS__CALL_TIMEOUT_SECONDS` for this invocation). Confirm callback: `always_yes`
 under `--yes`, else `prompt_yes` (blocks on `input`; EOF → deny)
-(`cli/coder.py:340:306` — the callbacks at `:609`/`:615`).
+(`cli/coder.py:340` — the callbacks at `:609`/`:615`).
 
 ### `paa init` — the onboarding wizard (`init_wizard.py`)
 
@@ -86,15 +86,15 @@ and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 
 - `submit` default `run=True` (`cli/main.py:161`).
 - `serve` binds loopback only; `api_host` validator enforced at `Settings`
-  construction (`config.py:1607`).
+  construction (`config.py:1621`).
 - Every command closes the `Runtime` in `finally` (`cli/main.py:267`, `:280`, etc.).
 
 ## Failure behavior
 
 - Invalid correlation id → `typer.Exit(1)` (`cli/main.py:1161`).
 - Task not awaiting gate → `PaaError` → printed red, exit 1 (`cli/main.py:583-585`).
-- `paa agent` `PaaError` → `[red]error:[/red]`, exit 1 (`cli/coder.py:500-508:437-445`).
-- Unknown mode → printed red, exit 1 (`cli/main.py:1226-1228`, `cli/coder.py:176-182:169-175`).
+- `paa agent` `PaaError` → `[red]error:[/red]`, exit 1 (`cli/coder.py:498-504`).
+- Unknown mode → printed red, exit 1 (`cli/main.py:1226-1228`, `cli/coder.py:176-182`).
 
 ## Modification impact
 
@@ -108,7 +108,7 @@ and writes nothing (`cli/init_wizard.py:429`). Exit codes: 0 configured,
 - Batch commands (`paa submit`/`paa run`) print phase lines rather than
   streaming tokens; the chat surface streams reply deltas (`paa chat`).
 - `paa doctor` isolation level reflects the backend's own declaration
-  (`isolation_level`, never aspirational — `sandbox/base.py:863`).
+  (`isolation_level`, never aspirational — `sandbox/base.py:972`).
 
 ## External harness state directories
 

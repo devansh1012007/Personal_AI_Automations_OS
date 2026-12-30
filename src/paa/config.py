@@ -1289,11 +1289,25 @@ class AmbientTriggerRuleSettings(BaseModel):
                 "a trigger rule names itself and its mandate template: an "
                 "unnamed rule cannot be refused by name or audited"
             )
-        if self.sender is not None and not self.sender.strip():
-            raise ValueError(
-                "a trigger rule sender filter must be non-empty or None "
-                "(wildcard); whitespace-only senders cannot match safely"
-            )
+        # Every identity here is used verbatim: the rule id lands in the
+        # ledger, the sender is compared to the adapter's authenticated id,
+        # the ref is looked up in the template registry. A padded value is
+        # therefore a rule that can never match or resolve — silently, and
+        # only visibly at the first trigger it fails to admit. An empty
+        # sender is refused here too: ``None`` is the wildcard, ``""`` is
+        # neither a wildcard nor an id.
+        for name, value in (
+            ("rule_id", self.rule_id),
+            ("mandate_template_ref", self.mandate_template_ref),
+            ("sender", self.sender),
+        ):
+            if value is not None and (not value or value != value.strip()):
+                raise ValueError(
+                    f"a trigger rule's {name} cannot be empty or carry "
+                    f"surrounding whitespace ({value!r}): ids, senders and "
+                    "refs are matched and audited verbatim, so a padded value "
+                    "never matches a trigger or resolves to a template"
+                )
         if self.channel not in AMBIENT_CHANNELS:
             raise ValueError(
                 f"unknown ambient channel {self.channel!r}; the vocabulary "

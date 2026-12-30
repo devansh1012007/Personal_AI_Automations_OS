@@ -2,13 +2,13 @@
 
 - **Package:** `src/paa/chat/` (`native_tools.py`, `service.py`, `extensions.py`, `work_tools.py`)
 - **Surfaces:** `src/paa/cli/chat.py` (`paa chat`, `paa chat --plain`), `src/paa/tui/chat/wiring.py`
-- **Config:** `ChatSettings` (`src/paa/config.py:1388-1400`)
+- **Config:** `ChatSettings` (`src/paa/config.py:1402-1414`)
 
 `paa chat` drives the runtime through two separate, opt-in tool doors. Neither is enabled by default.
 
 ## Read-only built-in tools (`PAA_CHAT__TOOLS_ENABLED`)
 
-`ChatSettings.tools_enabled` (`src/paa/config.py:1400`, env var `PAA_CHAT__TOOLS_ENABLED`, default
+`ChatSettings.tools_enabled` (`src/paa/config.py:1486`, env var `PAA_CHAT__TOOLS_ENABLED`, default
 `false`) gates whether the built-in read-only runtime catalogue is registered onto the chat
 extension surface (`src/paa/tui/chat/wiring.py:507-508`).
 

@@ -7,7 +7,11 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from paa.acp.client import AcpClient
 from paa.acp.session_store import (
+    AcpSessionClient,
     AcpTranscriptEvidenceStore,
     PersistentAcpSession,
 )
@@ -128,13 +132,15 @@ async def test_persistent_acp_session_load_and_role_switch(tmp_path: Path) -> No
     await coder.send("implement step 1")
 
     assert store.active_session(cid) is not None
-    assert store.active_session(cid).role == "coder"  # type: ignore[union-attr]
+    coder = store.active_session(cid)
+    assert coder is not None and coder.role == "coder"
 
     # Switch active role back to planner
     switched = store.switch_active_role(cid, "planner")
     assert switched is not None
     assert switched.session_id == b_plan.session_id
-    assert store.active_session(cid).role == "planner"  # type: ignore[union-attr]
+    planner_now = store.active_session(cid)
+    assert planner_now is not None and planner_now.role == "planner"
 
     # Re-open existing coder session via session/load
     resumed = PersistentAcpSession(
@@ -174,3 +180,42 @@ def test_transcript_evidence_bounds_and_redacts(tmp_path: Path) -> None:
     entries = store.read_transcript(cid, "s-1")
     assert "sk-1234567890abcdef1234567890abcdef" not in entries[0].text
     assert len(entries[1].text) <= 64
+
+
+def test_correlation_id_cannot_escape_the_store(tmp_path: Path) -> None:
+    """A lineage id is a path segment; a str holding a path is refused, not filed."""
+    store = AcpTranscriptEvidenceStore(tmp_path)
+    for bad in ("../escape", "..", "a/b", "", ".", "a\\b", "e/clf"):
+        with pytest.raises(ValueError):
+            store.bind_session(correlation_id=bad, session_id="s", harness="h")
+        with pytest.raises(ValueError):
+            store.transcript_path(bad, "s")
+        with pytest.raises(ValueError):
+            store.read_transcript(bad)
+    assert not (tmp_path / "escape").exists()
+    assert store.transcript_path("lineage-1", "s").parent == (
+        tmp_path / "threads" / "acp_transcripts" / "lineage-1"
+    )
+    assert store.transcript_path(uuid.uuid4(), "s").is_absolute()
+
+
+def test_turn_bound_holds_when_the_last_entry_lands_on_the_final_char(tmp_path: Path) -> None:
+    store = AcpTranscriptEvidenceStore(tmp_path)
+    cid = uuid.uuid4()
+    store.bind_session(correlation_id=cid, session_id="s-1", harness="h", role="coder")
+    ev = store.record_turn(
+        correlation_id=cid,
+        session_id="s-1",
+        prompt_text="abcde",
+        updates=[{"update": {"sessionUpdate": "note", "text": "xyz"}}],
+        stop_reason="end_turn",
+        max_turn_chars=9,
+    )
+    assert ev.truncated is True
+    assert sum(len(e.text) for e in store.read_transcript(cid, "s-1")) <= 9
+
+
+def test_acp_client_drives_a_persistent_session() -> None:
+    """The session seam is a Protocol ``AcpClient`` satisfies, not ``Any`` + ``hasattr``."""
+    satisfies: type[AcpSessionClient] = AcpClient
+    assert satisfies is AcpClient

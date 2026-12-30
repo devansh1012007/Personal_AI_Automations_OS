@@ -22,6 +22,14 @@ boot recovery:
    attention-allocation pass per interval when ``allocator.enabled``, also
    serialized after the maintenance prune by the same lock; disabled (the
    default) the tick returns without touching the ``workers:alloc`` queue.
+7. **The ambient loop** (ADR-0061, #425) polls the channel adapters on its
+   interval only while ``ambient.enabled`` — default off, so a deployment that
+   never turned it on pays one early return per tick and no poll, journal row
+   or network call. Each trigger is journalled (received, then decided)
+   before anything is sent; the digest is folded at ``digest_times`` and
+   delivered through the Telegram adapter; its window advances only on a
+   confirmed delivery, or when the channel is unconfigured — there is nothing
+   to deliver to and nothing a retry could change.
 
 Each loop is independent and supervised: one loop raising does not stop the
 others, because a stalled maintenance pass must not take ingestion down with it.
@@ -33,6 +41,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import uuid
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -45,13 +54,17 @@ if TYPE_CHECKING:
 
     from paa.ambient import (
         ChannelAdapter,
+        Digest,
         IntakePolicy,
         RuleMatcher,
         SendResult,
         TelegramAdapter,
     )
     from paa.ambient.notify import PushNotifier, PushOutcome
+    from paa.config import AmbientSettings
     from paa.context.allocator import AllocationResult
+    from paa.core.types import EligibilityDecidedPayload, TriggerReceivedPayload
+    from paa.ledger.events import LedgerEvent
     from paa.ledger.watchdog import StallVerdict
     from paa.memory.creator import MemoryCreator
     from paa.memory.curator import CurationPhase, CurationReport
@@ -264,10 +277,10 @@ class Daemon:
         for msg, outcome in zip(messages, outcomes, strict=True):
             if not isinstance(outcome, BaseException):
                 continue
-            # Only settlement itself can reach here: the per-message
-            # handler catches every run failure and nacks its own
-            # message, so what lands in ``outcomes`` is an ack/nack
-            # refusal from the queue substrate.
+            # Only a settlement refusal or a cancellation can reach here:
+            # the per-message handler catches every run failure and nacks
+            # its own message, so what lands in ``outcomes`` is the queue
+            # refusing an ack/nack, or the batch task itself being cancelled.
             log.error(
                 "daemon.batch_settlement_failed",
                 message_id=msg.id,
@@ -492,8 +505,8 @@ class Daemon:
             CHANNEL_UNCONFIGURED,
             DECISION_TASK_CREATED,
             IntakePolicy,
-            StaticRuleMatcher,
             build_digest,
+            build_rule_matcher,
             evaluate,
             next_digest_run,
             should_push,
@@ -502,10 +515,15 @@ class Daemon:
         from paa.ledger.events import LedgerEvent
 
         when = now if now is not None else datetime.now(UTC)
+        # #431 declared the rules in ``PAA_AMBIENT__RULES`` and #425 ran the
+        # loop; without this the uninjected default was an empty matcher and
+        # every configured rule was ignored — each trigger refused as
+        # ``refused_no_matching_rule``. The injected matcher stays the seam
+        # tests and embeddings use; the operator's rows are the product's.
         matcher = (
             self._ambient_rule_matcher
             if self._ambient_rule_matcher is not None
-            else StaticRuleMatcher()
+            else build_rule_matcher(settings)
         )
         policy = (
             self._ambient_policy
@@ -1040,17 +1058,17 @@ class Daemon:
 #: Fixed uuid5 namespace for deterministic ambient trigger lineages (ADR-0061
 #: / ADR-0008): redelivering the same ``trigger_id`` after a restart derives
 #: the exact same lineage and idempotency keys.
-_TRIGGER_NAMESPACE_STR = "58d29a7e-6d31-4f8b-9a44-1b0c5d3e9f20"
+_TRIGGER_NAMESPACE = uuid.UUID("58d29a7e-6d31-4f8b-9a44-1b0c5d3e9f20")
 
 
-def _trigger_lineage(trigger_id: str) -> Any:
+def _trigger_lineage(trigger_id: str) -> uuid.UUID:
     """Return the deterministic ledger correlation id for ``trigger_id``."""
-    import uuid
-
-    return uuid.uuid5(uuid.UUID(_TRIGGER_NAMESPACE_STR), trigger_id)
+    return uuid.uuid5(_TRIGGER_NAMESPACE, trigger_id)
 
 
-def _parse_ambient_event(event: Any) -> Any:
+def _parse_ambient_event(
+    event: LedgerEvent,
+) -> TriggerReceivedPayload | EligibilityDecidedPayload | None:
     """Convert a journaled ledger row into the typed payload ``build_digest`` folds."""
     from datetime import datetime
 
@@ -1088,7 +1106,7 @@ def _parse_ambient_event(event: Any) -> Any:
     return None
 
 
-def _format_digest(digest: Any) -> str:
+def _format_digest(digest: Digest) -> str:
     """Render an ambient :class:`Digest` into plain operator briefing text."""
     lines = [
         f"PAA Ambient Digest ({digest.generated_at.isoformat()})",
@@ -1111,7 +1129,7 @@ def _format_digest(digest: Any) -> str:
     return "\n".join(lines)
 
 
-def _default_telegram_adapter(settings: Any) -> TelegramAdapter:
+def _default_telegram_adapter(settings: AmbientSettings) -> TelegramAdapter:
     """Build the default Telegram adapter; unconfigured means no transport."""
     from paa.ambient import HttpxTelegramTransport, TelegramAdapter
 

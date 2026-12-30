@@ -8,7 +8,7 @@ and what happens on failure. All paths are verified against source where cited.
 
 ### Creation
 A task originates from a caller (CLI, API, daemon, or coder agent tool).
-`ChiefOrchestrator.submit()` (`src/paa/agents/orchestrator.py:301`) mints a `CorrelationId`
+`ChiefOrchestrator.submit()` (`src/paa/agents/orchestrator.py:454`) mints a `CorrelationId`
 and writes `TASK_REQUESTED` then `TASK_QUEUED` to `system_state_ledger` before
 enqueuing to `queue_messages` (`StreamName.ORCHESTRATOR_CORE`). Submission is
 deliberately cheap and always succeeds so the request is durable before any
@@ -37,14 +37,14 @@ updated in the same transaction. `state_version` is per-correlation and dense;
 
 ### Retrieval
 `LedgerStore.read_correlation()` returns all events for a lineage ordered by
-`state_version` (`ledger/store.py:149`). `project()` (`ledger/replay.py:634`) folds them into
+`state_version` (`ledger/store.py:149`). `project()` (`ledger/replay.py:698`) folds them into
 a `TaskProjection`. `LedgerStore.head()` reads the head projection for status
 (`ledger/store.py:341`).
 
 ### Mutation
 Tasks are not mutated in place. New information is a new event; the lineage is
 append-only. The only "mutation" of the head row is the upsert in
-`_update_head` (`ledger/store.py:292`).
+`_update_head` (`ledger/store.py:321`).
 
 ### Invalidation / deletion
 - Terminal events close a lineage (`TERMINAL_EVENTS`, `types.py:242`); recovery
@@ -64,7 +64,6 @@ append-only. The only "mutation" of the head row is the upsert in
 - `RecoveryEngine.boot_sweep()` replays open lineages, reconciles the workspace
   against `hot_serving_recovery_marks`, restores drift (`STATE_ROLLBACK_
   TRIGGERED`), re-queues resumable phases, parks `AWAITING_HUMAN`
-  (`recovery.py:1478`).
 
 ### Can a retry cause duplication?
 Idempotency keys (`SHA-256(correlation_id|event_type|attempt|discriminator)`)
@@ -210,7 +209,7 @@ on `channel`+`external_id`) → row in `cold_lake_signals`; oversized payloads
 offloaded to CAS blobs (`cold_lake/blobs/<sha>/<sha>.zst`) with `cas://` stub.
 
 ### Consumption
-Daemon ingestion loop (`daemon.py:194`) → `MemoryCreator.run_batch()` claims
+Daemon ingestion loop (`daemon.py:185`) → `MemoryCreator.run_batch()` claims
 `unprocessed` signals → creates facts/entities → marks signals `processed`,
 `malformed`, or `quarantined`.
 
@@ -229,10 +228,7 @@ re-enqueues recovered lineages (`recovery.py:1333`).
 ### Consumption
 Daemon `_claim_and_run()` claims messages (`queue.claim`), runs each via
 `Runtime.run(cid)`, then `ack` on success or `nack` on failure
-(`daemon.py:171`).
-Daemon `_claim_and_run()` claims messages (`queue.claim`), runs the claimed
-batch's messages concurrently via `Runtime.run(cid)` (#406), then `ack` on
-success or `nack` on failure (`daemon.py:203`).
+(`daemon.py:161`).
 
 ### Failure / dead letter
 `max_delivery_attempts` (default 3); exhausted messages go to
@@ -242,14 +238,12 @@ provided by ledger idempotency, not the queue.
 
 ## 7. Configuration data lifecycle
 
-`Settings` is built once (`get_settings()`, `lru_cache`d, `config.py:527`).
+`Settings` is built once (`get_settings()`, `lru_cache`d, `config.py:1800`).
 `.env` is read from CWD at construction; provider API keys resolved via
-`dotenv_value` without touching `os.environ` (`config.py:1767`). `PAA_HOME`
+`dotenv_value` without touching `os.environ` (`config.py:1781`). `PAA_HOME`
 changes require `reset_settings_cache()`. `ensure_directories()` creates all
-state directories (`config.py:1625-1629`).
-`dotenv_value` without touching `os.environ` (`config.py:1677`). `PAA_HOME`
+state directories (`config.py:1639-1643`).
 changes require `reset_settings_cache()`. `ensure_directories()` creates all
-state directories (`config.py:1667-1671`).
 
 ## 8. Summary of persistence boundaries
 

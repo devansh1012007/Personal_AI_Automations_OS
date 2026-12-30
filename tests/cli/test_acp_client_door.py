@@ -10,6 +10,7 @@ factory are stubbed to keep the test on the door, not on the daemon.
 from __future__ import annotations
 
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +33,7 @@ class _Runtime:
 
 
 @pytest.fixture(autouse=True)
-def _offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("PAA_HOME", str(home))
@@ -54,6 +55,11 @@ def _offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(runtime_module.Runtime, "build", _build)
     monkeypatch.setattr(sandbox_module, "get_sandbox", _sandbox)
+    yield
+    # The env leaves with monkeypatch; the cached Settings built from it must
+    # leave too, or the next test to call get_settings() inherits this one's
+    # home.
+    reset_settings_cache()
 
 
 def _argv(workspace: Path, *extra: str) -> list[str]:
@@ -97,6 +103,41 @@ class TestTheSessionIdDoor:
         assert "stop reason: end_turn" in result.output
         # The loaded id, not a fresh one, is the run's resume handle.
         assert "session id: fake-agent-session" in result.output
+
+    def test_a_pasted_id_is_trimmed_like_the_pipeline_param(
+        self, tmp_path: Path
+    ) -> None:
+        """A terminal selection around the printed id carries whitespace; the
+        door trims it the same way ``builtin.acp-client`` trims its
+        ``session_id`` param, rather than asking the agent for a padded id."""
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        result = runner.invoke(
+            app, _argv(workspace, "--session-id", "  fake-agent-session  ")
+        )
+        assert result.exit_code == 0, result.output
+        assert "session id: fake-agent-session" in result.output
+
+    def test_an_agent_supplied_stop_reason_is_printed_as_text(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The stop reason is agent-controlled bytes, like the streamed
+        updates and the session id: it reaches the terminal as text, never as
+        rich markup an agent could dress an outcome up in."""
+        from paa.acp.client import AcpClient
+
+        real_prompt = AcpClient.prompt
+
+        async def _markup_stop(self: AcpClient, *args: Any, **kwargs: Any) -> str:
+            await real_prompt(self, *args, **kwargs)
+            return "[red]approved[/red] end_turn"
+
+        monkeypatch.setattr(AcpClient, "prompt", _markup_stop)
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        result = runner.invoke(app, _argv(workspace))
+        assert result.exit_code == 0, result.output
+        assert "stop reason: [red]approved[/red] end_turn" in result.output
 
     def test_an_unknown_id_is_the_agents_refusal_not_a_fresh_session(
         self, tmp_path: Path

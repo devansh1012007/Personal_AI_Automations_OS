@@ -1469,16 +1469,21 @@ class _InterleavingConnection:
 
 
 class _InterleavingBackend:
-    """Wraps a real Database to simulate a concurrent commit between SELECT and UPDATE."""
+    """Simulates a concurrent commit between SELECT and UPDATE.
+
+    Its ``transaction`` is patched over the Database's (the queue is built with
+    the real ``db``), so the real one is bound at construction — before the
+    patch — and the wrapper never recurses into itself.
+    """
 
     def __init__(self, db: Database, on_after_select: Any) -> None:
-        self._db = db
+        self._transaction = db.transaction
         self._on_after_select = on_after_select
 
     def transaction(self) -> Any:
         @asynccontextmanager
         async def _tx() -> AsyncIterator[_InterleavingConnection]:
-            async with self._db.transaction() as conn:
+            async with self._transaction() as conn:
                 yield _InterleavingConnection(conn, self._on_after_select)
 
         return _tx()
@@ -1486,7 +1491,8 @@ class _InterleavingBackend:
 
 @pytest.mark.parametrize("winner_status", ["done", "dead"])
 async def test_nack_loses_race_when_row_moved_to_terminal_status(
-    db: Database, settings: QueueSettings, winner_status: str
+    db: Database, settings: QueueSettings, winner_status: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A nack whose UPDATE sees 0 rows must return None without resurrecting the row."""
     queue = SqliteMessageQueue(db, settings)
@@ -1499,10 +1505,10 @@ async def test_nack_loses_race_when_row_moved_to_terminal_status(
             (winner_status, to_iso(utc_now()), msg.id),
         )
 
-    racing_queue = SqliteMessageQueue(
-        _InterleavingBackend(db, _concurrent_transition),  # type: ignore[arg-type]
-        settings,
+    monkeypatch.setattr(
+        db, "transaction", _InterleavingBackend(db, _concurrent_transition).transaction
     )
+    racing_queue = SqliteMessageQueue(db, settings)
     result = await racing_queue.nack(msg.id, RuntimeError("late failure"))
     assert result is None
 
@@ -1518,7 +1524,8 @@ async def test_nack_loses_race_when_row_moved_to_terminal_status(
 @pytest.mark.parametrize("winner_status", ["done", "dead"])
 @pytest.mark.parametrize("max_attempts", [1, 3])
 async def test_reclaim_expired_skips_row_moved_to_terminal_status(
-    db: Database, settings: QueueSettings, winner_status: str, max_attempts: int
+    db: Database, settings: QueueSettings, winner_status: str, max_attempts: int,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """reclaim_expired must not overwrite or count a row already moved to done/dead."""
     from structlog.testing import capture_logs
@@ -1534,10 +1541,10 @@ async def test_reclaim_expired_skips_row_moved_to_terminal_status(
             (winner_status, to_iso(utc_now()), msg.id),
         )
 
-    racing_queue = SqliteMessageQueue(
-        _InterleavingBackend(db, _concurrent_transition),  # type: ignore[arg-type]
-        settings,
+    monkeypatch.setattr(
+        db, "transaction", _InterleavingBackend(db, _concurrent_transition).transaction
     )
+    racing_queue = SqliteMessageQueue(db, settings)
     with capture_logs() as logs:
         reclaimed = await racing_queue.reclaim_expired()
     assert reclaimed == 0
@@ -1553,7 +1560,8 @@ async def test_reclaim_expired_skips_row_moved_to_terminal_status(
 
 
 async def test_nack_loses_race_when_attempts_already_incremented(
-    db: Database, settings: QueueSettings
+    db: Database, settings: QueueSettings,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Concurrent nack must not overwrite a winner's incremented attempts count."""
     queue = SqliteMessageQueue(db, settings)
@@ -1566,10 +1574,10 @@ async def test_nack_loses_race_when_attempts_already_incremented(
             (msg.id,),
         )
 
-    racing_queue = SqliteMessageQueue(
-        _InterleavingBackend(db, _concurrent_nack),  # type: ignore[arg-type]
-        settings,
+    monkeypatch.setattr(
+        db, "transaction", _InterleavingBackend(db, _concurrent_nack).transaction
     )
+    racing_queue = SqliteMessageQueue(db, settings)
     result = await racing_queue.nack(msg.id, RuntimeError("stale failure"))
     assert result is None
 
@@ -1583,7 +1591,8 @@ async def test_nack_loses_race_when_attempts_already_incremented(
 
 
 async def test_reclaim_expired_skips_row_reclaimed_and_reclaimed_by_another_worker(
-    db: Database, settings: QueueSettings
+    db: Database, settings: QueueSettings,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A row reclaimed and re-claimed before our UPDATE must not be overwritten."""
     from structlog.testing import capture_logs
@@ -1602,10 +1611,10 @@ async def test_reclaim_expired_skips_row_reclaimed_and_reclaimed_by_another_work
             (new_deadline, msg.id),
         )
 
-    racing_queue = SqliteMessageQueue(
-        _InterleavingBackend(db, _concurrent_reclaim_and_claim),  # type: ignore[arg-type]
-        settings,
+    monkeypatch.setattr(
+        db, "transaction", _InterleavingBackend(db, _concurrent_reclaim_and_claim).transaction
     )
+    racing_queue = SqliteMessageQueue(db, settings)
     with capture_logs() as logs:
         reclaimed = await racing_queue.reclaim_expired()
     assert reclaimed == 0
@@ -1623,7 +1632,8 @@ async def test_reclaim_expired_skips_row_reclaimed_and_reclaimed_by_another_work
 
 
 async def test_reclaim_expired_counts_only_rows_it_actually_updated(
-    db: Database, settings: QueueSettings
+    db: Database, settings: QueueSettings,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """When one expired row loses the race and another is still claimed, return 1."""
     queue = SqliteMessageQueue(db, settings)
@@ -1638,10 +1648,10 @@ async def test_reclaim_expired_counts_only_rows_it_actually_updated(
             (to_iso(utc_now()), loser_msg.id),
         )
 
-    racing_queue = SqliteMessageQueue(
-        _InterleavingBackend(db, _concurrent_ack),  # type: ignore[arg-type]
-        settings,
+    monkeypatch.setattr(
+        db, "transaction", _InterleavingBackend(db, _concurrent_ack).transaction
     )
+    racing_queue = SqliteMessageQueue(db, settings)
     reclaimed = await racing_queue.reclaim_expired()
     assert reclaimed == 1
 

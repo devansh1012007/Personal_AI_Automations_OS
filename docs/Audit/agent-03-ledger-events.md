@@ -64,8 +64,8 @@ Emitter sites read (with 40–90 lines of context each):
 - src/paa/pipelines/packages.py:354-423 (_PackageJournal)
 - src/paa/pipelines/conformance.py:1149-1193 (seed lineage)
 - src/paa/chat/session.py:280-349; src/paa/chat/extensions.py:132-200
-- src/paa/thread/journal.py:60-139; src/paa/thread/engine.py:1073-1143
-- src/paa/evals/runner.py:255-314, 435–455; src/paa/cli/coder.py:207-283:200-249
+- src/paa/thread/journal.py:60-139; src/paa/thread/engine.py:231-300
+- src/paa/evals/runner.py:255-314, 435–455; src/paa/cli/coder.py:207-283
 
 Tests inspected (all 10 files enumerated by name; key files read in body):
 tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
@@ -99,7 +99,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
    AUTOINCREMENT / Postgres IDENTITY) read back via `RETURNING` — never
    assigned by Python; replay orders by the dense per-correlation
    `state_version` (src/paa/ledger/store.py:341-358), so global gaps are harmless.
-5. **Chain verification**: `verify_chain` (src/paa/ledger/store.py:397-445) checks digest
+5. **Chain verification**: `verify_chain` (src/paa/ledger/store.py:536-584) checks digest
    recompute, `prev_hash` linkage (genesis = 64 zeroes), and version density
    with resynchronisation guards for unsealed rows; `verify_all_chains`
    iterates `DISTINCT correlation_id`. Boot sweep runs it first and reports,
@@ -124,7 +124,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
      (STATE_ROLLBACK_TRIGGERED before failure return, orchestrator.py:629-652),
      tier sweeper (event before row UPDATE, tier.py:216-246), allocator
      (ATTENTION_ALLOCATED before notify, allocator.py:313-350), thread engine
-     (grant + THREAD_CREATED before file write, src/paa/thread/engine.py:936-953), coder
+     (grant + THREAD_CREATED before file write, src/paa/thread/engine.py:927-954), coder
      journal `before` (PROPOSED before permission decision and execution,
      src/paa/pipelines/journal.py:434-468), MCP `tools/call` (PROPOSED → gate → execute →
      builtin `EXECUTION_STARTED` before the worker call (builtin.py:1280-1305).
@@ -157,7 +157,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Confidence: confirmed (mechanism demonstrated with a round-trip reproduction of both serializers)
 - Category: correctness / consistency
 - Component: paa.ledger.events ↔ paa.storage.relational.database
-- Location: src/paa/ledger/events.py:41-66 (`canonical_json` + `_json_fallback`), src/paa/ledger/store.py:261 (`dumps(event.payload)`), src/paa/storage/relational/database.py:657-659 (`json.dumps(..., separators=(",", ":"), default=str)`), src/paa/ledger/events.py:254-266 (`verify_digest` recomputes over `loads()` result), src/paa/ledger/store.py:413-414 (mismatch message)
+- Location: src/paa/ledger/events.py:41-66 (`canonical_json` + `_json_fallback`), src/paa/ledger/store.py:261 (`dumps(event.payload)`), src/paa/storage/relational/database.py:813-815 (`json.dumps(..., separators=(",", ":"), default=str)`), src/paa/ledger/events.py:254-266 (`verify_digest` recomputes over `loads()` result), src/paa/ledger/store.py:413-414 (mismatch message)
 - Root cause: the digest is computed in-memory over `canonical_json(payload)`, whose `default=_json_fallback` renders `datetime` → `obj.astimezone(UTC).isoformat()` (`"2026-01-01T12:00:00+00:00"`), `set/frozenset` → sorted list, and `BaseModel` → `model_dump(mode="json")`. The payload *column* is written with the storage-layer `dumps`, whose `default=str` renders `datetime` → `"2026-01-01 12:00:00+00:00"` (space form), a `set` → its Python repr string, a `BaseModel` → its repr. On read-back, `verify_digest` recomputes the digest over the round-tripped dict, whose serialized form now differs byte-for-byte from the bytes committed at append time. UUIDs, tuples, plain scalars, floats and non-ASCII round-trip identically (verified); datetime/set/BaseModel do not.
 - Trigger: any emitter passes a `datetime`, `set`, `frozenset` or pydantic `BaseModel` object (at any nesting depth) inside a `LedgerEvent` payload. `LedgerEvent.payload: dict[str, Any]` (events.py:171) accepts them without complaint and `_json_fallback` exists precisely to serialize them, so the API invites this. No current emitter in `src/` does it (checked all 18 sites), so the trap is latent, one natural `payload={"created_at": utc_now()}` away.
 - Expected: an appended row re-verifies clean; `verify_chain` reports a problem only for genuine tampering.
@@ -228,7 +228,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Category: robustness / consistency
 - Component: paa.ledger.store, paa.ledger.recovery
 - Location: src/paa/ledger/store.py:92 (`EventType(row["latest_event_type"])` in `CorrelationHead.__init__`), :348–360 (`open_correlations` constructs heads eagerly), :447–458 + :500 (`verify_all_chains` → `_row_to_event` raises), src/paa/ledger/recovery.py:1177 (verify) and :1197 (`open_correlations` called *outside* the per-lineage try at :1212–1225)
-- Root cause: ADR-0046 deliberately makes unknown stored event-type strings raise (`_row_to_event`, src/paa/ledger/store.py:490-508) — correct for lineage reads. But the head projection parses the enum per row, so `open_correlations()` raises on the first unknown head row, and `boot_sweep` calls it (and `verify_all_chains`) before the per-lineage error isolation begins — the sweep's own rule "one bad lineage must not abort the sweep" (src/paa/ledger/recovery.py:1139) does not hold for this failure class.
+- Root cause: ADR-0046 deliberately makes unknown stored event-type strings raise (`_row_to_event`, src/paa/ledger/store.py:649-667) — correct for lineage reads. But the head projection parses the enum per row, so `open_correlations()` raises on the first unknown head row, and `boot_sweep` calls it (and `verify_all_chains`) before the per-lineage error isolation begins — the sweep's own rule "one bad lineage must not abort the sweep" (src/paa/ledger/recovery.py:1139) does not hold for this failure class.
 - Trigger: mixed-version fleet — an open lineage whose latest event was written by a newer binary (e.g. a coder event at the head of an open coder lineage) read by an older binary.
 - Expected: per ADR-0046 "the failure is a raised ValueError on first read of *that lineage*" — the refusal is by design, but the sweep is supposed to degrade per-lineage.
 - Actual: `boot_sweep` raises before scanning anything; `orchestrator.boot()` (orchestrator.py:922) raises; `api/app.py:158`, `cli/main.py:615`, `tui/runner.py` (six call sites) all raise; the runtime cannot start on the shared home. Arguably consistent with the ADR's "refuse to open the forward-written home, loudly" — hence Low, not Medium — but the blast radius is "everything that lists open correlations", which no ADR states.
@@ -254,7 +254,7 @@ tests/ledger/{`__init__.py` 0, `test_store.py` 713, `test_replay.py` 314,
 - Category: reliability
 - Component: paa.ledger.recovery, paa.ledger.store
 - Location: src/paa/ledger/recovery.py:1043 (`boot_sweep(*, limit: int = 1000)`), :1060–1061 (`heads = await self._store.open_correlations(limit=limit)`; `report.scanned = len(heads)`), src/paa/ledger/store.py:379-391 (`ORDER BY updated_at ASC LIMIT ?`)
-- Root cause: the sweep's input is bounded without a saturation signal; `scanned` reports the truncated count as if it were the truth. The codebase's own precedent for exactly this hazard refuses instead (`EffectRegistry.compensated_effect_ids`, effects/registry.py:180-189: "refusing to read a prefix of the ledger").
+- Root cause: the sweep's input is bounded without a saturation signal; `scanned` reports the truncated count as if it were the truth. The codebase's own precedent for exactly this hazard refuses instead (`EffectRegistry.compensated_effect_ids`, effects/registry.py:206-215: "refusing to read a prefix of the ledger").
 - Trigger: >1,000 open (non-terminal) head rows at boot.
 - Expected: either process all open lineages or say so loudly.
 - Actual: the oldest 1,000 by `updated_at` are swept; the rest wait for the next boot with no indication that the sweep was partial.

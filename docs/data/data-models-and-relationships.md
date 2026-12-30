@@ -50,9 +50,9 @@ This is the only append-only table. Every state transition is a row. Columns
 | `recorded_at` | TEXT | TIMESTAMPTZ | UTC timestamp |
 
 The hash chain (`prev_hash` → `event_hash`) makes silent history edits
-detectable; verified by `LedgerStore.verify_chain` (`ledger/store.py:397`).
+detectable; verified by `LedgerStore.verify_chain` (`ledger/store.py:536`).
 
-`LedgerStore.append` performs, inside one transaction (`ledger/store.py:143`):
+`LedgerStore.append` performs, inside one transaction (`ledger/store.py:145`):
 1. Idempotency suppression by `idempotency_key` — returns the existing event on
    duplicate (`ledger/store.py:173`).
 2. Assign next per-correlation `state_version` and `prev_hash` from the chain
@@ -135,7 +135,7 @@ be fully established.
 `HEARTBEAT_PING`, `RETRY_FAILED`, `DEAD_LETTER_POISON`.
 
 `ORCHESTRATOR_CORE` is the control-plane stream the orchestrator and daemon use
-(`src/paa/agents/orchestrator.py:253`, `daemon.py:159`).
+(`src/paa/agents/orchestrator.py:359`, `daemon.py:184`).
 
 ## 4. Marketplace tables
 
@@ -159,7 +159,7 @@ be fully established.
 
 ## 7. Python-side domain models
 
-### `LedgerEvent` (`ledger/events.py:132`)
+### `LedgerEvent` (`ledger/events.py:190`)
 Frozen pydantic model. Chain fields (`sequence_id`, `state_version`, `prev_hash`,
 `event_hash`) assigned by the store at append time. Caller-supplied fields:
 `event_id`, `correlation_id`, `session_id`, `causation_id`, `event_type`,

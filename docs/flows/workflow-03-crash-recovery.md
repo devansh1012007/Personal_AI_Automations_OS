@@ -9,8 +9,8 @@ Verified against `src/paa/ledger/recovery.py`, `src/paa/ledger/store.py`,
 | Trigger | Entry | File |
 |---|---|---|
 | CLI | `paa recover` | `cli/main.py:309` → `Runtime.boot_recovery()` |
-| Service start | `paa serve` → `Daemon.start()` | `daemon.py:108` |
-| Runtime build | `Runtime.build(run_recovery=True)` (default) | `runtime.py:1239` |
+| Service start | `paa serve` → `Daemon.start()` | `daemon.py:153` |
+| Runtime build | `Runtime.build(run_recovery=True)` (default) | `runtime.py:1465` |
 
 All lead to `ChiefOrchestrator.boot()` → `RecoveryEngine.boot_sweep()`.
 
@@ -20,14 +20,14 @@ All lead to `ChiefOrchestrator.boot()` → `RecoveryEngine.boot_sweep()`.
 
 ### 1. Verify hash chains
 
-`verify_all_chains()` (`ledger/store.py:447`): for every lineage, `verify_chain()` checks
+`verify_all_chains()` (`ledger/store.py:586`): for every lineage, `verify_chain()` checks
 each event's digest recomputes, `prev_hash` links to predecessor, versions dense.
 Problems are **reported, never auto-repaired** (`recovery.py:1363-1373`) — silently
 fixing tampered history defeats auditability.
 
 ### 2. Enumerate open lineages
 
-`open_correlations()` (`ledger/store.py:379`) reads `WHERE is_terminal = 0
+`open_correlations()` (`ledger/store.py:429`) reads `WHERE is_terminal = 0
 ORDER BY updated_at ASC` from the **head projection** — deliberately **not**
 the queue (`recovery.py:9`), because the queue is volatile and may have lost
 messages; the ledger is not.
@@ -36,7 +36,7 @@ messages; the ledger is not.
 
 For each head:
 
-a. `project(store, cid)` → `TaskProjection` (replay from ledger, `ledger/replay.py:634`).
+a. `project(store, cid)` → `TaskProjection` (replay from ledger, `ledger/replay.py:698`).
 b. If `projection.is_terminal` → head projection lagged (crash between ledger
    insert and head upsert); `_mark_head_terminal()`; outcome `ALREADY_TERMINAL`
    (`:1491-1495`).
@@ -135,7 +135,7 @@ sequenceDiagram
 
 ## What the daemon does next
 
-The daemon dispatch loop (`daemon.py:176`) claims the re-queued messages and
+The daemon dispatch loop (`daemon.py:189`) claims the re-queued messages and
 runs each via `Runtime.run(cid)`, which re-projects and resumes at
 `resume_step_index` (`src/paa/pipelines/builtin.py:964`, `replay.py` `completed_steps`).
 
