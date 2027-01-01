@@ -1,4 +1,12 @@
-import { createEffect, createMemo, createSignal, For, Show, type Component } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  Show,
+  type Component,
+} from "solid-js";
 import type { ScrollBoxRenderable } from "@opentui/core";
 import type {
   ToolExecutionCard,
@@ -7,8 +15,11 @@ import type {
 } from "../bridge/types";
 import { THEME } from "../theme/palette";
 import { stripTerminalControls } from "../utils/sanitize";
+import { copyWithFeedback } from "../utils/terminal_caps";
 import { ErrorPanel, WarningPanel } from "./ErrorWarningPanel";
 import { MarkdownBlock } from "./MarkdownBlock";
+
+const DEFAULT_WINDOW_SIZE = 80;
 
 /**
  * Copy text to the terminal clipboard via the OSC-52 escape sequence.
@@ -42,6 +53,9 @@ export interface TranscriptPaneProps {
   scrollBoxRef?: (el: ScrollBoxRenderable) => void;
   verbosity?: TranscriptVerbosity;
   onRetryPrompt?: (prompt: string) => void;
+  onSwitchModel?: () => void;
+  searchHighlightMessageId?: string | null;
+  osc8Enabled?: boolean;
 }
 
 export function shouldShowMessage(
@@ -74,17 +88,18 @@ export function formatDebugMetadata(msg: TranscriptMessage): string {
 
 function toolStatusBadge(status: ToolExecutionCard["status"]): {
   glyph: string;
+  label: string;
   color: string;
 } {
   switch (status) {
     case "success":
-      return { glyph: "✓", color: THEME.success };
+      return { glyph: "✓", label: "OK", color: THEME.success };
     case "running":
-      return { glyph: "◐", color: THEME.warning };
+      return { glyph: "◐", label: "RUN", color: THEME.running };
     case "error":
-      return { glyph: "✖", color: THEME.error };
+      return { glyph: "✖", label: "ERR", color: THEME.error };
     default:
-      return { glyph: "○", color: THEME.textMuted };
+      return { glyph: "○", label: "IDLE", color: THEME.textMuted };
   }
 }
 
@@ -137,12 +152,15 @@ export const ToolCardView: Component<{
       borderColor={props.card.status === "error" ? THEME.error : THEME.border}
       paddingX={1}
       width="100%"
+      minWidth={0}
       onMouseDown={() => setExpanded((prev) => !prev)}
     >
-      <box flexDirection="row" justifyContent="space-between" width="100%" gap={1}>
-        <box flexDirection="row" gap={1} flexShrink={1}>
-          <text fg={badge().color}>{badge().glyph}</text>
-          <text fg={THEME.text}>
+      <box flexDirection="row" justifyContent="space-between" width="100%" minWidth={0} gap={1}>
+        <box flexDirection="row" gap={1} flexShrink={1} minWidth={0}>
+          <text fg={badge().color} flexShrink={0}>
+            {badge().glyph} {badge().label}
+          </text>
+          <text fg={THEME.text} flexShrink={0}>
             <strong>{safeToolName()}</strong>
           </text>
           <Show when={!expanded()}>
@@ -171,20 +189,48 @@ export const ToolCardView: Component<{
 
 /**
  * TranscriptPane renders Chrome Elements 8 & 9:
- * (8) Message transcript inside OpenTUI <scrollbox> with smooth scrollback,
- *     sticky auto-follow toggle, mouse wheel support, and OSC-52 copy helper.
+ * (8) Message transcript inside OpenTUI <scrollbox> with bounded viewport
+ *     windowing, smooth scrollback, sticky auto-follow toggle, search highlight,
+ *     and OSC-52 copy helper with feedback.
  * (9) Tool execution cards rendered cleanly inside assistant/agent turns.
  */
 export const TranscriptPane: Component<TranscriptPaneProps> = (props) => {
   const [internalSticky, setInternalSticky] = createSignal(true);
   const sticky = () => props.stickyFollow ?? internalSticky();
   const [copiedId, setCopiedId] = createSignal<string | null>(null);
+  const [copiedLabel, setCopiedLabel] = createSignal<string>("[copied]");
+  const [windowLimit, setWindowLimit] = createSignal(DEFAULT_WINDOW_SIZE);
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+  onCleanup(() => {
+    if (copyTimer) clearTimeout(copyTimer);
+  });
+
   const verbosity = () => props.verbosity ?? "normal";
 
   const visibleMessages = createMemo(() => {
     const level = verbosity();
     return props.messages.filter((msg) => shouldShowMessage(msg, level));
   });
+
+  const windowedMessages = createMemo(() => {
+    const all = visibleMessages();
+    const limit = windowLimit();
+    if (all.length <= limit) return all;
+    // Ensure search highlight target stays in view if set
+    const highlightId = props.searchHighlightMessageId;
+    if (highlightId) {
+      const idx = all.findIndex((m) => m.id === highlightId);
+      if (idx !== -1 && idx < all.length - limit) {
+        return all.slice(Math.max(0, idx - 5));
+      }
+    }
+    return all.slice(all.length - limit);
+  });
+
+  const hiddenCount = createMemo(
+    () => Math.max(0, visibleMessages().length - windowedMessages().length),
+  );
 
   const expandToolCards = createMemo(
     () => verbosity() === "detailed" || verbosity() === "debug",
@@ -199,9 +245,12 @@ export const TranscriptPane: Component<TranscriptPaneProps> = (props) => {
   };
 
   const handleCopy = (id: string, text: string) => {
-    copyToClipboardOsc52(text);
+    const result = copyWithFeedback(text);
     props.onCopyText?.(text);
     setCopiedId(id);
+    setCopiedLabel(result.ok ? (result.lines > 1 ? `[copied] (${result.lines}L)` : "[copied]") : "[copy failed]");
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => setCopiedId(null), 1500);
   };
 
   return (
@@ -246,7 +295,7 @@ export const TranscriptPane: Component<TranscriptPaneProps> = (props) => {
         paddingX={1}
       >
         <Show
-          when={visibleMessages().length > 0}
+          when={windowedMessages().length > 0}
           fallback={
             <box flexDirection="column" paddingY={1}>
               <text fg={THEME.textMuted}>
@@ -256,7 +305,18 @@ export const TranscriptPane: Component<TranscriptPaneProps> = (props) => {
           }
         >
           <box flexDirection="column" gap={1} width="100%">
-            <For each={visibleMessages()}>
+            <Show when={hiddenCount() > 0}>
+              <box
+                paddingX={1}
+                backgroundColor={THEME.surfaceAlt}
+                onMouseDown={() => setWindowLimit((prev) => prev + DEFAULT_WINDOW_SIZE)}
+              >
+                <text fg={THEME.accent}>
+                  [Load older messages ({hiddenCount()} hidden)]
+                </text>
+              </box>
+            </Show>
+            <For each={windowedMessages()}>
               {(msg) => {
                 const role = () => roleStyle(msg.role);
                 const safeAuthor = () =>
@@ -264,6 +324,8 @@ export const TranscriptPane: Component<TranscriptPaneProps> = (props) => {
                 const safeContent = () => stripTerminalControls(msg.content);
                 const isError = () => msg.failed === true || msg.severity === "error";
                 const isWarning = () => !isError() && msg.severity === "warning";
+                const isHighlighted = () =>
+                  props.searchHighlightMessageId === msg.id;
                 const visibleCards = () =>
                   filterToolCardsForVerbosity(msg.tool_cards, verbosity());
                 const retryHandler = () => {
@@ -284,6 +346,7 @@ export const TranscriptPane: Component<TranscriptPaneProps> = (props) => {
                             title={safeAuthor()}
                             message={safeContent()}
                             timestamp={msg.timestamp}
+                            errorDetails={msg.errorDetails}
                             onCopy={(t) => handleCopy(msg.id, t)}
                           />
                         }
@@ -292,7 +355,9 @@ export const TranscriptPane: Component<TranscriptPaneProps> = (props) => {
                           title={safeAuthor()}
                           message={safeContent()}
                           timestamp={msg.timestamp}
+                          errorDetails={msg.errorDetails}
                           onRetry={retryHandler()}
+                          onSwitchModel={props.onSwitchModel}
                           onCopy={(t) => handleCopy(msg.id, t)}
                         />
                       </Show>
@@ -301,15 +366,24 @@ export const TranscriptPane: Component<TranscriptPaneProps> = (props) => {
                     <box
                       flexDirection="column"
                       width="100%"
+                      minWidth={0}
                       backgroundColor={msg.role === "user" ? THEME.surface : THEME.bg}
+                      border={isHighlighted() ? true : undefined}
+                      borderStyle={isHighlighted() ? "rounded" : undefined}
+                      borderColor={isHighlighted() ? THEME.borderFocus : undefined}
                       paddingX={1}
                       gap={0}
                     >
-                      <box flexDirection="row" justifyContent="space-between" width="100%">
-                        <box flexDirection="row" gap={1}>
+                      <box flexDirection="row" justifyContent="space-between" width="100%" minWidth={0}>
+                        <box flexDirection="row" gap={1} minWidth={0}>
                           <text fg={role().color}>
                             <strong>{safeAuthor()}</strong>
                           </text>
+                          <Show when={isHighlighted()}>
+                            <text fg={THEME.accent}>
+                              <strong>[MATCH]</strong>
+                            </text>
+                          </Show>
                           <Show when={msg.streaming}>
                             <text fg={THEME.warning}>
                               <strong>
@@ -333,7 +407,7 @@ export const TranscriptPane: Component<TranscriptPaneProps> = (props) => {
                         </box>
                         <box onMouseDown={() => handleCopy(msg.id, safeContent())}>
                           <text fg={copiedId() === msg.id ? THEME.success : THEME.textMuted}>
-                            {copiedId() === msg.id ? "[copied]" : "[copy]"}
+                            {copiedId() === msg.id ? copiedLabel() : "[copy]"}
                           </text>
                         </box>
                       </box>
@@ -347,7 +421,10 @@ export const TranscriptPane: Component<TranscriptPaneProps> = (props) => {
                             </text>
                           }
                         >
-                          <MarkdownBlock content={msg.content} />
+                          <MarkdownBlock
+                            content={msg.content}
+                            osc8Enabled={props.osc8Enabled}
+                          />
                         </Show>
                       </Show>
 

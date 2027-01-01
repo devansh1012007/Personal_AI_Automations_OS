@@ -14,8 +14,8 @@ import type {
   TranscriptVerbosity,
 } from "../bridge/types";
 import { ErrorPanel, WarningPanel } from "../components/ErrorWarningPanel";
+import { MarkdownBlock } from "../components/MarkdownBlock";
 import {
-  copyToClipboardOsc52,
   filterToolCardsForVerbosity,
   formatDebugMetadata,
   shouldShowMessage,
@@ -26,10 +26,14 @@ import {
   collapseToSingleLine,
   stripTerminalControls,
 } from "../utils/sanitize";
+import { copyWithFeedback } from "../utils/terminal_caps";
+
+const DEFAULT_FEED_WINDOW = 80;
 
 export interface NewsAiViewProps {
   messages: TranscriptMessage[];
   tasks: DashboardTaskEntry[];
+  activeTasksCount?: number;
   pendingGatesCount: number;
   onOpenDashboard?: () => void;
   onSelectTask?: (taskId: string) => void;
@@ -39,6 +43,10 @@ export interface NewsAiViewProps {
   scrollBoxRef?: (el: ScrollBoxRenderable) => void;
   verbosity?: TranscriptVerbosity;
   onRetryPrompt?: (prompt: string) => void;
+  onSwitchModel?: () => void;
+  searchHighlightMessageId?: string | null;
+  compactChrome?: boolean;
+  osc8Enabled?: boolean;
 }
 
 type FeedFilterTab = "all" | "gates" | "tasks" | "chat";
@@ -125,11 +133,15 @@ function shortTaskId(taskId: string): string {
 
 /**
  * Tier 0 (News AI) executive narrator & control-plane live feed.
+ * Renders assistant & narrator markdown via MarkdownBlock with bounded windowing
+ * and compact chrome support for short/narrow terminals.
  */
 export const NewsAiView: Component<NewsAiViewProps> = (props) => {
   const [activeTab, setActiveTab] = createSignal<FeedFilterTab>("all");
   const isTabActive = createSelector(activeTab);
   const [copiedId, setCopiedId] = createSignal<string | null>(null);
+  const [copiedLabel, setCopiedLabel] = createSignal<string>("[Copied]");
+  const [windowLimit, setWindowLimit] = createSignal(DEFAULT_FEED_WINDOW);
   const isCopied = createSelector(copiedId);
   let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -140,6 +152,9 @@ export const NewsAiView: Component<NewsAiViewProps> = (props) => {
   const verbosity = () => props.verbosity ?? "normal";
   const expandToolCards = createMemo(
     () => verbosity() === "detailed" || verbosity() === "debug",
+  );
+  const displayedActiveTasks = createMemo(
+    () => props.activeTasksCount ?? props.tasks.length,
   );
 
   const classifiedMessages = createMemo<ClassifiedMessage[]>(() => {
@@ -157,6 +172,24 @@ export const NewsAiView: Component<NewsAiViewProps> = (props) => {
     if (tab === "tasks") return all.filter((entry) => entry.isTask);
     return all.filter((entry) => entry.isChat);
   });
+
+  const windowedMessages = createMemo(() => {
+    const all = filteredMessages();
+    const limit = windowLimit();
+    if (all.length <= limit) return all;
+    const highlightId = props.searchHighlightMessageId;
+    if (highlightId) {
+      const idx = all.findIndex((entry) => entry.msg.id === highlightId);
+      if (idx !== -1 && idx < all.length - limit) {
+        return all.slice(Math.max(0, idx - 5));
+      }
+    }
+    return all.slice(all.length - limit);
+  });
+
+  const hiddenCount = createMemo(
+    () => Math.max(0, filteredMessages().length - windowedMessages().length),
+  );
 
   const tabCounts = createMemo(() => {
     let gates = 0;
@@ -180,9 +213,10 @@ export const NewsAiView: Component<NewsAiViewProps> = (props) => {
   const autoFollow = () => props.autoFollow ?? true;
 
   const handleCopy = (msg: TranscriptMessage) => {
-    copyToClipboardOsc52(msg.content);
+    const result = copyWithFeedback(msg.content);
     props.onCopyMessage?.(msg);
     setCopiedId(msg.id);
+    setCopiedLabel(result.ok ? (result.lines > 1 ? `[Copied] (${result.lines}L)` : "[Copied]") : "[Copy failed]");
     if (copyResetTimer) clearTimeout(copyResetTimer);
     copyResetTimer = setTimeout(() => setCopiedId(null), 1500);
   };
@@ -196,126 +230,163 @@ export const NewsAiView: Component<NewsAiViewProps> = (props) => {
       backgroundColor={THEME.bg}
       overflow="hidden"
     >
-      {/* Executive narrator header */}
-      <box
-        flexDirection="row"
-        justifyContent="space-between"
-        alignItems="center"
-        width="100%"
-        minHeight={3}
-        backgroundColor={THEME.surface}
-        border={["bottom"]}
-        borderStyle="single"
-        borderColor={props.focused ? THEME.borderFocus : THEME.border}
-        paddingX={1}
-        gap={1}
-        flexShrink={0}
-      >
-        <box flexDirection="row" gap={1} alignItems="center" flexShrink={1}>
-          <text fg={THEME.success}>
-            <strong>News AI — Control Plane Feed</strong>
-          </text>
-          <text fg={THEME.textMuted}>|</text>
-          <text fg={THEME.accent}>Active Tasks: {props.tasks.length}</text>
-          <text fg={props.pendingGatesCount > 0 ? THEME.warning : THEME.textMuted}>
-            Open Gates: {props.pendingGatesCount}
-          </text>
-        </box>
-
-        <box flexDirection="row" gap={1} flexShrink={0}>
-          <For each={FEED_TABS}>
-            {(tab) => {
-              const isActive = () => isTabActive(tab.id);
-              return (
-                <box
-                  paddingX={1}
-                  backgroundColor={isActive() ? THEME.badgeModel : THEME.surfaceAlt}
-                  onMouseDown={() => setActiveTab(tab.id)}
-                >
-                  <text fg={isActive() ? THEME.text : THEME.textMuted}>
-                    {isActive() ? (
-                      <strong>
-                        {tab.label} ({tabCounts()[tab.id]})
-                      </strong>
-                    ) : (
-                      `${tab.label} (${tabCounts()[tab.id]})`
-                    )}
-                  </text>
-                </box>
-              );
-            }}
-          </For>
-        </box>
-      </box>
-
-      {/* Quick summary strip of active tasks / open gates */}
-      <box
-        flexDirection="row"
-        justifyContent="space-between"
-        alignItems="center"
-        width="100%"
-        minHeight={3}
-        backgroundColor={THEME.surfaceAlt}
-        border={["bottom"]}
-        borderStyle="single"
-        borderColor={THEME.border}
-        paddingX={1}
-        gap={1}
-        flexShrink={0}
-        overflow="hidden"
-      >
-        <box flexDirection="row" gap={1} flexShrink={1} minWidth={0} alignItems="center">
-          <Show
-            when={summaryTasks().length > 0}
-            fallback={
-              <text fg={THEME.textMuted}>
-                No active tasks in control plane.
-              </text>
-            }
+      {/* Compact 1-row bar on short/tight viewports vs full header + summary strip */}
+      <Show
+        when={!props.compactChrome}
+        fallback={
+          <box
+            flexDirection="row"
+            justifyContent="space-between"
+            alignItems="center"
+            width="100%"
+            height={1}
+            backgroundColor={THEME.surface}
+            paddingX={1}
+            gap={1}
+            flexShrink={0}
+            overflow="hidden"
           >
-            <For each={summaryTasks()}>
-              {(task) => {
-                const pendingCount = () => task.pending_questions.length;
+            <text fg={THEME.success} wrapMode="none">
+              <strong>News AI</strong> · Tasks:{displayedActiveTasks()} · Gates:
+              {props.pendingGatesCount}
+            </text>
+            <box
+              onMouseDown={() => props.onOpenDashboard?.()}
+              flexShrink={0}
+            >
+              <text fg={THEME.accent} wrapMode="none">
+                [/dashboard]
+              </text>
+            </box>
+          </box>
+        }
+      >
+        {/* Executive narrator header */}
+        <box
+          flexDirection="row"
+          justifyContent="space-between"
+          alignItems="center"
+          width="100%"
+          minHeight={2}
+          backgroundColor={THEME.surface}
+          border={["bottom"]}
+          borderStyle="single"
+          borderColor={props.focused ? THEME.borderFocus : THEME.border}
+          paddingX={1}
+          gap={1}
+          flexShrink={0}
+        >
+          <box flexDirection="row" gap={1} alignItems="center" flexShrink={1} minWidth={0}>
+            <text fg={THEME.success} wrapMode="none">
+              <strong>News AI — Control Plane Feed</strong>
+            </text>
+            <text fg={THEME.textMuted}>|</text>
+            <text fg={THEME.accent} wrapMode="none">
+              Active Tasks: {displayedActiveTasks()}
+            </text>
+            <text
+              fg={props.pendingGatesCount > 0 ? THEME.warning : THEME.textMuted}
+              wrapMode="none"
+            >
+              Open Gates: {props.pendingGatesCount}
+            </text>
+          </box>
+
+          <box flexDirection="row" gap={1} flexShrink={0}>
+            <For each={FEED_TABS}>
+              {(tab) => {
+                const isActive = () => isTabActive(tab.id);
                 return (
                   <box
-                    flexDirection="row"
-                    gap={1}
                     paddingX={1}
-                    backgroundColor={
-                      pendingCount() > 0 ? THEME.badgePerm : THEME.surface
-                    }
-                    onMouseDown={() => props.onSelectTask?.(task.task_id)}
+                    backgroundColor={isActive() ? THEME.badgeModel : THEME.surfaceAlt}
+                    onMouseDown={() => setActiveTab(tab.id)}
                   >
-                    <text fg={THEME.accent}>{shortTaskId(task.task_id)}</text>
-                    <text fg={THEME.text} wrapMode="none">
-                      {collapseToSingleLine(task.goal, 22)}
+                    <text fg={isActive() ? THEME.text : THEME.textMuted}>
+                      {isActive() ? (
+                        <strong>
+                          {tab.label} ({tabCounts()[tab.id]})
+                        </strong>
+                      ) : (
+                        `${tab.label} (${tabCounts()[tab.id]})`
+                      )}
                     </text>
-                    <Show when={pendingCount() > 0}>
-                      <text fg={THEME.warning}>[{pendingCount()} gate]</text>
-                    </Show>
                   </box>
                 );
               }}
             </For>
-            <Show when={props.tasks.length > summaryTasks().length}>
-              <text fg={THEME.textMuted}>
-                +{props.tasks.length - summaryTasks().length} more
-              </text>
-            </Show>
-          </Show>
+          </box>
         </box>
 
+        {/* Quick summary strip of active tasks / open gates */}
         <box
+          flexDirection="row"
+          justifyContent="space-between"
+          alignItems="center"
+          width="100%"
+          minHeight={2}
+          backgroundColor={THEME.surfaceAlt}
+          border={["bottom"]}
+          borderStyle="single"
+          borderColor={THEME.border}
           paddingX={1}
-          backgroundColor={THEME.badgeModel}
+          gap={1}
           flexShrink={0}
-          onMouseDown={() => props.onOpenDashboard?.()}
+          overflow="hidden"
         >
-          <text fg={THEME.text}>
-            <strong>[Open /dashboard]</strong>
-          </text>
+          <box flexDirection="row" gap={1} flexShrink={1} minWidth={0} alignItems="center">
+            <Show
+              when={summaryTasks().length > 0}
+              fallback={
+                <text fg={THEME.textMuted}>
+                  No active tasks in control plane.
+                </text>
+              }
+            >
+              <For each={summaryTasks()}>
+                {(task) => {
+                  const pendingCount = () => task.pending_questions.length;
+                  return (
+                    <box
+                      flexDirection="row"
+                      gap={1}
+                      paddingX={1}
+                      backgroundColor={
+                        pendingCount() > 0 ? THEME.badgePerm : THEME.surface
+                      }
+                      onMouseDown={() => props.onSelectTask?.(task.task_id)}
+                    >
+                      <text fg={THEME.accent}>{shortTaskId(task.task_id)}</text>
+                      <text fg={THEME.text} wrapMode="none">
+                        {collapseToSingleLine(task.goal, 22)}
+                      </text>
+                      <Show when={pendingCount() > 0}>
+                        <text fg={THEME.warning}>[{pendingCount()} gate]</text>
+                      </Show>
+                    </box>
+                  );
+                }}
+              </For>
+              <Show when={props.tasks.length > summaryTasks().length}>
+                <text fg={THEME.textMuted}>
+                  +{props.tasks.length - summaryTasks().length} more
+                </text>
+              </Show>
+            </Show>
+          </box>
+
+          <box
+            paddingX={1}
+            backgroundColor={THEME.badgeModel}
+            flexShrink={0}
+            onMouseDown={() => props.onOpenDashboard?.()}
+          >
+            <text fg={THEME.text}>
+              <strong>[Open /dashboard]</strong>
+            </text>
+          </box>
         </box>
-      </box>
+      </Show>
 
       {/* Scrollable live executive feed */}
       <scrollbox
@@ -331,27 +402,54 @@ export const NewsAiView: Component<NewsAiViewProps> = (props) => {
         paddingY={0}
       >
         <Show
-          when={filteredMessages().length > 0}
+          when={windowedMessages().length > 0}
           fallback={
-            <box flexDirection="column" paddingY={1} gap={0}>
-              <text fg={THEME.textMuted}>
-                No messages match the "{activeTab()}" filter.
-              </text>
-              <Show when={activeTab() !== "all"}>
-                <box onMouseDown={() => setActiveTab("all")}>
-                  <text fg={THEME.accent}>Click here to show All messages.</text>
+            <Show
+              when={activeTab() === "all" && props.messages.length === 0}
+              fallback={
+                <box flexDirection="column" paddingY={1} gap={0}>
+                  <text fg={THEME.textMuted}>
+                    No messages match the "{activeTab()}" filter.
+                  </text>
+                  <Show when={activeTab() !== "all"}>
+                    <box onMouseDown={() => setActiveTab("all")}>
+                      <text fg={THEME.accent}>Click here to show All messages.</text>
+                    </box>
+                  </Show>
                 </box>
-              </Show>
-            </box>
+              }
+            >
+              <box flexDirection="column" paddingY={1} gap={0}>
+                <text fg={THEME.accent}>
+                  <strong>PAA Control Plane — Ready</strong>
+                </text>
+                <text fg={THEME.textMuted} wrapMode="word">
+                  Ask a question, describe a coding task, or run a command: /dashboard · /diff · /model · /help · Ctrl+K
+                </text>
+              </box>
+            </Show>
           }
         >
           <box flexDirection="column" gap={1} width="100%" paddingY={1}>
-            <For each={filteredMessages()}>
+            <Show when={hiddenCount() > 0}>
+              <box
+                paddingX={1}
+                backgroundColor={THEME.surfaceAlt}
+                onMouseDown={() => setWindowLimit((prev) => prev + DEFAULT_FEED_WINDOW)}
+              >
+                <text fg={THEME.accent}>
+                  [Load older messages ({hiddenCount()} hidden)]
+                </text>
+              </box>
+            </Show>
+            <For each={windowedMessages()}>
               {(entry) => {
                 const msg = entry.msg;
                 const badge = entry.badge;
                 const accent = roleAccent(msg.role);
                 const copied = () => isCopied(msg.id);
+                const isHighlighted = () =>
+                  props.searchHighlightMessageId === msg.id;
                 const safeAuthor = () =>
                   stripTerminalControls(msg.author || msg.role.toUpperCase());
                 const safeContent = () => stripTerminalControls(msg.content);
@@ -377,6 +475,7 @@ export const NewsAiView: Component<NewsAiViewProps> = (props) => {
                             title={safeAuthor()}
                             message={safeContent()}
                             timestamp={msg.timestamp}
+                            errorDetails={msg.errorDetails}
                             onCopy={() => handleCopy(msg)}
                           />
                         }
@@ -385,7 +484,9 @@ export const NewsAiView: Component<NewsAiViewProps> = (props) => {
                           title={safeAuthor()}
                           message={safeContent()}
                           timestamp={msg.timestamp}
+                          errorDetails={msg.errorDetails}
                           onRetry={retryHandler()}
+                          onSwitchModel={props.onSwitchModel}
                           onCopy={() => handleCopy(msg)}
                         />
                       </Show>
@@ -394,15 +495,18 @@ export const NewsAiView: Component<NewsAiViewProps> = (props) => {
                     <box
                       flexDirection="column"
                       width="100%"
+                      minWidth={0}
                       backgroundColor={
                         msg.role === "user" ? THEME.surface : THEME.surfaceAlt
                       }
                       border={true}
                       borderStyle="rounded"
                       borderColor={
-                        badge && badge.color === THEME.error
-                          ? THEME.error
-                          : THEME.border
+                        isHighlighted()
+                          ? THEME.borderFocus
+                          : badge && badge.color === THEME.error
+                            ? THEME.error
+                            : THEME.border
                       }
                       paddingX={1}
                       gap={0}
@@ -411,9 +515,10 @@ export const NewsAiView: Component<NewsAiViewProps> = (props) => {
                         flexDirection="row"
                         justifyContent="space-between"
                         width="100%"
+                        minWidth={0}
                         gap={1}
                       >
-                        <box flexDirection="row" gap={1} alignItems="center">
+                        <box flexDirection="row" gap={1} alignItems="center" minWidth={0}>
                           <Show when={badge}>
                             {(b) => (
                               <text fg={b().color}>
@@ -424,6 +529,11 @@ export const NewsAiView: Component<NewsAiViewProps> = (props) => {
                           <text fg={accent}>
                             <strong>{safeAuthor()}</strong>
                           </text>
+                          <Show when={isHighlighted()}>
+                            <text fg={THEME.accent}>
+                              <strong>[MATCH]</strong>
+                            </text>
+                          </Show>
                           <Show when={msg.streaming}>
                             <text fg={THEME.warning}>
                               <strong>
@@ -445,17 +555,27 @@ export const NewsAiView: Component<NewsAiViewProps> = (props) => {
                             </text>
                           </Show>
                         </box>
-                        <box onMouseDown={() => handleCopy(msg)}>
+                        <box onMouseDown={() => handleCopy(msg)} flexShrink={0}>
                           <text fg={copied() ? THEME.success : THEME.textMuted}>
-                            {copied() ? "[Copied]" : "[Copy]"}
+                            {copied() ? copiedLabel() : "[Copy]"}
                           </text>
                         </box>
                       </box>
 
                       <Show when={safeContent().length > 0}>
-                        <text fg={THEME.text} wrapMode="word" selectable={true}>
-                          {safeContent()}
-                        </text>
+                        <Show
+                          when={msg.role === "assistant" || msg.role === "news_ai"}
+                          fallback={
+                            <text fg={THEME.text} wrapMode="word" selectable={true}>
+                              {safeContent()}
+                            </text>
+                          }
+                        >
+                          <MarkdownBlock
+                            content={msg.content}
+                            osc8Enabled={props.osc8Enabled}
+                          />
+                        </Show>
                       </Show>
                       <Show when={visibleCards().length > 0}>
                         <box flexDirection="column" gap={0} width="100%">

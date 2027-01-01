@@ -2,8 +2,8 @@ import { stripTerminalControls } from "./sanitize";
 import { padToWidth, stringDisplayWidth, truncateByWidth } from "./unicode";
 
 export type MarkdownBlockNode =
-  | { type: "heading"; level: 1 | 2 | 3; text: string }
-  | { type: "code"; language: string; lines: string[] }
+  | { type: "heading"; level: 1 | 2 | 3 | 4 | 5 | 6; text: string }
+  | { type: "code"; language: string; lines: string[]; unclosed?: boolean }
   | { type: "list"; ordered: boolean; items: string[] }
   | { type: "blockquote"; lines: string[] }
   | { type: "table"; headers: string[]; rows: string[][] }
@@ -16,34 +16,41 @@ export type CodeTokenTint =
   | "number"
   | "plain";
 
+export interface CodeTokenSpan {
+  text: string;
+  tint: CodeTokenTint;
+}
+
+export interface InlineLinkSegment {
+  type: "text" | "link";
+  text: string;
+  url?: string;
+}
+
 const HEADING_RE = /^(#{1,6})\s+(.*)$/;
-const FENCE_RE = /^```([\w.+#-]*)\s*$/;
+const FENCE_OPEN_RE = /^(`{3,}|~{3,})([\w.+#-]*)\s*$/;
 const UNORDERED_LIST_RE = /^[-*+]\s+(.*)$/;
 const ORDERED_LIST_RE = /^\d+\.\s+(.*)$/;
 const BLOCKQUOTE_RE = /^>\s?(.*)$/;
 const TABLE_SEPARATOR_RE = /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$/;
+const INLINE_LINK_RE = /\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/g;
+
+const KEYWORD_SET = new Set([
+  "import", "export", "from", "const", "let", "var", "function", "class",
+  "interface", "type", "return", "if", "else", "for", "while", "switch",
+  "case", "try", "catch", "finally", "async", "await", "def", "elif",
+  "except", "with", "as", "lambda", "pass", "raise", "fn", "pub", "struct",
+  "enum", "impl", "match", "use", "mod", "func", "package", "select",
+  "insert", "update", "delete", "create", "where", "true", "false", "null",
+  "undefined", "None", "True", "False", "new", "throw", "yield",
+]);
 
 const KEYWORD_LINE_RE =
   /^(?:import|export|from|const|let|var|function|class|interface|type|return|if|else|for|while|switch|case|try|catch|finally|async|await|def|elif|except|with|as|lambda|pass|raise|fn|pub|struct|enum|impl|match|use|mod|func|package|select|insert|update|delete|create|where)\b/;
 const NUMBER_LINE_RE = /^(?:[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?(?:[,;])?)$/;
 const HASH_COMMENT_LANGS = new Set([
-  "py",
-  "python",
-  "sh",
-  "bash",
-  "zsh",
-  "shell",
-  "yaml",
-  "yml",
-  "toml",
-  "rb",
-  "ruby",
-  "r",
-  "pl",
-  "perl",
-  "env",
-  "conf",
-  "ini",
+  "py", "python", "sh", "bash", "zsh", "shell", "yaml", "yml", "toml",
+  "rb", "ruby", "r", "pl", "perl", "env", "conf", "ini",
 ]);
 const DASH_COMMENT_LANGS = new Set(["sql", "lua", "hs", "haskell"]);
 
@@ -61,6 +68,8 @@ function isTableRowCandidate(line: string): boolean {
 
 /**
  * Parses sanitized Markdown text into structured terminal block nodes.
+ * Supports H1-H6, ``` and ~~~ code fences (with streaming unclosed detection),
+ * lists, blockquotes, tables, and paragraphs.
  */
 export function parseMarkdownBlocks(input: string): MarkdownBlockNode[] {
   const sanitized = stripTerminalControls(input);
@@ -79,31 +88,54 @@ export function parseMarkdownBlocks(input: string): MarkdownBlockNode[] {
       continue;
     }
 
-    // Fenced code block
-    const fenceMatch = FENCE_RE.exec(trimmed);
+    // Fenced code block (``` or ~~~)
+    const fenceMatch = FENCE_OPEN_RE.exec(trimmed);
     if (fenceMatch) {
-      const language = fenceMatch[1] ?? "";
+      const fenceToken = fenceMatch[1] ?? "```";
+      const fenceChar = fenceToken[0] ?? "`";
+      const fenceLen = fenceToken.length;
+      const language = fenceMatch[2] ?? "";
       const codeLines: string[] = [];
+      let closed = false;
       i += 1;
       while (i < lines.length) {
         const nextLine = lines[i] ?? "";
-        if (nextLine.trim() === "```") {
+        const nextTrim = nextLine.trim();
+        if (
+          nextTrim.length >= fenceLen &&
+          nextTrim.split("").every((ch) => ch === fenceChar)
+        ) {
+          closed = true;
           i += 1;
           break;
         }
         codeLines.push(nextLine);
         i += 1;
       }
-      blocks.push({ type: "code", language, lines: codeLines });
+      blocks.push({
+        type: "code",
+        language,
+        lines: codeLines,
+        ...(closed ? {} : { unclosed: true }),
+      });
       continue;
     }
 
-    // Heading (#, ##, ###)
+    // Heading (# through ######)
     const headingMatch = HEADING_RE.exec(trimmed);
     if (headingMatch) {
-      const hashes = headingMatch[1]?.length ?? 1;
-      const level = (hashes <= 1 ? 1 : hashes === 2 ? 2 : 3) as 1 | 2 | 3;
-      blocks.push({ type: "heading", level, text: (headingMatch[2] ?? "").trim() });
+      const hashes = Math.min(Math.max(headingMatch[1]?.length ?? 1, 1), 6) as
+        | 1
+        | 2
+        | 3
+        | 4
+        | 5
+        | 6;
+      blocks.push({
+        type: "heading",
+        level: hashes,
+        text: (headingMatch[2] ?? "").trim(),
+      });
       i += 1;
       continue;
     }
@@ -175,7 +207,7 @@ export function parseMarkdownBlocks(input: string): MarkdownBlockNode[] {
       const pTrim = pRaw.trim();
       if (
         pTrim.length === 0 ||
-        FENCE_RE.test(pTrim) ||
+        FENCE_OPEN_RE.test(pTrim) ||
         HEADING_RE.test(pTrim) ||
         BLOCKQUOTE_RE.test(pTrim) ||
         UNORDERED_LIST_RE.test(pTrim) ||
@@ -200,8 +232,33 @@ export function parseMarkdownBlocks(input: string): MarkdownBlockNode[] {
 }
 
 /**
+ * Parses inline markdown links `[label](url)` into segments.
+ */
+export function parseInlineLinks(text: string): InlineLinkSegment[] {
+  const segments: InlineLinkSegment[] = [];
+  let lastIndex = 0;
+  INLINE_LINK_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = INLINE_LINK_RE.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      segments.push({ type: "text", text: text.slice(lastIndex, match.index) });
+    }
+    segments.push({
+      type: "link",
+      text: match[1] ?? "",
+      url: match[2] ?? "",
+    });
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    segments.push({ type: "text", text: text.slice(lastIndex) });
+  }
+  return segments.length > 0 ? segments : [{ type: "text", text }];
+}
+
+/**
  * Formats a Markdown table into terminal-aligned lines using Unicode display
- * widths and `│` / `─` separators.
+ * widths and `│` / `─` separators, using O(C log C) proportional shrinking.
  */
 export function formatAlignedTable(
   headers: string[],
@@ -227,17 +284,38 @@ export function formatAlignedTable(
   const sepOverhead = Math.max(0, colCount - 1) * 3;
   if (maxWidth !== undefined && maxWidth > 0) {
     const allowedContent = Math.max(colCount, maxWidth - sepOverhead);
-    let total = widths.reduce((sum, w) => sum + w, 0);
-    while (total > allowedContent) {
-      let widestIdx = 0;
-      for (let c = 1; c < colCount; c += 1) {
-        if ((widths[c] ?? 0) > (widths[widestIdx] ?? 0)) {
-          widestIdx = c;
+    const total = widths.reduce((sum, w) => sum + w, 0);
+    if (total > allowedContent) {
+      // Water-filling in O(C log C): shrink widest columns proportionally
+      const excess = total - allowedContent;
+      const order = widths
+        .map((w, idx) => ({ w, idx }))
+        .sort((a, b) => b.w - a.w);
+      let remaining = excess;
+      for (let i = 0; i < order.length && remaining > 0; i += 1) {
+        const nextLevel = i + 1 < order.length ? order[i + 1]!.w : 1;
+        const count = i + 1;
+        const delta = Math.max(0, order[i]!.w - Math.max(1, nextLevel));
+        const maxDrop = delta * count;
+        if (maxDrop >= remaining) {
+          const perCol = Math.floor(remaining / count);
+          const extra = remaining % count;
+          for (let j = 0; j < count; j += 1) {
+            const targetIdx = order[j]!.idx;
+            widths[targetIdx] = Math.max(
+              1,
+              (widths[targetIdx] ?? 1) - perCol - (j < extra ? 1 : 0),
+            );
+          }
+          remaining = 0;
+        } else {
+          for (let j = 0; j < count; j += 1) {
+            const targetIdx = order[j]!.idx;
+            widths[targetIdx] = Math.max(1, (widths[targetIdx] ?? 1) - delta);
+          }
+          remaining -= maxDrop;
         }
       }
-      if ((widths[widestIdx] ?? 1) <= 1) break;
-      widths[widestIdx] = (widths[widestIdx] ?? 1) - 1;
-      total -= 1;
     }
   }
 
@@ -295,4 +373,101 @@ export function classifyCodeTokenTint(
   }
 
   return "plain";
+}
+
+/**
+ * Tokenizes a code line into inline syntax-highlighted spans (comments, strings,
+ * numbers, keywords, plain text).
+ */
+export function tokenizeCodeLine(
+  line: string,
+  language: string,
+): CodeTokenSpan[] {
+  if (!line) return [{ text: " ", tint: "plain" }];
+  const lang = language.trim().toLowerCase();
+  const isHashComment = lang === "" || HASH_COMMENT_LANGS.has(lang);
+  const isDashComment = DASH_COMMENT_LANGS.has(lang);
+
+  const spans: CodeTokenSpan[] = [];
+  let i = 0;
+  let plainBuf = "";
+
+  const flushPlain = () => {
+    if (plainBuf.length > 0) {
+      spans.push({ text: plainBuf, tint: "plain" });
+      plainBuf = "";
+    }
+  };
+
+  while (i < line.length) {
+    const ch = line[i]!;
+    const next = line[i + 1] ?? "";
+
+    // Line comments
+    if (
+      (ch === "/" && next === "/") ||
+      (ch === "#" && isHashComment) ||
+      (ch === "-" && next === "-" && isDashComment)
+    ) {
+      flushPlain();
+      spans.push({ text: line.slice(i), tint: "comment" });
+      break;
+    }
+
+    // String literals
+    if (ch === '"' || ch === "'" || ch === "`") {
+      flushPlain();
+      const quote = ch;
+      let j = i + 1;
+      while (j < line.length) {
+        if (line[j] === "\\" && j + 1 < line.length) {
+          j += 2;
+          continue;
+        }
+        if (line[j] === quote) {
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      spans.push({ text: line.slice(i, j), tint: "string" });
+      i = j;
+      continue;
+    }
+
+    // Numbers
+    if (/[0-9]/.test(ch) && (i === 0 || !/[A-Za-z0-9_]/.test(line[i - 1]!))) {
+      let j = i;
+      while (j < line.length && /[0-9._xXa-fA-FeE]/.test(line[j]!)) {
+        j += 1;
+      }
+      flushPlain();
+      spans.push({ text: line.slice(i, j), tint: "number" });
+      i = j;
+      continue;
+    }
+
+    // Identifiers / keywords
+    if (/[A-Za-z_]/.test(ch)) {
+      let j = i;
+      while (j < line.length && /[A-Za-z0-9_]/.test(line[j]!)) {
+        j += 1;
+      }
+      const word = line.slice(i, j);
+      if (KEYWORD_SET.has(word)) {
+        flushPlain();
+        spans.push({ text: word, tint: "keyword" });
+      } else {
+        plainBuf += word;
+      }
+      i = j;
+      continue;
+    }
+
+    plainBuf += ch;
+    i += 1;
+  }
+
+  flushPlain();
+  return spans.length > 0 ? spans : [{ text: " ", tint: "plain" }];
 }
