@@ -1,0 +1,324 @@
+import type {
+  ChatSessionDetailResponse,
+  ChatSessionSummary,
+  ChatTurnResponse,
+  CliDispatchResponse,
+  ConnectionStatus,
+  ControlPlaneStatus,
+  ControlPlaneWsFrame,
+  DashboardSummaryResponse,
+} from "./types.ts";
+
+export interface ControlPlaneClientOptions {
+  baseUrl: string;
+  token: string;
+  fetchImpl?: typeof fetch;
+  wsFactory?: (url: string, headers: Record<string, string>) => WebSocket;
+  initialReconnectDelayMs?: number;
+  maxReconnectDelayMs?: number;
+}
+
+export class ControlPlaneApiError extends Error {
+  readonly status: number;
+  readonly body: string;
+
+  constructor(status: number, statusText: string, body: string) {
+    super(
+      body
+        ? `Control-plane request failed (${status} ${statusText}): ${body}`
+        : `Control-plane request failed (${status} ${statusText})`,
+    );
+    this.name = "ControlPlaneApiError";
+    this.status = status;
+    this.body = body;
+  }
+}
+
+export class ControlPlaneClient {
+  private readonly baseUrl: string;
+  private readonly token: string;
+  private readonly fetchImpl: typeof fetch;
+  private readonly wsFactory: (
+    url: string,
+    headers: Record<string, string>,
+  ) => WebSocket;
+  private readonly initialReconnectDelayMs: number;
+  private readonly maxReconnectDelayMs: number;
+
+  private activeWs: WebSocket | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempt = 0;
+  private shouldReconnect = false;
+  private lastSeq = 0;
+
+  constructor(options: ControlPlaneClientOptions) {
+    this.baseUrl = options.baseUrl.replace(/\/+$/, "");
+    this.token = options.token;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.wsFactory =
+      options.wsFactory ??
+      ((url: string, headers: Record<string, string>) =>
+        new (WebSocket as unknown as new (
+          url: string,
+          init?: { headers?: Record<string, string> },
+        ) => WebSocket)(url, { headers }));
+    this.initialReconnectDelayMs = options.initialReconnectDelayMs ?? 250;
+    this.maxReconnectDelayMs = options.maxReconnectDelayMs ?? 5000;
+  }
+
+  get lastSequenceId(): number {
+    return this.lastSeq;
+  }
+
+  private getAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+    return {
+      Authorization: `Bearer ${this.token}`,
+      ...extra,
+    };
+  }
+
+  private async requestJson<T>(
+    path: string,
+    init?: {
+      method?: string;
+      body?: unknown;
+      query?: Record<string, string | number | boolean | undefined>;
+    },
+  ): Promise<T> {
+    const url = new URL(`${this.baseUrl}${path}`);
+    if (init?.query) {
+      for (const [key, value] of Object.entries(init.query)) {
+        if (value !== undefined) {
+          url.searchParams.set(key, String(value));
+        }
+      }
+    }
+
+    const headers = this.getAuthHeaders(
+      init?.body !== undefined ? { "Content-Type": "application/json" } : undefined,
+    );
+
+    const response = await this.fetchImpl(url.toString(), {
+      method: init?.method ?? "GET",
+      headers,
+      body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
+    });
+
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new ControlPlaneApiError(response.status, response.statusText, text);
+    }
+
+    return (await response.json()) as T;
+  }
+
+  private buildWsUrl(): string {
+    const parsed = new URL(`${this.baseUrl}/ws/control-plane`);
+    parsed.protocol = parsed.protocol === "https:" ? "wss:" : "ws:";
+    if (this.lastSeq > 0) {
+      parsed.searchParams.set("since_seq", String(this.lastSeq));
+    }
+    return parsed.toString();
+  }
+
+  getStatus(): Promise<ControlPlaneStatus> {
+    return this.requestJson<ControlPlaneStatus>("/control-plane/status");
+  }
+
+  getDashboard(): Promise<DashboardSummaryResponse> {
+    return this.requestJson<DashboardSummaryResponse>("/control-plane/dashboard");
+  }
+
+  listSessions(): Promise<ChatSessionSummary[]> {
+    return this.requestJson<ChatSessionSummary[]>("/chat/sessions");
+  }
+
+  createSession(name?: string): Promise<ChatSessionSummary> {
+    return this.requestJson<ChatSessionSummary>("/chat/sessions", {
+      method: "POST",
+      body: name ? { name } : {},
+    });
+  }
+
+  getSession(id: string): Promise<ChatSessionDetailResponse> {
+    return this.requestJson<ChatSessionDetailResponse>(
+      `/chat/sessions/${encodeURIComponent(id)}`,
+    );
+  }
+
+  sendTurn(sessionId: string, message: string): Promise<ChatTurnResponse> {
+    return this.requestJson<ChatTurnResponse>(
+      `/chat/sessions/${encodeURIComponent(sessionId)}/turns`,
+      {
+        method: "POST",
+        body: { message },
+      },
+    );
+  }
+
+  getSettingsSchema(): Promise<Record<string, unknown>> {
+    return this.requestJson<Record<string, unknown>>("/settings/schema");
+  }
+
+  previewSettings(
+    updates: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    return this.requestJson<Record<string, unknown>>("/settings/preview", {
+      method: "POST",
+      body: { updates, persist: false },
+    });
+  }
+
+  applySettings(
+    updates: Record<string, unknown>,
+    persist: boolean,
+  ): Promise<Record<string, unknown>> {
+    return this.requestJson<Record<string, unknown>>("/settings", {
+      method: "PATCH",
+      body: { updates, persist },
+    });
+  }
+
+  getProviders(probeLocal?: boolean): Promise<Record<string, unknown>> {
+    return this.requestJson<Record<string, unknown>>("/providers", {
+      query: probeLocal !== undefined ? { probe_local: probeLocal } : undefined,
+    });
+  }
+
+  selectModel(
+    providerId: string,
+    modelId: string,
+    persist = true,
+  ): Promise<Record<string, unknown>> {
+    return this.requestJson<Record<string, unknown>>("/providers/select-model", {
+      method: "POST",
+      body: {
+        provider_id: providerId,
+        model_id: modelId,
+        persist,
+      },
+    });
+  }
+
+  dispatchCli(
+    argv: string[],
+    timeoutSeconds?: number,
+  ): Promise<CliDispatchResponse> {
+    return this.requestJson<CliDispatchResponse>("/cli/dispatch", {
+      method: "POST",
+      body:
+        timeoutSeconds !== undefined
+          ? { argv, timeout_seconds: timeoutSeconds }
+          : { argv },
+    });
+  }
+
+  listWorkspaceFiles(
+    query?: string,
+    limit?: number,
+  ): Promise<Record<string, unknown>> {
+    return this.requestJson<Record<string, unknown>>("/workspace/files", {
+      query: { query, limit },
+    });
+  }
+
+  getSkillsCatalog(): Promise<Record<string, unknown>> {
+    return this.requestJson<Record<string, unknown>>("/skills/catalog");
+  }
+
+  connectStream(
+    onFrame: (frame: ControlPlaneWsFrame) => void,
+    onStatus?: (status: ConnectionStatus) => void,
+  ): void {
+    this.disconnect();
+    this.shouldReconnect = true;
+    this.reconnectAttempt = 0;
+    this.openSocket(onFrame, onStatus, false);
+  }
+
+  private openSocket(
+    onFrame: (frame: ControlPlaneWsFrame) => void,
+    onStatus: ((status: ConnectionStatus) => void) | undefined,
+    isReconnect: boolean,
+  ): void {
+    if (!this.shouldReconnect) {
+      return;
+    }
+
+    onStatus?.(isReconnect ? "reconnecting" : "connecting");
+    const ws = this.wsFactory(this.buildWsUrl(), this.getAuthHeaders());
+    this.activeWs = ws;
+
+    ws.addEventListener("open", () => {
+      if (this.activeWs !== ws) {
+        return;
+      }
+      this.reconnectAttempt = 0;
+      onStatus?.("connected");
+    });
+
+    ws.addEventListener("message", (event: MessageEvent) => {
+      if (this.activeWs !== ws) {
+        return;
+      }
+      if (typeof event.data !== "string") {
+        return;
+      }
+      let frame: ControlPlaneWsFrame;
+      try {
+        frame = JSON.parse(event.data) as ControlPlaneWsFrame;
+      } catch {
+        return;
+      }
+
+      if (
+        frame.type === "ledger.event" &&
+        typeof frame.sequence_id === "number" &&
+        frame.sequence_id > this.lastSeq
+      ) {
+        this.lastSeq = frame.sequence_id;
+      }
+
+      onFrame(frame);
+    });
+
+    const scheduleReconnect = () => {
+      if (this.activeWs !== ws) {
+        return;
+      }
+      this.activeWs = null;
+      if (!this.shouldReconnect) {
+        onStatus?.("disconnected");
+        return;
+      }
+      onStatus?.("reconnecting");
+      const delay = Math.min(
+        this.initialReconnectDelayMs * 2 ** this.reconnectAttempt,
+        this.maxReconnectDelayMs,
+      );
+      this.reconnectAttempt += 1;
+      this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = null;
+        this.openSocket(onFrame, onStatus, true);
+      }, delay);
+    };
+
+    ws.addEventListener("close", scheduleReconnect);
+    ws.addEventListener("error", () => {
+      // Close event handles reconnect scheduling; guard avoids double timers.
+    });
+  }
+
+  disconnect(): void {
+    this.shouldReconnect = false;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    const ws = this.activeWs;
+    this.activeWs = null;
+    if (ws) {
+      ws.close();
+    }
+  }
+}

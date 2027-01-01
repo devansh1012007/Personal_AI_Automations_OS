@@ -57,6 +57,7 @@ import asyncio
 import importlib.util
 import logging
 import os
+import sys
 import uuid
 from logging.handlers import RotatingFileHandler
 from typing import TYPE_CHECKING, Final
@@ -315,6 +316,28 @@ async def _run_tui(
         await runtime.close()
 
 
+async def _run_opentui(
+    settings: Settings,
+    session_id: uuid.UUID | None,
+    *,
+    model: str | None = None,
+) -> int:
+    """Build the runtime and run the Bun/OpenTUI front-end supervisor."""
+    from paa.runtime import Runtime
+    from paa.tui.opentui_launcher import launch_opentui_chat
+
+    runtime = await Runtime.build(settings)
+    try:
+        return await asyncio.to_thread(
+            launch_opentui_chat,
+            runtime,
+            session_id=str(session_id) if session_id is not None else None,
+            model=model,
+        )
+    finally:
+        await runtime.close()
+
+
 def _redirect_runtime_logs_to_file(home: Path | None) -> None:
     """Point structlog at ``PAA_HOME/logs/runtime.log`` before the TUI starts.
 
@@ -359,6 +382,11 @@ def chat(
         "--plain",
         help="Run the terminal-only surface (no Textual needed; same service, "
         "plain streaming, indented memory rail).",
+    ),
+    textual: bool = typer.Option(
+        False,
+        "--textual",
+        help="Force the legacy Textual TUI instead of the default OpenTUI front-end.",
     ),
     session: str | None = typer.Option(
         None,
@@ -410,11 +438,18 @@ def chat(
         "(read-only: every mutating tool is refused). Requires --workspace.",
     ),
 ) -> None:
-    """Open the chat surface: the TUI by default, or --plain."""
+    """Open the chat surface: OpenTUI by default on TTY, --textual, or --plain."""
     if ctx.invoked_subcommand is not None:
         # The sub-app has no subcommands today; keep the door honest if one
         # is ever added — the callback must not run its setup for it.
         return
+
+    if textual and plain:
+        console.print(
+            "[red]--textual and --plain cannot be combined[/red] — pick one "
+            "surface (or omit both for the default OpenTUI front-end)."
+        )
+        raise typer.Exit(2)
 
     if open_console and plain:
         console.print(
@@ -492,6 +527,80 @@ def chat(
             console.print(f"[red]chat failed to start:[/red] {exc}")
             raise typer.Exit(1) from exc
         return
+
+    is_interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    if is_interactive and not textual and not open_console:
+        from paa.tui.opentui_launcher import is_opentui_available
+
+        opentui_ok, opentui_reason = is_opentui_available()
+        if opentui_ok:
+            from pydantic import ValidationError
+
+            from paa.core.errors import PaaError
+
+            try:
+                exit_code = asyncio.run(
+                    _run_opentui(
+                        settings,
+                        parsed_session,
+                        model=settings.chat.model,
+                    )
+                )
+            except KeyboardInterrupt:  # pragma: no cover — the TUI handles Ctrl+C itself
+                console.print("[dim]left paa chat[/dim]")
+                return
+            except (
+                PaaError,
+                ConnectionError,
+                TimeoutError,
+                RuntimeError,
+                ValidationError,
+            ) as exc:
+                console.print(f"[red]chat failed to start:[/red] {exc}")
+                raise typer.Exit(1) from exc
+            if exit_code != 0:
+                raise typer.Exit(exit_code)
+            return
+
+        detail = opentui_reason or "unavailable"
+        if importlib.util.find_spec("textual") is not None:
+            console.print(
+                f"[dim]OpenTUI unavailable ({escape(detail)}); falling back to Textual.[/dim]"
+            )
+        else:
+            console.print(
+                f"[dim]OpenTUI unavailable ({escape(detail)}); falling back to --plain.[/dim]"
+            )
+            from pydantic import ValidationError
+
+            from paa.core.errors import PaaError
+            from paa.observability.logging import quiet_for_conversation
+            from paa.tui.chat.plain import run_plain_session
+
+            if "PYTEST_CURRENT_TEST" not in os.environ:
+                quiet_for_conversation(settings)
+
+            try:
+                run_plain_session(
+                    settings,
+                    session_id=parsed_session,
+                    model_source=model_source,
+                    workspace=resolved_workspace,
+                    work_mode=work_mode,
+                    name=name,
+                )
+            except KeyboardInterrupt:
+                console.print("[dim]left paa chat[/dim]")
+            except (
+                PaaError,
+                ConnectionError,
+                TimeoutError,
+                RuntimeError,
+                ValidationError,
+            ) as exc:
+                console.print(f"[red]chat failed to start:[/red] {exc}")
+                raise typer.Exit(1) from exc
+            return
 
     # The theme resolves on the TUI path only, after the plain early-return
     # (the plain loop has no palette — the combination already refused above;

@@ -83,6 +83,7 @@ BUDGET_SECONDS: Final = 2.0
 COLD_MODULES: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
     ("paa.tui.chat.plain", ("textual",)),
     ("paa.cli.chat", ("textual", "paa.runtime")),
+    ("paa.tui.opentui_launcher", ("textual", "fastapi")),
 )
 
 #: The import-graph probe, run *inside* the measured subprocess: import the

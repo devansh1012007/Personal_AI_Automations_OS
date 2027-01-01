@@ -1182,3 +1182,19 @@ jobs:
             -o addopts="--strict-markers --strict-config" \
             -o faulthandler_timeout=30 \
             -vv --durations=25
+
+  tui-opentui:
+    name: OpenTUI front-end (bun)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: set up bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: install, typecheck, and test OpenTUI workspace
+        run: cd tui && bun install --frozen-lockfile && bun run typecheck && bun test

@@ -6,7 +6,7 @@
   "scripts": {
     "start": "bun run src/index.tsx",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "./node_modules/.bin/tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
     "@opentui/core": "0.9.19",
