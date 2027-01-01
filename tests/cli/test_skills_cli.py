@@ -19,8 +19,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner
 
+from paa.cli import skills
 from paa.cli.main import app
 
 runner = CliRunner()
@@ -179,14 +181,26 @@ class TestSkillsInstall:
 
 class TestSkillsList:
     def test_list_on_an_empty_home_shows_no_capabilities(self) -> None:
-        result = runner.invoke(app, ["skills", "list"])
+        result = runner.invoke(app, ["skills", "list"], env={"COLUMNS": "80"})
         assert result.exit_code == 0
-        # The catalogue renders (rich wraps its title at the pinned terminal
-        # width, so the assertion is on the words, not the layout) with
-        # nothing live, and no package table follows: nothing is installed.
-        assert "capability" in result.stdout
+        assert "chat capability catalogue (0 live, policy-filtered)" in result.stdout
         assert "greeter" not in result.stdout
         assert "installed packages" not in result.stdout
+
+    @pytest.mark.parametrize("columns", [1, 32])
+    def test_empty_catalogue_fits_a_narrow_dumb_terminal(
+        self, monkeypatch: pytest.MonkeyPatch, columns: int
+    ) -> None:
+        monkeypatch.setattr(skills, "console", Console(force_terminal=True, color_system=None))
+        result = runner.invoke(
+            app,
+            ["skills", "list"],
+            env={"TERM": "dumb", "COLUMNS": str(columns), "LINES": None},
+        )
+        assert result.exit_code == 0
+        title = "chat capability catalogue (0 live, policy-filtered)"
+        assert title.replace(" ", "") in "".join(result.stdout.split())
+        assert all(len(line) <= columns for line in result.stdout.splitlines())
 
     def test_list_after_install_shows_the_capability_and_the_package(
         self, tmp_path: Path
