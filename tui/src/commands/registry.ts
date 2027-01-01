@@ -66,6 +66,28 @@ export const SLASH_COMMANDS: ReadonlyArray<SlashCommandDef> = [
     actionType: "view",
   },
   {
+    name: "/monitor",
+    aliases: ["/agents", "/ps"],
+    category: "control_plane",
+    description: "Open the Agent Monitor command center (agents, processes, errors)",
+    usage: "/monitor",
+    actionType: "view",
+  },
+  {
+    name: "/compact",
+    category: "control_plane",
+    description: "Compact older conversation turns in the active session",
+    usage: "/compact [keep_recent]",
+    actionType: "composer",
+  },
+  {
+    name: "/queue",
+    category: "control_plane",
+    description: "Show queued prompts or clear the prompt queue",
+    usage: "/queue [clear]",
+    actionType: "composer",
+  },
+  {
     name: "/model",
     aliases: ["/models"],
     category: "control_plane",
@@ -85,7 +107,7 @@ export const SLASH_COMMANDS: ReadonlyArray<SlashCommandDef> = [
   },
   {
     name: "/sub_agent",
-    aliases: ["/subagent", "/agents"],
+    aliases: ["/subagent"],
     category: "control_plane",
     description: "Open the sub-agent picker to inspect or jump to a worker",
     usage: "/sub_agent [agent_id]",

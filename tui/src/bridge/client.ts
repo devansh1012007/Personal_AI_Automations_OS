@@ -3,6 +3,7 @@ import type {
   ChatSessionSummary,
   ChatTurnResponse,
   CliDispatchResponse,
+  CompactSessionResponse,
   ConnectionStatus,
   ControlPlaneStatus,
   ControlPlaneWsFrame,
@@ -11,6 +12,7 @@ import type {
   GitDiffSnapshot,
   GitRevertFileResponse,
   LedgerEventView,
+  MonitoringSummaryResponse,
   OpenGateView,
   ProviderProbeResponse,
   ProviderRemoveResponse,
@@ -498,6 +500,25 @@ export class ControlPlaneClient {
       method: "POST",
       body: { path },
     });
+  }
+
+  getMonitoringSummary(sessionId?: string): Promise<MonitoringSummaryResponse> {
+    return this.requestJson<MonitoringSummaryResponse>("/monitoring/summary", {
+      query: sessionId ? { session_id: sessionId } : undefined,
+    });
+  }
+
+  compactSession(
+    sessionId: string,
+    keepRecent?: number,
+  ): Promise<CompactSessionResponse> {
+    return this.requestJson<CompactSessionResponse>(
+      `/chat/sessions/${encodeURIComponent(sessionId)}/compact`,
+      {
+        method: "POST",
+        body: keepRecent !== undefined ? { keep_recent: keepRecent } : {},
+      },
+    );
   }
 
   connectStream(

@@ -4,7 +4,17 @@ import type { KeyEvent } from "@opentui/core";
 import { THEME } from "../theme/palette";
 import { stripTerminalControls } from "../utils/sanitize";
 
-export type WhichKeyId = "s" | "d" | "m" | "p" | "t" | "f" | "c" | "n" | "?";
+export type WhichKeyId =
+  | "s"
+  | "d"
+  | "a"
+  | "m"
+  | "p"
+  | "t"
+  | "f"
+  | "c"
+  | "n"
+  | "?";
 
 export interface WhichKeyBinding {
   key: WhichKeyId;
@@ -14,6 +24,7 @@ export interface WhichKeyBinding {
 export const WHICH_KEY_BINDINGS: ReadonlyArray<WhichKeyBinding> = [
   { key: "s", label: "Sessions" },
   { key: "d", label: "Diff viewer" },
+  { key: "a", label: "Agent monitor" },
   { key: "m", label: "Model" },
   { key: "p", label: "Settings" },
   { key: "t", label: "Theme" },

@@ -133,6 +133,7 @@ export const NotificationCenter: Component<NotificationCenterProps> = (props) =>
         flexDirection="column"
         width="100%"
         minWidth={0}
+        flexShrink={0}
         backgroundColor={mode() === "drawer" ? THEME.surface : undefined}
         border={mode() === "drawer"}
         borderStyle={mode() === "drawer" ? "rounded" : undefined}

@@ -10,17 +10,25 @@ import type {
   GitDiffSnapshot,
   LedgerEventFrame,
   LedgerEventView,
+  MonitoringSummaryResponse,
   TranscriptMessage,
   TranscriptVerbosity,
   ViewTier,
 } from "../bridge/types.ts";
 import { stripTerminalControls } from "../utils/sanitize";
 import type { CustomSlashCommand } from "../commands/custom_loader";
+import type {
+  NotificationItem,
+  NotificationLevel,
+} from "../components/NotificationCenter";
+import type { QueuedPromptItem } from "../components/PromptQueueBar";
 import {
   detectInitialTheme,
   setActiveTheme,
   type ThemeName,
 } from "../theme/palette";
+
+export type { NotificationItem, NotificationLevel, QueuedPromptItem };
 
 export type FocusedPane = "transcript" | "composer" | "sidebar";
 
@@ -72,6 +80,12 @@ export interface ControlPlaneState {
   diffLoading: boolean;
   diffError: string | null;
   reviewedDiffPaths: string[];
+  monitoringSummary: MonitoringSummaryResponse | null;
+  monitoringLoading: boolean;
+  monitoringError: string | null;
+  compactingContext: boolean;
+  notifications: NotificationItem[];
+  promptQueue: QueuedPromptItem[];
 }
 
 const DEFAULT_STATUS: ControlPlaneStatus = {
@@ -93,6 +107,7 @@ const DEFAULT_STATUS: ControlPlaneStatus = {
 
 const MAX_MESSAGES = 500;
 const MAX_CACHED_TASK_LEDGERS = 20;
+const MAX_NOTIFICATIONS = 50;
 
 const FOCUS_ORDER: readonly FocusedPane[] = [
   "composer",
@@ -134,6 +149,12 @@ function createDefaultState(): ControlPlaneState {
     diffLoading: false,
     diffError: null,
     reviewedDiffPaths: [],
+    monitoringSummary: null,
+    monitoringLoading: false,
+    monitoringError: null,
+    compactingContext: false,
+    notifications: [],
+    promptQueue: [],
   };
 }
 
@@ -563,6 +584,101 @@ export function createControlPlaneStore(
     );
   }
 
+  function openMonitorView(): void {
+    setState("viewTier", "monitor");
+    setState("sessionTitle", "Agent Monitor");
+    setState("status", "active_agent", "Monitor");
+  }
+
+  function setMonitoringSummary(summary: MonitoringSummaryResponse | null): void {
+    setState("monitoringSummary", summary);
+  }
+
+  function setMonitoringLoading(loading: boolean): void {
+    setState("monitoringLoading", loading);
+  }
+
+  function setMonitoringError(error: string | null): void {
+    setState("monitoringError", error);
+  }
+
+  function setCompactingContext(compacting: boolean): void {
+    setState("compactingContext", compacting);
+  }
+
+  let notifSeq = 0;
+  function pushNotification(
+    level: NotificationLevel,
+    title: string,
+    detail?: string,
+  ): NotificationItem {
+    notifSeq += 1;
+    const item: NotificationItem = {
+      id: `notif-${Date.now()}-${notifSeq}`,
+      level,
+      title,
+      detail,
+      timestamp: new Date().toISOString().slice(11, 19),
+      read: false,
+    };
+    setState("notifications", (prev) => {
+      const next = [...prev, item];
+      return next.length > MAX_NOTIFICATIONS
+        ? next.slice(next.length - MAX_NOTIFICATIONS)
+        : next;
+    });
+    return item;
+  }
+
+  function dismissNotification(id: string): void {
+    setState("notifications", (prev) => prev.filter((item) => item.id !== id));
+  }
+
+  function clearNotifications(): void {
+    setState("notifications", []);
+  }
+
+  let queueSeq = 0;
+  function enqueuePrompt(text: string): QueuedPromptItem {
+    queueSeq += 1;
+    const item: QueuedPromptItem = {
+      id: `queue-${Date.now()}-${queueSeq}`,
+      text,
+      createdAt: new Date().toISOString().slice(11, 19),
+    };
+    setState("promptQueue", (prev) => [...prev, item]);
+    return item;
+  }
+
+  function removeQueuedPrompt(id: string): void {
+    setState("promptQueue", (prev) => prev.filter((item) => item.id !== id));
+  }
+
+  function moveQueuedPrompt(id: string, direction: "up" | "down"): void {
+    setState("promptQueue", (prev) => {
+      const idx = prev.findIndex((item) => item.id === id);
+      if (idx === -1) return prev;
+      const targetIdx = direction === "up" ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= prev.length) return prev;
+      const next = prev.slice();
+      const [moved] = next.splice(idx, 1);
+      if (!moved) return prev;
+      next.splice(targetIdx, 0, moved);
+      return next;
+    });
+  }
+
+  function popNextQueuedPrompt(): QueuedPromptItem | null {
+    const first = state.promptQueue[0];
+    if (!first) return null;
+    setState("promptQueue", (prev) => prev.slice(1));
+    return first;
+  }
+
+  function clearPromptQueue(): void {
+    setState("promptQueue", []);
+  }
+
   return {
     state,
     setState,
@@ -597,5 +713,18 @@ export function createControlPlaneStore(
     setDiffLoading,
     setDiffError,
     toggleReviewedDiffPath,
+    openMonitorView,
+    setMonitoringSummary,
+    setMonitoringLoading,
+    setMonitoringError,
+    setCompactingContext,
+    pushNotification,
+    dismissNotification,
+    clearNotifications,
+    enqueuePrompt,
+    removeQueuedPrompt,
+    moveQueuedPrompt,
+    popNextQueuedPrompt,
+    clearPromptQueue,
   };
 }

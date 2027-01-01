@@ -33,6 +33,7 @@ export const PromptQueueBar: Component<PromptQueueBarProps> = (props) => {
         flexDirection="column"
         width="100%"
         minWidth={0}
+        flexShrink={0}
         backgroundColor={THEME.surface}
         border={true}
         borderStyle="rounded"

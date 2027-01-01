@@ -581,7 +581,7 @@ describe("Wave 8B modal components", () => {
       await setup.renderOnce();
       const frame = setup.captureCharFrame();
       expect(frame).toContain("LEADER MENU (Ctrl+X)");
-      expect(WHICH_KEY_BINDINGS.length).toBe(9);
+      expect(WHICH_KEY_BINDINGS.length).toBe(10);
       expect(frame).toContain("[s]");
       expect(frame).toContain("Sessions");
 
