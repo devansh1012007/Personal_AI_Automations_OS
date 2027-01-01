@@ -82,10 +82,7 @@ export const SessionTimelineBar: Component<SessionTimelineBarProps> = (props) =>
         alignItems="center"
         width="100%"
         height={1}
-        backgroundColor={THEME.surface}
-        border={["top"]}
-        borderStyle="single"
-        borderColor={props.autoFollow ? THEME.border : THEME.warning}
+        backgroundColor={props.autoFollow ? THEME.surface : THEME.surfaceAlt}
         paddingX={1}
         gap={1}
         flexShrink={0}

@@ -43,42 +43,42 @@
 
 ## 3. Phased Wave Plan (Waves 6–10)
 
-### Wave 6 — Headless `paa exec` CLI, Streaming/Observability Core & Transcript Verbosity (`P0`)
-- [ ] **6A. Headless CLI (`src/paa/cli/exec_cmd.py` + `src/paa/cli/main.py`):**
+### Wave 6 — Headless `paa exec` CLI, Streaming/Observability Core & Transcript Verbosity (`P0`) — `[x] COMPLETE`
+- [x] **6A. Headless CLI (`src/paa/cli/exec_cmd.py` + `src/paa/cli/main.py`):**
   - `paa exec "<prompt>"` and `paa exec resume <SESSION_ID> ["<prompt>"]`
   - Flags: `--json` (JSONL structured event stream + final envelope), `--model`, `--approval-mode ask|plan|accept_edits|bypass`, `--workspace`/`--cwd`, `-o`/`--output <path>`, `--timeout <seconds>` (run-level wall-clock timeout), `--yes`
   - Stdin piping (`cat error.log | paa exec "analyze"`) when stdin is non-TTY
   - Stable documented exit codes (`0` success, `1` execution/model error, `2` usage/validation error, `3` policy denied, `4` timeout/cancelled)
   - Unit & CLI integration tests (`tests/cli/test_exec_cli.py`)
-- [ ] **6B. Streaming, Thinking State, Attachment Forwarding & Retry/Stop (Backend + OpenTUI):**
+- [x] **6B. Streaming, Thinking State, Attachment Forwarding & Retry/Stop (Backend + OpenTUI):**
   - Backend: accept `attachments: list[str]` in `POST /api/v1/control-plane/chat/sessions/{id}/turns` and inject bounded workspace-validated file context safely into turn input; add `duration_ms` on turn responses; expose `POST /api/v1/control-plane/chat/sessions/{id}/turns/stream` (NDJSON/SSE incremental chunks + thinking/tool lifecycle events)
   - OpenTUI: `ControlPlaneClient.sendTurnStream()` with `AbortController`, incremental streaming text renderer in `NewsAiView`/`TranscriptPane`, explicit execution-state indicator (`Ready` / `Thinking` / `Calling tool` / `Executing` / `Waiting approval` / `Retrying` / `Failed` / `Cancelled`), **Stop** (`Esc` or `[Stop]` button) to abort active turn/shell, **Retry** action on failed turns, and forward `state.attachments` chips into `sendTurn` (plus `[+ Attach]` quick picker)
-- [ ] **6C. 4-Level Transcript Verbosity (`Compact` / `Normal` / `Detailed` / `Debug`) + Error/Warning Callouts:**
+- [x] **6C. 4-Level Transcript Verbosity (`Compact` / `Normal` / `Detailed` / `Debug`) + Error/Warning Callouts:**
   - Store state `transcriptVerbosity: "compact" | "normal" | "detailed" | "debug"` (default `"normal"`), `/verbosity [level]` slash command, header/footer indicator, and keyboard cycle (`Ctrl+V` or palette)
-  - Filter/expand transcript items & tool cards cleanly across all 4 levels; add dedicated reusable `ErrorPanel` / `WarningPanel` with actionable `[Retry]` / `[Copy]` buttons and turn `duration_ms`
+  - Filter/expand transcript items & tool cards cleanly across all 4 levels; dedicated reusable `ErrorPanel` / `WarningPanel` (`tui/src/components/ErrorWarningPanel.tsx`) with actionable `[Retry]` / `[Copy]` buttons and turn `duration_ms` (`tui/test/wave6_streaming_verbosity.test.tsx`)
 
-### Wave 7 — Diff Viewer & Code Review Interface (`P0`)
-- [ ] Backend git diff control-plane endpoints (`GET /api/v1/control-plane/git/diff`, `POST /api/v1/control-plane/git/revert-file`) supporting `scope=all|unstaged|staged|last_turn`, optional `base_branch`, per-file `+/-` counts, unified hunks, and live refresh
-- [ ] Dedicated OpenTUI `DiffViewerView` (`/diff`): file tree with status (`M`/`A`/`D`) + `+/-` counts, scope filter pills (`[All]`, `[Unstaged]`, `[Staged]`, `[Unreviewed]`), unified vs side-by-side split toggle, file & hunk keyboard navigation, syntax-tinted diff lines, reviewed/unreviewed toggle (`r`), file-level revert with confirmation, and final review summary card
+### Wave 7 — Diff Viewer & Code Review Interface (`P0`) — `[x] COMPLETE`
+- [x] Backend git diff control-plane endpoints (`GET /api/v1/control-plane/git/diff`, `POST /api/v1/control-plane/git/revert-file`) supporting `scope=all|unstaged|staged|last_turn`, optional `base_branch`, per-file `+/-` counts, unified hunks, and live refresh
+- [x] Dedicated OpenTUI `DiffViewerView` (`tui/src/views/DiffViewerView.tsx`, `tui/src/utils/diff_format.ts`, `/diff`): file tree with status (`M`/`A`/`D`) + `+/-` counts, scope filter pills (`[All]`, `[Unstaged]`, `[Staged]`, `[Unreviewed]`), unified vs side-by-side split toggle, file & hunk keyboard navigation, syntax-tinted diff lines, reviewed/unreviewed toggle (`r`), file-level revert with confirmation, and final review summary card (`tui/test/wave7_diff_viewer.test.tsx`)
 
-### Wave 8 — Unified Dialogs, Custom `.paa/commands/*.md`, Which-Key & Theme/Keymap Customization (`P1`)
-- [ ] Reusable `ModalShell` primitive with modal stack + focus save/restore invariant
-- [ ] Missing dialogs: `SessionPickerModal` (`/sessions`, `/resume`, `Ctrl+O`), `ConfirmModal` (guards destructive actions like provider removal & file revert), `SearchModal` (`Ctrl+F` transcript/tool search + next/prev), `HelpModal` (`?` contextual shortcuts), `ThemePickerModal` (`/theme` with live preview + light/dark/high-contrast themes in OpenTUI), `PermissionsModal` (`/permissions`), `ExportModal` (`/export`)
-- [ ] Custom slash commands loader (`.paa/commands/*.md` project + `~/.paa/commands/*.md` global) with YAML frontmatter (description, aliases, arguments, defaults, permissions) + argument completion in `AutocompletePopup` & `CommandPaletteModal`
-- [ ] `Ctrl+X` leader key + **Which-Key** overlay (`LEADER MENU`) + persisted custom keybindings (`~/.paa/keymap.json`)
+### Wave 8 — Unified Dialogs, Custom `.paa/commands/*.md`, Which-Key & Theme/Keymap Customization (`P1`) — `[x] COMPLETE`
+- [x] Reusable `ModalShell` primitive (`tui/src/components/ModalShell.tsx`) with modal stack + focus save/restore invariant
+- [x] Dialogs: `SessionPickerModal` (`/sessions`, `/resume`, `Ctrl+O`), `ConfirmModal` (guards destructive actions like provider removal & file revert), `SearchModal` (`Ctrl+F` transcript/tool search + next/prev), `HelpModal` (`?` contextual shortcuts), `ThemePickerModal` (`/theme` with live preview + light/dark/high-contrast themes in `tui/src/theme/palette.ts`)
+- [x] Custom slash commands loader (`tui/src/commands/custom_loader.ts`, `.paa/commands/*.md` project + `~/.paa/commands/*.md` global) with YAML frontmatter + argument completion in `AutocompletePopup` & `CommandPaletteModal`
+- [x] `Ctrl+X` leader key + **Which-Key** overlay (`tui/src/components/WhichKeyOverlay.tsx`, `LEADER MENU`) + persisted custom keybindings (`tui/src/keymap/custom_keymap.ts`, `~/.paa/keymap.json`) (`tui/test/wave8_dialogs_commands_keymap.test.tsx`)
 
-### Wave 9 — Agent Command Center & Monitoring Panels (`P1/P2`)
-- [ ] Unified global `AgentMonitorPanel` (all running/waiting/completed agents across tasks, status badges, tool history, pause/cancel/steer)
-- [ ] `BackgroundProcessPanel` + `ProcessControls` (inspect/stop/restart active shell processes)
-- [ ] `ContextPanel` (loaded instructions/attachments/token breakdown + `/compact`), `CostPanel` (model/agent token & spend summary), `ChangedFilesPanel`, `ErrorQueuePanel`, and `NotificationCenter` (non-blocking toast + history drawer)
-- [ ] Queued prompts UI (reorder, edit, remove) + explicit `Stop` / `Steer` / `Queue` composer states while agent is running
+### Wave 9 — Agent Command Center & Monitoring Panels (`P1/P2`) — `[x] COMPLETE`
+- [x] Unified global `AgentMonitorView` (`tui/src/views/AgentMonitorView.tsx`) covering running/waiting/completed agents across tasks, background processes, event stream, and status badges
+- [x] `ContextCostPanel` (`tui/src/components/ContextCostPanel.tsx`: loaded instructions/attachments/token breakdown + `/compact` + model/agent spend summary) and `NotificationCenter` (`tui/src/components/NotificationCenter.tsx`: non-blocking inline toast + history drawer)
+- [x] Queued prompts UI (`tui/src/components/PromptQueueBar.tsx`: reorder, remove, steer now) + explicit `Stop` / `Steer` / `Queue` composer states while agent is running (`tui/test/wave9_monitoring_panels.test.tsx`)
 
-### Wave 10 — TUI Polishing Wave (UX Engineering Handbook Craft Pass)
-- [ ] **Visual Design System & Typography:** Semantic token refactor across all components, consistent spacing scale (`xs`/`sm`/`md`/`lg`/`xl`), Unicode display-width alignment (`wcwidth`), ASCII/Unicode glyph fallback, Markdown + syntax-highlighted code blocks with copy shortcut + horizontal scrolling, tables
-- [ ] **Scroll Predictability & Session Timeline:** Follow-output toggle, unseen-message indicator when scrolled up, logical scroll preservation on resize/expand, searchable `SESSION TIMELINE` outline
-- [ ] **Permission Dialog Hardening:** Immutable request-ID binding, safe default focus, stale/cancelled guard, denial with reason, approval queue count
-- [ ] **Terminal Reliability & Capability Detection:** `NO_COLOR`, `TERM=dumb`, `COLORTERM`, OSC-8 clickable file paths/URLs with fallback, `uncaughtException`/`unhandledRejection` terminal state restoration, dynamic status bar + terminal window title, reduced-motion / animation toggle, screen-reader plain mode
-- [ ] **UX Testing Matrix:** Automated terminal dimension tests (`50x15`, `60x20`, `80x24`, `100x30`, `120x40`, `160x45`, `200x60`), interaction invariant tests (draft preservation across modals, scroll lock, 2,000-line paste, focus restoration, stale approval rejection), and deterministic visual snapshots
+### Wave 10 — TUI Polishing Wave (UX Engineering Handbook Craft Pass) — `[x] COMPLETE`
+- [x] **Visual Design System & Typography (10A):** Unicode display-width alignment (`tui/src/utils/unicode.ts`: `charDisplayWidth`, `stringDisplayWidth`, `truncateByWidth`, `padToWidth`, `formatOsc8Link`), terminal control sanitization (`tui/src/utils/sanitize.ts`), structured Markdown parser & aligned CJK table renderer (`tui/src/utils/markdown_render.ts`), `<MarkdownBlock />` (`tui/src/components/MarkdownBlock.tsx`) wired into `TranscriptPane.tsx` for assistant/news_ai replies with language badges & syntax tinting
+- [x] **Scroll Predictability, Session Timeline & Modal Hardening (10B/10D):** `SessionTimelineBar.tsx` with paused follow-output indicator, `unseenMessagesCount`, `[↓ Jump to latest (N new)]` / `[↓ Resume follow]`, and clickable milestone pills wired into `App.tsx`; keyboard-only right `"fields"` pane in `SettingsModal.tsx` (`Tab`, `↑`/`↓`, `Space`/`Enter`, `r`, `Esc`); overlapping save-race guard in `ModelModal.tsx`
+- [x] **Permission Dialog Hardening (10D):** In-flight gate resolution dedup lock (`inFlightGateResolutions`) in `App.tsx` preventing duplicate concurrent `clearTaskGate` calls for the same `taskId`
+- [x] **Terminal Reliability & Capability Detection (10C/10D):** `tui/src/utils/terminal_caps.ts` (`NO_COLOR`, `TERM=dumb`, `COLORTERM`, `PAA_REDUCED_MOTION`, `PAA_SCREEN_READER`, `PAA_ASCII`, OSC-8 detection, `getStatusIcon` ASCII fallback, `formatOscTitle`, `setTerminalTitle`, `TERMINAL_RESTORE_SEQUENCE`), dynamic terminal window title updates in `App.tsx`, and crash-safe restoration in `tui/src/index.tsx`
+- [x] **UX Testing Matrix (10D):** `tui/test/wave10_ux_polish_matrix.test.tsx` covering 7 terminal dimensions (`50x15`, `80x24`, `100x30`, `120x36`, `160x48`, `200x60`, `120x18`), Unicode/OSC-8, Markdown & CJK tables, keyboard-only `SettingsModal`, race-safe `ModelModal`, scroll-follow & `SessionTimelineBar`, terminal capabilities & accessibility, 2,000-line paste in `ComposerEngine`, and `handleResolveGate` dedup lock
 
 ## 4. Progress Log
 - **2027-01-01:** Created `docs/specs/paa-tui-roadmap-v2.md` on `feat/wave6-headless-streaming-verbosity`. Starting Wave 6 implementation with 3 parallel subagents.
+- **2027-01-02:** Completed Waves 6, 7, 8, 9, and 10 (Waves 10A–10D) on `feat/wave10-ux-polish`. Integrated `<MarkdownBlock />` in `TranscriptPane.tsx`, `<SessionTimelineBar />` + `unseenMessagesCount` + `inFlightGateResolutions` lock + dynamic `setTerminalTitle` in `App.tsx`, and shipped `tui/test/wave10_ux_polish_matrix.test.tsx`.

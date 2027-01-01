@@ -8,6 +8,7 @@ import type {
 import { THEME } from "../theme/palette";
 import { stripTerminalControls } from "../utils/sanitize";
 import { ErrorPanel, WarningPanel } from "./ErrorWarningPanel";
+import { MarkdownBlock } from "./MarkdownBlock";
 
 /**
  * Copy text to the terminal clipboard via the OSC-52 escape sequence.
@@ -338,9 +339,16 @@ export const TranscriptPane: Component<TranscriptPaneProps> = (props) => {
                       </box>
 
                       <Show when={safeContent().length > 0}>
-                        <text fg={THEME.text} wrapMode="word" selectable={true}>
-                          {safeContent()}
-                        </text>
+                        <Show
+                          when={msg.role === "assistant" || msg.role === "news_ai"}
+                          fallback={
+                            <text fg={THEME.text} wrapMode="word" selectable={true}>
+                              {safeContent()}
+                            </text>
+                          }
+                        >
+                          <MarkdownBlock content={msg.content} />
+                        </Show>
                       </Show>
 
                       <Show when={visibleCards().length > 0}>

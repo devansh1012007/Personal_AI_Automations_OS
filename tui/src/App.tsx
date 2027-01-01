@@ -56,6 +56,7 @@ import {
   type ThemeName,
 } from "./theme/palette";
 import { stripTerminalControls } from "./utils/sanitize";
+import { setTerminalTitle } from "./utils/terminal_caps";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import { ComposerShell, type SkillCatalogEntry } from "./components/ComposerShell";
 import { ConfirmModal } from "./components/ConfirmModal";
@@ -70,6 +71,10 @@ import {
   SessionPickerModal,
   type SessionPickerItem,
 } from "./components/SessionPickerModal";
+import {
+  SessionTimelineBar,
+  type SessionTimelineMilestone,
+} from "./components/SessionTimelineBar";
 import { SettingsModal } from "./components/SettingsModal";
 import { SidebarPane } from "./components/SidebarPane";
 import { StatusFooter } from "./components/StatusFooter";
@@ -546,9 +551,68 @@ export const App: Component<AppProps> = (props) => {
   const [settingsError, setSettingsError] = createSignal<string | null>(null);
   const [sessionsList, setSessionsList] = createSignal<SessionPickerItem[]>([]);
   const [sessionsLoading, setSessionsLoading] = createSignal(false);
+  const [unseenMessagesCount, setUnseenMessagesCount] = createSignal(0);
 
   let scrollBoxEl: ScrollBoxRenderable | undefined;
   let textareaEl: TextareaRenderable | undefined;
+  let prevMessagesLen = untrack(() => state.messages.length);
+  const inFlightGateResolutions = new Set<string>();
+
+  createEffect(() => {
+    const len = state.messages.length;
+    const following = state.autoFollow;
+    if (following) {
+      setUnseenMessagesCount(0);
+    } else if (len > prevMessagesLen) {
+      const delta = len - prevMessagesLen;
+      setUnseenMessagesCount((prev) => prev + delta);
+    }
+    prevMessagesLen = len;
+  });
+
+  createEffect(() => {
+    const execState = state.executionState;
+    const model = state.status.active_model || "echo";
+    setTerminalTitle(`paa · ${execState} · ${model}`);
+  });
+
+  const timelineMilestones = createMemo<SessionTimelineMilestone[]>(() => {
+    const items: SessionTimelineMilestone[] = [];
+    for (const msg of state.messages) {
+      if (msg.failed || msg.severity === "error") {
+        items.push({
+          id: msg.id,
+          label: msg.content || "Error",
+          kind: "error",
+        });
+      } else if (msg.role === "user") {
+        items.push({
+          id: msg.id,
+          label: msg.content || "Prompt",
+          kind: "user",
+        });
+      }
+    }
+    for (const task of state.tasks) {
+      if (
+        task.status === "awaiting_approval" ||
+        (Array.isArray(task.pending_questions) && task.pending_questions.length > 0)
+      ) {
+        items.push({
+          id: task.task_id,
+          label: task.goal || `Gate ${task.task_id.slice(0, 6)}`,
+          kind: "approval",
+        });
+      }
+    }
+    return items.slice(-4);
+  });
+
+  const handleJumpToLatest = () => {
+    setState("autoFollow", true);
+    setUnseenMessagesCount(0);
+    scrollBoxEl?.scrollBy(100_000);
+  };
 
   let dashboardReqId = 0;
   let taskLedgerReqId = 0;
@@ -707,10 +771,15 @@ export const App: Component<AppProps> = (props) => {
     approved: boolean,
     note: string,
   ) => {
+    if (inFlightGateResolutions.has(taskId)) {
+      setState("statusMessage", `Gate resolution already in progress for ${taskId.slice(0, 8)}`);
+      return;
+    }
     if (!props.client) {
       setState("statusMessage", "Offline mode: cannot resolve gate");
       throw new Error("Offline mode: cannot resolve gate");
     }
+    inFlightGateResolutions.add(taskId);
     try {
       await props.client.clearTaskGate(taskId, approved, note);
       setState(
@@ -722,6 +791,8 @@ export const App: Component<AppProps> = (props) => {
       const msg = err instanceof Error ? err.message : String(err);
       setState("statusMessage", `Gate error: ${msg}`);
       throw err;
+    } finally {
+      inFlightGateResolutions.delete(taskId);
     }
   };
 
@@ -2486,6 +2557,30 @@ export const App: Component<AppProps> = (props) => {
           />
         </Show>
       </box>
+
+      {/* Scroll-follow & session timeline bar */}
+      <SessionTimelineBar
+        autoFollow={state.autoFollow}
+        unseenCount={unseenMessagesCount()}
+        milestones={timelineMilestones()}
+        onJumpToLatest={handleJumpToLatest}
+        onToggleFollow={() => {
+          if (state.autoFollow) {
+            setState("autoFollow", false);
+          } else {
+            handleJumpToLatest();
+          }
+        }}
+        onJumpToMilestone={(id) => {
+          const isTask = state.tasks.some((t) => t.task_id === id);
+          if (isTask) {
+            void openTask(id);
+          } else {
+            setState("autoFollow", false);
+            setState("statusMessage", `Focused milestone ${id}`);
+          }
+        }}
+      />
 
       {/* Non-blocking inline notifications */}
       <Show when={state.notifications.some((n) => !n.read)}>
