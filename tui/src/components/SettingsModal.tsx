@@ -538,6 +538,33 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
       }
       return;
     }
+    if (event.ctrl && !event.meta) {
+      if (event.name === "p") {
+        event.preventDefault?.();
+        void handlePreview();
+        return;
+      }
+      if (event.name === "s") {
+        event.preventDefault?.();
+        void handleApply(true);
+        return;
+      }
+      if (event.name === "a") {
+        event.preventDefault?.();
+        void handleApply(false);
+        return;
+      }
+      if (event.name === "d") {
+        event.preventDefault?.();
+        handleDiscard();
+        return;
+      }
+      if (event.name === "r") {
+        event.preventDefault?.();
+        props.onRefresh?.();
+        return;
+      }
+    }
     if (event.name === "tab") {
       event.preventDefault?.();
       setFocusedPane((prev) => {

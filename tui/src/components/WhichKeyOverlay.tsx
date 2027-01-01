@@ -1,4 +1,4 @@
-import { For, Show, type Component } from "solid-js";
+import { createEffect, For, onCleanup, Show, type Component } from "solid-js";
 import { useKeyboard } from "@opentui/solid";
 import type { KeyEvent } from "@opentui/core";
 import { THEME } from "../theme/palette";
@@ -38,21 +38,35 @@ const WHICH_KEY_SET: ReadonlySet<string> = new Set(
   WHICH_KEY_BINDINGS.map((b) => b.key),
 );
 
+const DEFAULT_AUTO_DISMISS_MS = 5000;
+
 export interface WhichKeyOverlayProps {
   visible: boolean;
+  timeoutMs?: number;
   onTrigger: (key: WhichKeyId) => void;
   onClose: () => void;
 }
 
 /**
  * Compact bottom-right LEADER MENU (Ctrl+X) overlay listing single-key
- * follow-up shortcuts. Pressing any listed key triggers it and closes.
+ * follow-up shortcuts. Pressing any listed key triggers it and closes;
+ * auto-dismisses after inactivity so the leader state never gets stuck.
  */
 export const WhichKeyOverlay: Component<WhichKeyOverlayProps> = (props) => {
   const triggerKey = (key: WhichKeyId) => {
     props.onTrigger(key);
     props.onClose();
   };
+
+  createEffect(() => {
+    if (!props.visible) return;
+    const ms = props.timeoutMs ?? DEFAULT_AUTO_DISMISS_MS;
+    if (ms <= 0) return;
+    const timer = setTimeout(() => {
+      props.onClose();
+    }, ms);
+    onCleanup(() => clearTimeout(timer));
+  });
 
   const handleKeyDown = (event: KeyEvent) => {
     if (!props.visible) return;

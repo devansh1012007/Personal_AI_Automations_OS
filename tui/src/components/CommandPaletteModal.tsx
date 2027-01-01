@@ -18,6 +18,8 @@ import { THEME } from "../theme/palette";
 export interface CommandPaletteModalProps {
   visible: boolean;
   initialQuery?: string;
+  recentCommandNames?: ReadonlyArray<string>;
+  disabledReasons?: Readonly<Record<string, string>>;
   onExecute: (cmd: SlashCommandDef, rawQuery: string) => void;
   onClose: () => void;
 }
@@ -64,8 +66,8 @@ function categoryBadge(category: CommandCategory): string {
 
 /**
  * Centered absolute-positioned command palette modal (Ctrl+K).
- * Provides live fuzzy search, category filter tabs, Up/Down arrow navigation,
- * mouse click execution, shortcut column, Enter to execute, and Esc to close.
+ * Provides live fuzzy search, MRU boost on empty query, disabled-reason visibility,
+ * category filter tabs (Tab/Shift+Tab), Home/End/Up/Down navigation, and Enter to execute.
  */
 export const CommandPaletteModal: Component<CommandPaletteModalProps> = (props) => {
   const [query, setQuery] = createSignal(props.initialQuery ?? "");
@@ -85,12 +87,24 @@ export const CommandPaletteModal: Component<CommandPaletteModalProps> = (props) 
 
   const filteredCommands = createMemo(() => {
     const tab = activeTab();
-    if (tab === "cli") {
-      return searchCommands(query(), "all").filter((cmd) =>
-        CLI_CATEGORIES.has(cmd.category),
-      );
+    const q = query().trim();
+    const base =
+      tab === "cli"
+        ? searchCommands(q, "all").filter((cmd) => CLI_CATEGORIES.has(cmd.category))
+        : searchCommands(q, tab);
+
+    if (q.length === 0 && props.recentCommandNames && props.recentCommandNames.length > 0) {
+      const rank = new Map<string, number>();
+      props.recentCommandNames.forEach((name, idx) => {
+        rank.set(name.toLowerCase(), idx);
+      });
+      return base.slice().sort((a, b) => {
+        const ra = rank.get(a.name.toLowerCase()) ?? Number.MAX_SAFE_INTEGER;
+        const rb = rank.get(b.name.toLowerCase()) ?? Number.MAX_SAFE_INTEGER;
+        return ra - rb;
+      });
     }
-    return searchCommands(query(), tab);
+    return base;
   });
 
   const clampedIndex = createMemo(() => {
@@ -111,6 +125,7 @@ export const CommandPaletteModal: Component<CommandPaletteModalProps> = (props) 
     const list = filteredCommands();
     const cmd = list[clampedIndex()];
     if (!cmd) return;
+    if (props.disabledReasons?.[cmd.name]) return;
     props.onExecute(cmd, query());
   };
 
@@ -130,6 +145,17 @@ export const CommandPaletteModal: Component<CommandPaletteModalProps> = (props) 
       moveSelection(-1);
       return;
     }
+    if (event.name === "home") {
+      event.preventDefault?.();
+      setSelectedIndex(0);
+      return;
+    }
+    if (event.name === "end") {
+      event.preventDefault?.();
+      const len = filteredCommands().length;
+      if (len > 0) setSelectedIndex(len - 1);
+      return;
+    }
     if (event.name === "return" || event.name === "enter") {
       event.preventDefault?.();
       executeSelected();
@@ -138,7 +164,8 @@ export const CommandPaletteModal: Component<CommandPaletteModalProps> = (props) 
     if (event.name === "tab") {
       event.preventDefault?.();
       const idx = PALETTE_TABS.findIndex((t) => t.id === activeTab());
-      const next = PALETTE_TABS[(idx + 1) % PALETTE_TABS.length]!;
+      const step = event.shift ? -1 : 1;
+      const next = PALETTE_TABS[(idx + step + PALETTE_TABS.length) % PALETTE_TABS.length]!;
       setActiveTab(next.id);
       setSelectedIndex(0);
     }
@@ -280,6 +307,7 @@ export const CommandPaletteModal: Component<CommandPaletteModalProps> = (props) 
                 <For each={filteredCommands()}>
                   {(cmd, index) => {
                     const isSelected = () => isSelectedRow(index());
+                    const disabledReason = () => props.disabledReasons?.[cmd.name];
                     return (
                       <box
                         flexDirection="row"
@@ -294,12 +322,22 @@ export const CommandPaletteModal: Component<CommandPaletteModalProps> = (props) 
                         }
                         onMouseDown={() => {
                           setSelectedIndex(index());
-                          props.onExecute(cmd, query());
+                          if (!disabledReason()) {
+                            props.onExecute(cmd, query());
+                          }
                         }}
                         onMouseOver={() => setSelectedIndex(index())}
                       >
                         <box flexDirection="row" gap={1} flexShrink={0} width={16}>
-                          <text fg={isSelected() ? THEME.accent : THEME.text}>
+                          <text
+                            fg={
+                              disabledReason()
+                                ? THEME.textDim
+                                : isSelected()
+                                  ? THEME.accent
+                                  : THEME.text
+                            }
+                          >
                             {isSelected() ? "▸ " : "  "}
                             <strong>{cmd.name}</strong>
                           </text>
@@ -312,11 +350,19 @@ export const CommandPaletteModal: Component<CommandPaletteModalProps> = (props) 
                           <text fg={THEME.text}>{categoryBadge(cmd.category)}</text>
                         </box>
                         <text
-                          fg={isSelected() ? THEME.text : THEME.textMuted}
+                          fg={
+                            disabledReason()
+                              ? THEME.textDim
+                              : isSelected()
+                                ? THEME.text
+                                : THEME.textMuted
+                          }
                           wrapMode="none"
                           flexGrow={1}
                         >
-                          {cmd.description}
+                          {disabledReason()
+                            ? `${cmd.description} (${disabledReason()})`
+                            : cmd.description}
                         </text>
                         <box width={10} justifyContent="flex-end" flexShrink={0}>
                           <text fg={THEME.accent}>{cmd.shortcut ?? ""}</text>
@@ -340,7 +386,7 @@ export const CommandPaletteModal: Component<CommandPaletteModalProps> = (props) 
             borderColor={THEME.border}
             flexShrink={0}
           >
-            <text fg={THEME.textMuted}>↑/↓ Navigate · Tab Filter</text>
+            <text fg={THEME.textMuted}>↑/↓/Home/End Navigate · Tab/Shift+Tab Filter</text>
             <text fg={THEME.textMuted}>Enter Execute · Esc Close</text>
           </box>
         </box>
