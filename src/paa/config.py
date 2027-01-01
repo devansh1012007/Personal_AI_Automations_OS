@@ -1903,7 +1903,46 @@ def _format_env_line(key: str, value: str) -> str:
     return f"{key}={value}"
 
 
-def set_env_key(path: Path, key: str, value: str) -> None:
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Atomically write ``text`` to ``path`` via fsync + os.replace.
+
+    Preserves the existing file mode when updating an operator-managed file,
+    and defaults to owner-only ``0o600`` when creating a new file (``.env``
+    may carry credentials alongside configuration).
+    """
+    mode = stat.S_IMODE(path.stat().st_mode) if path.is_file() else 0o600
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    tmp = Path(tmp_name)
+    try:
+        os.chmod(tmp, mode)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+            fd = -1  # ownership transferred to the file object
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        with contextlib.suppress(FileNotFoundError):
+            tmp.unlink()
+
+
+def _validate_dotenv_key(key: str) -> None:
+    """Reject strings that are not plausible dotenv variable names."""
+    if not key or key.strip() != key or "=" in key or "\n" in key:
+        raise ValueError(f"not a dotenv key: {key!r}")
+
+
+def set_env_key(
+    path: Path,
+    key: str,
+    value: str,
+    *,
+    comment: str | None = None,
+) -> None:
     """Set ``KEY=value`` in the dotenv file at ``path`` — update or append.
 
     ``/model save``'s writer (issue #56). The minimal honest contract: only
@@ -1913,11 +1952,16 @@ def set_env_key(path: Path, key: str, value: str) -> None:
     operator's ``.env``), and a file that does not exist yet is created
     with a one-line provenance comment.
 
+    :param comment: Optional provenance comment line written when appending
+        or creating a new file. Defaults to the legacy ``/model save`` label.
     :raises ValueError: when ``key`` is not a plausible dotenv key.
     :raises OSError: when the file (or its directory) is not writable.
     """
-    if not key or key.strip() != key or "=" in key or "\n" in key:
-        raise ValueError(f"not a dotenv key: {key!r}")
+    _validate_dotenv_key(key)
+    raw_comment = (
+        "# written by `paa chat` (/model save)" if comment is None else comment.strip()
+    )
+    comment_line = raw_comment if raw_comment.startswith("#") else f"# {raw_comment}"
     line = _format_env_line(key, value)
     if path.is_file():
         body = path.read_text(encoding="utf-8")
@@ -1937,34 +1981,51 @@ def set_env_key(path: Path, key: str, value: str) -> None:
                 out.append(existing)
         if not replaced:
             out.append("")
-            out.append("# written by `paa chat` (/model save)")
+            out.append(comment_line)
             out.append(line)
         text = "\n".join(out)
         if not text.endswith("\n"):
             text += "\n"
     else:
-        text = f"# written by `paa chat` (/model save)\n{line}\n"
-    # A fresh .env contains credentials as well as the model choice: keep
-    # it owner-only by default, and preserve a deliberately stricter or
-    # broader mode on an existing operator-managed file.
-    mode = stat.S_IMODE(path.stat().st_mode) if path.is_file() else 0o600
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
-    )
-    tmp = Path(tmp_name)
-    try:
-        os.chmod(tmp, mode)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
-            fd = -1  # ownership transferred to the file object
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(tmp, path)
-    finally:
-        if fd >= 0:
-            os.close(fd)
-        with contextlib.suppress(FileNotFoundError):
-            tmp.unlink()
+        text = f"{comment_line}\n{line}\n"
+    _atomic_write_text(path, text)
+
+
+def unset_env_key(path: Path, key: str) -> bool:
+    """Remove ``KEY=...`` entries from the dotenv file at ``path`` atomically.
+
+    Preserves all comments and unrelated keys byte-for-byte. Uses the same
+    ``fsync`` + :func:`os.replace` + ``0o600`` atomic write pattern as
+    :func:`set_env_key`.
+
+    :returns: ``True`` if at least one entry for ``key`` was removed, else
+        ``False``.
+    :raises ValueError: when ``key`` is not a plausible dotenv key.
+    :raises OSError: when the file (or its directory) is not writable.
+    """
+    _validate_dotenv_key(key)
+    if not path.is_file():
+        return False
+    body = path.read_text(encoding="utf-8")
+    out: list[str] = []
+    removed = False
+    for existing in body.splitlines():
+        stripped = existing.strip()
+        if (
+            stripped
+            and not stripped.startswith("#")
+            and stripped.split("=", 1)[0].strip() == key
+        ):
+            removed = True
+            continue
+        out.append(existing)
+    if not removed:
+        return False
+    text = "\n".join(out)
+    if text and not text.endswith("\n"):
+        text += "\n"
+    _atomic_write_text(path, text)
+    return True
 
 
 # ---------------------------------------------------------------------------

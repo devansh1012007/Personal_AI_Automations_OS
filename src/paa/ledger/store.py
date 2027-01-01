@@ -17,8 +17,10 @@ already been told it succeeded.
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -32,7 +34,9 @@ from paa.storage.relational.connection import TransactionConnection
 from paa.storage.relational.database import dumps, from_iso, loads, to_iso, utc_now
 from paa.storage.relational.errors import UniqueViolation
 
-__all__ = ["CorrelationHead", "LedgerStore"]
+__all__ = ["CorrelationHead", "LedgerListener", "LedgerStore"]
+
+LedgerListener = Callable[[LedgerEvent], Awaitable[None] | None]
 
 log = structlog.get_logger(__name__)
 
@@ -139,6 +143,77 @@ class LedgerStore:
 
     def __init__(self, db: RelationalBackend) -> None:
         self._db = db
+        self._listeners: list[LedgerListener] = []
+        self._listener_tasks: set[asyncio.Task[Any]] = set()
+
+    # -- listeners ---------------------------------------------------------
+
+    def add_listener(self, listener: LedgerListener) -> None:
+        """Register a post-commit listener invoked for every newly appended event."""
+        if listener not in self._listeners:
+            self._listeners.append(listener)
+
+    def remove_listener(self, listener: LedgerListener) -> None:
+        """Unregister a previously added listener. No-op if not registered."""
+        if listener in self._listeners:
+            self._listeners.remove(listener)
+
+    def close(self) -> None:
+        """Clear registered listeners and cancel any in-flight listener tasks."""
+        self._listeners.clear()
+        for task in tuple(self._listener_tasks):
+            task.cancel()
+        self._listener_tasks.clear()
+
+    def _notify_listeners(self, event: LedgerEvent) -> None:
+        """Dispatch a newly committed event to all registered listeners safely."""
+        for listener in tuple(self._listeners):
+            try:
+                result = listener(event)
+            except Exception as exc:
+                log.warning(
+                    "ledger.listener_failed",
+                    event_type=event.event_type.value,
+                    correlation_id=str(event.correlation_id),
+                    error=str(exc),
+                )
+                continue
+            if inspect.isawaitable(result):
+                self._schedule_async_listener(result, event)
+
+    def _schedule_async_listener(
+        self, awaitable: Awaitable[Any], event: LedgerEvent
+    ) -> None:
+        """Schedule an awaitable listener as a tracked background task."""
+
+        async def _run() -> None:
+            try:
+                await awaitable
+            except Exception as exc:
+                log.warning(
+                    "ledger.listener_failed",
+                    event_type=event.event_type.value,
+                    correlation_id=str(event.correlation_id),
+                    error=str(exc),
+                )
+
+        task = asyncio.create_task(_run())
+        self._listener_tasks.add(task)
+
+        def _on_done(done: asyncio.Task[Any]) -> None:
+            self._listener_tasks.discard(done)
+            if done.cancelled():
+                return
+            exc = done.exception()
+            if exc is not None:
+                log.warning(
+                    "ledger.listener_task_failed",
+                    event_type=event.event_type.value,
+                    correlation_id=str(event.correlation_id),
+                    error=str(exc),
+                )
+
+        task.add_done_callback(_on_done)
 
     # -- writes ------------------------------------------------------------
 
@@ -227,6 +302,7 @@ class LedgerStore:
             event_type=sealed.event_type.value,
             correlation_id=str(sealed.correlation_id),
         )
+        self._notify_listeners(sealed)
         return sealed
 
     async def _savepoint(self, conn: TransactionConnection) -> None:

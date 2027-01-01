@@ -455,6 +455,56 @@ class OpenAICompatibleProvider(HttpModelProvider):
             self._no_models_listing and response.status_code == 405
         )
 
+    async def list_models(self) -> list[str]:
+        """Return sorted unique model IDs from ``models_path``. Never raises.
+
+        Parses OpenAI-style ``{"data": [{"id": "..."}]}`` and ``{"models": [...]}``
+        payloads. Returns ``[]`` when ``no_models_listing`` is set, when the
+        server responds with a non-200 status, or on any network/decode error.
+        """
+        if self._no_models_listing:
+            return []
+        try:
+            client = await self._http()
+            response = await client.get(
+                f"{self.base_url}{self._with_query(self._models_path)}",
+                headers=self._headers(self._resolved_api_key()),
+                timeout=5.0,
+            )
+            if response.status_code != 200:
+                log.debug(
+                    "openai_compatible.list_models_http_error",
+                    status_code=response.status_code,
+                    base_url=self.base_url,
+                    provider=self.name,
+                )
+                return []
+            payload = response.json()
+        except Exception as exc:
+            log.debug(
+                "openai_compatible.list_models_failed",
+                error=str(exc),
+                base_url=self.base_url,
+                provider=self.name,
+            )
+            return []
+        if not isinstance(payload, dict):
+            return []
+        raw_items = payload.get("data")
+        if not isinstance(raw_items, list):
+            raw_items = payload.get("models")
+        if not isinstance(raw_items, list):
+            return []
+        ids: set[str] = set()
+        for item in raw_items:
+            if isinstance(item, dict):
+                model_id = item.get("id") or item.get("name")
+                if isinstance(model_id, str) and model_id.strip():
+                    ids.add(model_id.strip())
+            elif isinstance(item, str) and item.strip():
+                ids.add(item.strip())
+        return sorted(ids)
+
 
 def _unset_names_clause(names: tuple[str, ...]) -> str:
     """The "which variables are unset" clause of the refusal message.

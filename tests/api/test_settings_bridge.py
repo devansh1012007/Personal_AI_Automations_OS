@@ -1,0 +1,264 @@
+"""Tests for settings schema introspection and atomic .env persistence bridge."""
+
+from __future__ import annotations
+
+import stat
+import sys
+import warnings
+from pathlib import Path
+
+import pytest
+
+from paa.api.settings_bridge import (
+    TOPIC_DEFINITIONS,
+    apply_settings_patch,
+    get_settings_schema,
+    preview_settings_patch,
+    reset_setting_key,
+)
+from paa.config import (
+    Settings,
+    reset_dotenv_cache,
+    reset_settings_cache,
+    set_env_key,
+    unset_env_key,
+)
+
+
+class TestEnvKeyHelpers:
+    """Tests for generalized set_env_key and unset_env_key in paa.config."""
+
+    def test_set_env_key_default_comment_preserved(self, tmp_path: Path) -> None:
+        env_file = tmp_path / ".env"
+        set_env_key(env_file, "PAA_CHAT__MODEL", "echo")
+        content = env_file.read_text(encoding="utf-8")
+        assert "# written by `paa chat` (/model save)" in content
+        assert "PAA_CHAT__MODEL=echo" in content
+        mode = stat.S_IMODE(env_file.stat().st_mode)
+        assert mode == 0o600
+
+    def test_set_env_key_custom_comment(self, tmp_path: Path) -> None:
+        env_file = tmp_path / ".env"
+        set_env_key(
+            env_file,
+            "PAA_API_PORT",
+            "9000",
+            comment="written by settings studio",
+        )
+        content = env_file.read_text(encoding="utf-8")
+        assert "# written by settings studio" in content
+        assert "PAA_API_PORT=9000" in content
+
+    def test_unset_env_key_missing_file_returns_false(self, tmp_path: Path) -> None:
+        assert unset_env_key(tmp_path / ".env", "PAA_API_PORT") is False
+
+    def test_unset_env_key_missing_key_returns_false(self, tmp_path: Path) -> None:
+        env_file = tmp_path / ".env"
+        env_file.write_text("# header\nFOO=bar\n", encoding="utf-8")
+        assert unset_env_key(env_file, "PAA_API_PORT") is False
+        assert env_file.read_text(encoding="utf-8") == "# header\nFOO=bar\n"
+
+    def test_unset_env_key_removes_key_and_preserves_comments(
+        self, tmp_path: Path
+    ) -> None:
+        env_file = tmp_path / ".env"
+        env_file.write_text(
+            "# keep comment\n"
+            "KEEP_ME=1\n"
+            "PAA_API_PORT=9000\n"
+            "# another comment\n"
+            "PAA_API_PORT=9001\n"
+            "ALSO_KEEP=hello\n",
+            encoding="utf-8",
+        )
+        assert unset_env_key(env_file, "PAA_API_PORT") is True
+        content = env_file.read_text(encoding="utf-8")
+        assert "PAA_API_PORT" not in content
+        assert "# keep comment" in content
+        assert "# another comment" in content
+        assert "KEEP_ME=1" in content
+        assert "ALSO_KEEP=hello" in content
+
+    def test_unset_env_key_rejects_invalid_key(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match="not a dotenv key"):
+            unset_env_key(tmp_path / ".env", "BAD=KEY")
+
+
+class TestSettingsSchema:
+    """Tests for dynamic Settings schema introspection."""
+
+    def test_all_top_level_settings_fields_are_covered(self, tmp_path: Path) -> None:
+        settings = Settings(_env_file=None)
+        schema = get_settings_schema(settings=settings, env_path=tmp_path / ".env")
+        field_names = {f.name for f in schema.fields}
+
+        for top_name in Settings.model_fields:
+            covered = top_name in field_names or any(
+                name.startswith(f"{top_name}.") for name in field_names
+            )
+            assert covered, f"Settings field {top_name!r} missing from schema"
+
+        valid_topics = {tid for tid, _ in TOPIC_DEFINITIONS}
+        assert len(valid_topics) == 14
+        assert all(f.topic in valid_topics for f in schema.fields)
+        assert schema.total_count == len(schema.fields)
+        assert sum(t.count for t in schema.topics) == schema.total_count
+
+    def test_no_fastapi_import_in_bridge(self) -> None:
+        import subprocess
+
+        source_path = (
+            Path(__file__).resolve().parents[2]
+            / "src"
+            / "paa"
+            / "api"
+            / "settings_bridge.py"
+        )
+        text = source_path.read_text(encoding="utf-8")
+        assert "import fastapi" not in text
+        assert "from fastapi" not in text
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys, paa.api.settings_bridge; assert 'fastapi' not in sys.modules",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, proc.stderr
+
+    def test_settings_default_emits_zero_deprecations(self) -> None:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            Settings(_env_file=None)
+        deprecations = [w for w in caught if issubclass(w.category, DeprecationWarning)]
+        assert deprecations == [], [str(w.message) for w in deprecations]
+
+    def test_secret_masking_in_schema_and_diff(self, tmp_path: Path) -> None:
+        secret_value = "super-sensitive-api-credential-12345"
+        settings = Settings(
+            _env_file=None,
+            api_token=secret_value,
+            ambient={"telegram": {"bot_token": "tg-bot-xyz-999"}},
+        )
+        schema = get_settings_schema(settings=settings, env_path=tmp_path / ".env")
+        by_name = {f.name: f for f in schema.fields}
+
+        api_tok = by_name["api_token"]
+        assert api_tok.is_secret is True
+        assert api_tok.is_set is True
+        assert api_tok.current_value == "***"
+        assert secret_value not in schema.model_dump_json()
+
+        tg_tok = by_name["ambient.telegram.bot_token"]
+        assert tg_tok.is_secret is True
+        assert tg_tok.is_set is True
+        assert tg_tok.current_value == "***"
+        assert "tg-bot-xyz-999" not in schema.model_dump_json()
+
+        unset_settings = Settings(_env_file=None, api_token=None)
+        unset_schema = get_settings_schema(
+            settings=unset_settings, env_path=tmp_path / ".env"
+        )
+        unset_tok = next(f for f in unset_schema.fields if f.name == "api_token")
+        assert unset_tok.is_set is False
+        assert unset_tok.current_value is None
+
+        new_secret = "rotated-secret-value-67890"
+        preview = preview_settings_patch(
+            {"api_token": new_secret},
+            settings=settings,
+            env_path=tmp_path / ".env",
+        )
+        assert preview.valid is True
+        assert len(preview.diffs) == 1
+        assert preview.diffs[0].old_value == "***"
+        assert preview.diffs[0].new_value == "***"
+        assert secret_value not in preview.model_dump_json()
+        assert new_secret not in preview.model_dump_json()
+
+
+class TestSettingsPatchLifecycle:
+    """Tests for preview, atomic apply, cache refresh, and reset."""
+
+    def test_preview_rejects_invalid_types_ranges_and_unknown_keys(
+        self, tmp_path: Path
+    ) -> None:
+        env_file = tmp_path / ".env"
+        settings = Settings(_env_file=None)
+
+        preview = preview_settings_patch(
+            {
+                "api_port": 70000,
+                "context.token_ceiling": "not-an-int",
+                "does_not_exist": True,
+            },
+            settings=settings,
+            env_path=env_file,
+        )
+        assert preview.valid is False
+        assert "api_port" in preview.errors
+        assert "context.token_ceiling" in preview.errors
+        assert "does_not_exist" in preview.errors
+        assert not env_file.exists()
+
+    def test_preview_catches_cross_field_validator(self, tmp_path: Path) -> None:
+        settings = Settings(_env_file=None)
+        preview = preview_settings_patch(
+            {"context.density_hydrate": 0.9, "context.density_proceed": 0.5},
+            settings=settings,
+            env_path=tmp_path / ".env",
+        )
+        assert preview.valid is False
+        assert preview.errors
+
+    def test_apply_persists_atomically_refreshes_cache_and_resets(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        env_file = tmp_path / ".env"
+        env_file.write_text("# operator note\nUNRELATED=keep\n", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        reset_dotenv_cache()
+        reset_settings_cache()
+
+        bad = apply_settings_patch(
+            {"api_port": 0},
+            env_path=env_file,
+            persist=True,
+        )
+        assert bad.persisted is False
+        assert bad.applied == []
+        assert "api_port" in bad.errors
+        assert "PAA_API_PORT" not in env_file.read_text(encoding="utf-8")
+
+        good = apply_settings_patch(
+            {"api_port": 9123, "chat.streaming": False},
+            env_path=env_file,
+            persist=True,
+        )
+        assert good.persisted is True
+        assert good.errors == {}
+        assert "api_port" in good.applied
+        assert "chat.streaming" in good.applied
+        assert "api_port" in good.requires_restart
+        assert "chat.streaming" not in good.requires_restart
+
+        text = env_file.read_text(encoding="utf-8")
+        assert "# operator note" in text
+        assert "UNRELATED=keep" in text
+        assert "PAA_API_PORT=9123" in text
+        assert "PAA_CHAT__STREAMING=false" in text
+
+        removed = reset_setting_key("api_port", env_path=env_file)
+        assert removed is True
+        assert "PAA_API_PORT" not in env_file.read_text(encoding="utf-8")
+        assert "PAA_CHAT__STREAMING=false" in env_file.read_text(encoding="utf-8")
+        assert reset_setting_key("api_port", env_path=env_file) is False
+
+        with pytest.raises(KeyError, match="unknown setting"):
+            reset_setting_key("nonexistent.setting", env_path=env_file)
+
+        reset_dotenv_cache()
+        reset_settings_cache()

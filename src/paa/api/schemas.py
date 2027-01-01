@@ -380,3 +380,192 @@ __all__ += [
     "ThreadSwapRequest",
     "ThreadSwapResponse",
 ]
+
+
+class ControlPlaneStatusResponse(BaseModel):
+    """Runtime chrome metadata for the control-plane header and footer."""
+
+    app_name: str = "PAA OS"
+    version: str
+    connection_status: str = "connected"
+    project_name: str
+    repo_root: str
+    git_branch: str | None = None
+    active_model: str
+    active_provider: str
+    active_agent: str = "news_ai"
+    permission_policy: str
+    context_tokens_used: int = 0
+    context_tokens_limit: int
+    pending_gates_count: int = 0
+    active_tasks_count: int = 0
+
+
+class ChatSessionCreateRequest(BaseModel):
+    """Optional parameters for creating a new chat session."""
+
+    scope: str = "personal"
+    name: str | None = None
+
+
+class ChatSessionSummary(BaseModel):
+    """Summary view of a single ledger-backed chat session."""
+
+    session_id: str
+    name: str | None = None
+    scope: str
+    status: str
+    model: str | None = None
+    turns_completed: int = 0
+    tokens_consumed: int = 0
+    created_at: str | None = None
+
+
+class ChatTurnRequest(BaseModel):
+    """User message payload for one chat turn."""
+
+    message: str = Field(min_length=1)
+
+
+class ChatTurnResponse(BaseModel):
+    """Outcome of a single chat turn."""
+
+    session_id: str
+    turn_id: str
+    status: str
+    reply: str
+    error: str | None = None
+    tokens_consumed: int = 0
+    bundle_tokens: int = 0
+    token_ceiling: int = 0
+    session_name: str | None = None
+
+
+class ChatTranscriptEntry(BaseModel):
+    """One ledger event belonging to a chat session transcript."""
+
+    sequence_id: int | None = None
+    event_type: str
+    role: str | None = None
+    recorded_at: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class ChatSessionDetailResponse(BaseModel):
+    """Session summary paired with its ordered ledger event transcript."""
+
+    session: ChatSessionSummary
+    events: list[ChatTranscriptEntry] = Field(default_factory=list)
+
+
+class CliDispatchRequest(BaseModel):
+    """Non-interactive CLI invocation request."""
+
+    argv: list[str] = Field(min_length=1)
+    timeout_seconds: float = Field(default=30.0, gt=0.0, le=60.0)
+
+
+class CliDispatchResponse(BaseModel):
+    """Result of executing a non-interactive ``paa`` CLI command."""
+
+    argv: list[str]
+    exit_code: int
+    stdout: str
+    stderr: str
+    duration_ms: float
+    truncated: bool = False
+
+
+class WorkspaceFileEntry(BaseModel):
+    """One workspace file or directory entry."""
+
+    path: str
+    is_dir: bool
+    size_bytes: int
+
+
+class WorkspaceFilesResponse(BaseModel):
+    """Filtered workspace file listing."""
+
+    root: str
+    query: str
+    entries: list[WorkspaceFileEntry] = Field(default_factory=list)
+    truncated: bool = False
+
+
+class SkillCatalogEntry(BaseModel):
+    """One skill or capability available for ``$`` autocomplete."""
+
+    name: str
+    description: str
+    source: str
+
+
+class SkillsCatalogResponse(BaseModel):
+    """Discovered skills catalog."""
+
+    skills: list[SkillCatalogEntry] = Field(default_factory=list)
+
+
+class DashboardTaskEntry(BaseModel):
+    """One task row in the bird's-eye control-plane dashboard."""
+
+    task_id: str
+    goal: str
+    phase: str
+    status: str
+    sub_agent_count: int = 0
+    pending_questions: list[dict[str, Any]] = Field(default_factory=list)
+    updated_at: str
+
+
+class DashboardSummaryResponse(BaseModel):
+    """Aggregated control-plane dashboard snapshot."""
+
+    tasks: list[DashboardTaskEntry] = Field(default_factory=list)
+    total_tasks: int = 0
+    active_tasks_count: int = 0
+    pending_gates_count: int = 0
+
+
+__all__ += [
+    "ChatSessionCreateRequest",
+    "ChatSessionDetailResponse",
+    "ChatSessionSummary",
+    "ChatTranscriptEntry",
+    "ChatTurnRequest",
+    "ChatTurnResponse",
+    "CliDispatchRequest",
+    "CliDispatchResponse",
+    "ControlPlaneStatusResponse",
+    "DashboardSummaryResponse",
+    "DashboardTaskEntry",
+    "ProviderRemoveResponse",
+    "SettingsPatchRequest",
+    "SettingsResetResponse",
+    "SkillCatalogEntry",
+    "SkillsCatalogResponse",
+    "WorkspaceFileEntry",
+    "WorkspaceFilesResponse",
+]
+
+
+class SettingsPatchRequest(BaseModel):
+    """Request body for previewing or applying a settings patch."""
+
+    updates: dict[str, Any] = Field(default_factory=dict)
+    persist: bool = True
+
+
+class SettingsResetResponse(BaseModel):
+    """Result of resetting a single setting key back to its default."""
+
+    field_name: str
+    reset: bool
+
+
+class ProviderRemoveResponse(BaseModel):
+    """Result of removing a provider or clearing its API key."""
+
+    provider_id: str
+    removed: bool

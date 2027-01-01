@@ -120,6 +120,10 @@ def project_inbox_item(
         payload = ev.payload or {}
         if ev.event_type is EventType.TASK_REQUESTED and not goal:
             goal = _str_or_none(payload.get("goal")) or ""
+            if not goal:
+                req = payload.get("request")
+                if isinstance(req, dict):
+                    goal = _str_or_none(req.get("goal")) or ""
         elif ev.event_type is EventType.SUBAGENT_DISPATCH_ASSIGNED:
             role = (
                 _str_or_none(payload.get("expertise"))
