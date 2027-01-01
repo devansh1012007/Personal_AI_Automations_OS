@@ -8,6 +8,7 @@ import {
   type Component,
 } from "solid-js";
 import type { ScrollBoxRenderable } from "@opentui/core";
+import { useKeyboard } from "@opentui/solid";
 import type {
   ToolExecutionCard,
   TranscriptMessage,
@@ -232,9 +233,26 @@ export const TranscriptPane: Component<TranscriptPaneProps> = (props) => {
     () => Math.max(0, visibleMessages().length - windowedMessages().length),
   );
 
+  const [forceExpandTools, setForceExpandTools] = createSignal<boolean | null>(null);
   const expandToolCards = createMemo(
-    () => verbosity() === "detailed" || verbosity() === "debug",
+    () => forceExpandTools() ?? (verbosity() === "detailed" || verbosity() === "debug"),
   );
+
+  useKeyboard((event) => {
+    if (!props.focused) return;
+    const key = event.name?.toLowerCase() ?? "";
+    if (key === "e" && !event.ctrl && !event.meta) {
+      event.preventDefault?.();
+      setForceExpandTools((prev) => !(prev ?? (verbosity() === "detailed" || verbosity() === "debug")));
+    } else if (key === "y" && !event.ctrl && !event.meta) {
+      const msgs = windowedMessages();
+      const latest = msgs[msgs.length - 1];
+      if (latest) {
+        event.preventDefault?.();
+        handleCopy(latest.id, latest.content);
+      }
+    }
+  });
 
   const toggleSticky = () => {
     if (props.onToggleStickyFollow) {

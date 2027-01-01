@@ -12,6 +12,7 @@ import { ComposerShell } from "../src/components/ComposerShell";
 import { SearchModal } from "../src/components/SearchModal";
 import { SidebarPane } from "../src/components/SidebarPane";
 import { StatusFooter } from "../src/components/StatusFooter";
+import { TranscriptPane } from "../src/components/TranscriptPane";
 import { ComposerEngine } from "../src/composer/engine";
 import { parseFileLineRange } from "../src/composer/triggers";
 import {
@@ -514,6 +515,71 @@ describe("Wave 11: UX Engineering Handbook Polish Suite", () => {
 
         const frame = setup.captureCharFrame();
         expect(frame).toContain("new follow-up draft");
+      } finally {
+        setup.renderer.destroy();
+      }
+    });
+
+    test("TranscriptPane keyboard 'e' toggles tool cards and 'y' copies latest message when focused", async () => {
+      let copied = "";
+      const msgs: TranscriptMessage[] = [
+        {
+          id: "m-tool",
+          role: "assistant",
+          author: "PAA",
+          content: "Ran checks cleanly.",
+          timestamp: "12:00:00",
+          tool_cards: [
+            {
+              id: "tc-1",
+              tool_name: "run_tests",
+              status: "success",
+              summary: "Detailed stdout payload here",
+              collapsed: true,
+            },
+          ],
+        },
+      ];
+      const setup = await testRender(
+        () => (
+          <TranscriptPane
+            messages={msgs}
+            focused={true}
+            verbosity="normal"
+            onCopyText={(text) => {
+              copied = text;
+            }}
+          />
+        ),
+        { width: 100, height: 20 },
+      );
+      try {
+        await setup.renderOnce();
+        expect(setup.captureCharFrame()).toContain("▸");
+
+        setup.mockInput.pressKey("e");
+        await setup.renderOnce();
+        expect(setup.captureCharFrame()).toContain("▾");
+
+        setup.mockInput.pressKey("y");
+        await setup.renderOnce();
+        expect(copied).toBe("Ran checks cleanly.");
+      } finally {
+        setup.renderer.destroy();
+      }
+    });
+
+    test("App clears dangling sidebar focus to composer at compact width", async () => {
+      const setup = await testRender(
+        () => <App initialState={{ focusedPane: "sidebar", sidebarVisible: true }} />,
+        { width: 70, height: 24 },
+      );
+      try {
+        await setup.renderOnce();
+        // Composer receives typed text because focus auto-migrated from hidden sidebar
+        setup.mockInput.typeText("recovered focus");
+        await setup.renderOnce();
+        expect(setup.captureCharFrame()).toContain("recovered focus");
       } finally {
         setup.renderer.destroy();
       }

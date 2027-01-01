@@ -59,7 +59,7 @@ import {
 } from "./theme/palette";
 import { classifyError } from "./utils/errors";
 import { stripTerminalControls } from "./utils/sanitize";
-import { setTerminalTitle } from "./utils/terminal_caps";
+import { copyWithFeedback, detectTerminalCapabilities, resetTerminalTitle, setTerminalTitle } from "./utils/terminal_caps";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import { ComposerShell, type SkillCatalogEntry } from "./components/ComposerShell";
 import { ConfirmModal } from "./components/ConfirmModal";
@@ -83,7 +83,6 @@ import { SidebarPane } from "./components/SidebarPane";
 import { StatusFooter } from "./components/StatusFooter";
 import { SubAgentPickerModal } from "./components/SubAgentPickerModal";
 import { ThemePickerModal } from "./components/ThemePickerModal";
-import { copyToClipboardOsc52 } from "./components/TranscriptPane";
 import { WhichKeyOverlay, type WhichKeyId } from "./components/WhichKeyOverlay";
 import { NewsAiView } from "./views/NewsAiView";
 import { DashboardView } from "./views/DashboardView";
@@ -522,6 +521,7 @@ export const App: Component<AppProps> = (props) => {
   const store = createControlPlaneStore(props.initialState);
   const { state, setState } = store;
 
+  const terminalCaps = detectTerminalCapabilities();
   const dimensions = useTerminalDimensions();
   const breakpoint = createMemo(() => computeBreakpoint(dimensions().width));
   const responsiveTier = createMemo(() =>
@@ -711,11 +711,19 @@ export const App: Component<AppProps> = (props) => {
       activeTurnAbortController = null;
     }
     killActiveShellProcs();
+    resetTerminalTitle(process.stdout, terminalCaps);
   });
 
   const showSidebar = createMemo(
     () => breakpoint() !== "compact" && state.sidebarVisible,
   );
+
+  // Prevent dangling focus on hidden SidebarPane when terminal shrinks to compact.
+  createEffect(() => {
+    if (!showSidebar() && state.focusedPane === "sidebar") {
+      setState("focusedPane", "composer");
+    }
+  });
   const sidebarWidth = createMemo(() => (breakpoint() === "wide" ? 36 : 28));
 
   const activeTask = createMemo<DashboardTaskEntry | null>(
@@ -924,10 +932,12 @@ export const App: Component<AppProps> = (props) => {
       throw new Error("Offline mode: cannot revert file");
     }
     const res = await props.client.revertGitFile(path);
-    setState(
-      "statusMessage",
-      res.message || (res.reverted ? `Reverted ${path}` : `Could not revert ${path}`),
-    );
+    if (!res.reverted) {
+      const errMsg = res.message || `Could not revert ${path}`;
+      setState("statusMessage", errMsg);
+      throw new Error(errMsg);
+    }
+    setState("statusMessage", res.message || `Reverted ${path}`);
     await refreshDiff();
   };
 
@@ -1467,8 +1477,8 @@ export const App: Component<AppProps> = (props) => {
   useSelectionHandler((selection) => {
     const text = selection.getSelectedText();
     if (text) {
-      copyToClipboardOsc52(text);
-      setState("statusMessage", "Copied selection (OSC-52)");
+      const result = copyWithFeedback(text);
+      setState("statusMessage", result.ok ? result.message : "Copy failed");
     }
   });
 
@@ -2490,6 +2500,7 @@ export const App: Component<AppProps> = (props) => {
                 verbosity={state.transcriptVerbosity}
                 searchHighlightMessageId={state.searchHighlightMessageId}
                 compactChrome={compactChrome()}
+                osc8Enabled={terminalCaps.supportsOsc8}
                 onRetryPrompt={(prompt) => {
                   store.setExecutionState("retrying", "Retrying prompt...");
                   void handleSubmitTurn(prompt, { bypassQueue: true });
@@ -2589,8 +2600,8 @@ export const App: Component<AppProps> = (props) => {
                 onToggleReviewed={(path) => store.toggleReviewedDiffPath(path)}
                 onRevertFile={handleRevertDiffFile}
                 onCopyText={(text, label) => {
-                  copyToClipboardOsc52(text);
-                  setState("statusMessage", `Copied ${label} (OSC-52)`);
+                  const res = copyWithFeedback(text);
+                  setState("statusMessage", res.ok ? `Copied ${label} (${res.lines}L)` : `Failed to copy ${label}`);
                 }}
                 onBack={() => {
                   store.setViewTier("news_ai");
@@ -2615,8 +2626,8 @@ export const App: Component<AppProps> = (props) => {
                 onCompactContext={() => void handleCompactContext()}
                 onOpenTask={(taskId) => void openTask(taskId)}
                 onCopyEvent={(text) => {
-                  copyToClipboardOsc52(text);
-                  setState("statusMessage", "Copied event (OSC-52)");
+                  const res = copyWithFeedback(text);
+                  setState("statusMessage", res.ok ? res.message : "Failed to copy event");
                 }}
                 onBack={() => {
                   store.setViewTier("news_ai");
@@ -2767,6 +2778,19 @@ export const App: Component<AppProps> = (props) => {
       {/* Ctrl+K Interactive Command Palette */}
       <CommandPaletteModal
         visible={state.activeModal === "palette"}
+        disabledReasons={{
+          ...(!props.client
+            ? {
+                "/diff": "offline",
+                "/monitor": "offline",
+                "/compact": "offline",
+                "/model": "offline",
+                "/settings": "offline",
+                "/sessions": "offline",
+              }
+            : {}),
+          ...(!state.lastFailedPrompt ? { "/retry": "nothing to retry" } : {}),
+        }}
         onExecute={handlePaletteExecute}
         onClose={() => store.closeModal()}
       />

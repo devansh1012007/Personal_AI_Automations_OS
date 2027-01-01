@@ -5,7 +5,7 @@
 - **Scope**: 10-domain UX audit (126 findings: 22 CRITICAL, 69 MAJOR, 35 MINOR) and full 5-wave root-cause remediation across the OpenTUI SolidJS TUI (`tui/`).
 - **Verification**:
   - `cd tui && bunx tsc --noEmit` — **0 errors**
-  - `cd tui && bun test` — **190/190 tests passing** across 18 files (1,373 `expect()` calls; expanded from 165 baseline)
+  - `cd tui && bun test` — **192/192 tests passing** across 18 files (1,377 `expect()` calls; expanded from 165 baseline)
   - Red-team audit: **0** forbidden files touched (`tui/package.json`, `tui/bun.lock`, `src/paa/**` untouched), **0** `any`/`@ts-ignore`/`console.log`, **0** hardcoded hex colors outside `palette.ts`, **100%** `onCleanup` timer teardown across all 7 timer-bearing components, **100%** `useKeyboard` focus/visibility guards.
 
 ## Wave Breakdown & Commit History
@@ -22,6 +22,8 @@
 | `cf0390ae` | Wave 4B | `ComposerShell` multiline line-aware `Up`/`Down` history fix, reactive `[STASH:N]`, built-in `/` arg completions, `@file:L1-L2` parser, `[PASTE:NL·Mch]` pill, busy placeholder; `PromptQueueBar` `[Edit]`; `SearchModal` 200-match cap; `CommandPaletteModal` `Shift+Tab` + `disabledReasons`; `WhichKeyOverlay` 5s auto-dismiss; `HelpModal`, `SettingsModal`, `ModelModal` polish |
 | `4b6bba31` | Wave 4C | `App.tsx` full shell wiring (`compactChrome`, 32ms streaming delta batching, all 8 `*ReqId` cleanup counters, smart `Ctrl+C`, `ConfirmModal` `Ctrl+K` block, draft-safe abort/failure restore, `classifyError`, HTTP 409 gate conflict refresh, removed synthetic `worker-1` fabrication, strict `activeSubAgentMessages`), plus keyboard & state polish in `DashboardView`, `TaskPlannerView`, `SubAgentView`, `AgentMonitorView` |
 | `08107599` | Wave 5A | Expanded `wave10_ux_polish_matrix.test.tsx` to 10 terminal dimensions (`50x15`..`200x60`) and added `wave11_ux_handbook_polish.test.tsx` (+25 tests covering Wave 1–4 fixes) |
+
+| Wave 6 | Hardening | Dangling sidebar focus recovery on compact resize, `detectTerminalCapabilities` OSC-8 + `resetTerminalTitle` on exit, `copyWithFeedback` line-count messages, `handleRevertDiffFile` error propagation on `reverted: false`, live `CommandPaletteModal` `disabledReasons`, and `TranscriptPane` `e`/`y` keyboard shortcuts (+2 tests) |
 
 ## Push & PR Handoff
 
