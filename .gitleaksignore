@@ -30,3 +30,4 @@ ed708d51adc09309250e613baffcec45d7ed5b70:tests/review/conftest.py:generic-api-ke
 ed708d51adc09309250e613baffcec45d7ed5b70:tests/review/test_analyzer.py:generic-api-key:68
 ed708d51adc09309250e613baffcec45d7ed5b70:tests/review/test_review_stage.py:generic-api-key:71
 f5555b66b6fddc96bf3f0b5f8a5e50d7d3ecce95:tests/attest/test_cli.py:generic-api-key:250
+b3f3f7bbccb22487a160631fcdbd211502f64aeb:tests/api/test_providers_bridge.py:generic-api-key:241
