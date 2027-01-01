@@ -925,12 +925,16 @@ def create_control_plane_router(
             for pending_task in pending:
                 pending_task.cancel()
             for done_task in done:
+                if done_task.cancelled():
+                    continue
                 exc = done_task.exception()
                 if exc is not None and not isinstance(exc, WebSocketDisconnect):
                     raise exc
-        except WebSocketDisconnect:
+        except (WebSocketDisconnect, asyncio.CancelledError):
             pass
         finally:
+            if callable(remove_listener):
+                remove_listener(_on_ledger_event)
             to_cancel = [
                 active_task
                 for active_task in (sender_task, receiver_task)
@@ -939,9 +943,8 @@ def create_control_plane_router(
             for active_task in to_cancel:
                 active_task.cancel()
             if to_cancel:
-                await asyncio.gather(*to_cancel, return_exceptions=True)
-            if callable(remove_listener):
-                remove_listener(_on_ledger_event)
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.gather(*to_cancel, return_exceptions=True)
 
     ws_control_plane.__annotations__["websocket"] = WebSocket
     router.add_api_websocket_route("/ws/control-plane", ws_control_plane)
