@@ -1,0 +1,4 @@
+# COMMS — 20270102-tui-ux-polish
+Append-only coordination log.
+## Log
+[2027-01-01T19:41:00Z] ORCH -> ALL | DECISION | WAVE-0 | FACT Preflight complete on ops/20270102-tui-ux-polish (BASE_SHA a24b20a9). Baseline 165/165 bun tests pass, 0 tsc errors. Dispatching 10 read-only domain investigators. | ev: docs/agent-ops/20270102-tui-ux-polish/00-mission.md
