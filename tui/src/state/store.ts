@@ -6,6 +6,7 @@ import type {
   ControlPlaneStatus,
   DashboardTaskEntry,
   LedgerEventFrame,
+  LedgerEventView,
   TranscriptMessage,
   ViewTier,
 } from "../bridge/types.ts";
@@ -26,6 +27,9 @@ export interface ControlPlaneState {
   } | null;
   attachments: AttachmentItem[];
   tasks: DashboardTaskEntry[];
+  activeTaskId: string | null;
+  activeSubAgentId: string | null;
+  taskLedgers: Record<string, LedgerEventView[]>;
   viewTier: ViewTier;
   activeModal: ActiveModal;
   focusedPane: FocusedPane;
@@ -52,6 +56,9 @@ const DEFAULT_STATUS: ControlPlaneStatus = {
   active_tasks_count: 0,
 };
 
+const MAX_MESSAGES = 500;
+const MAX_CACHED_TASK_LEDGERS = 20;
+
 const FOCUS_ORDER: readonly FocusedPane[] = [
   "composer",
   "transcript",
@@ -68,6 +75,9 @@ function createDefaultState(): ControlPlaneState {
     activeProgress: null,
     attachments: [],
     tasks: [],
+    activeTaskId: null,
+    activeSubAgentId: null,
+    taskLedgers: {},
     viewTier: "news_ai",
     activeModal: "none",
     focusedPane: "composer",
@@ -89,10 +99,20 @@ export function createControlPlaneStore(
       ...defaults.status,
       ...initial?.status,
     },
+    taskLedgers: {
+      ...defaults.taskLedgers,
+      ...initial?.taskLedgers,
+    },
   });
 
   function appendMessage(message: TranscriptMessage): void {
-    setState("messages", (prev) => [...prev, message]);
+    setState("messages", (prev) => {
+      if (prev.some((m) => m.id === message.id)) return prev;
+      const next = [...prev, message];
+      return next.length > MAX_MESSAGES
+        ? next.slice(next.length - MAX_MESSAGES)
+        : next;
+    });
   }
 
   function addAttachment(item: AttachmentItem): void {
@@ -114,6 +134,42 @@ export function createControlPlaneStore(
 
   function setActiveModal(modal: ActiveModal): void {
     setState("activeModal", modal);
+  }
+
+  function selectTask(taskId: string | null): void {
+    setState("activeTaskId", taskId);
+    setState("activeSubAgentId", null);
+    if (taskId !== null) {
+      const matched = state.tasks.find((t) => t.task_id === taskId);
+      setState("viewTier", "task");
+      setState("sessionTitle", matched ? matched.goal : `Task ${taskId.slice(0, 8)}`);
+      setState("status", "active_agent", "Planner");
+    }
+  }
+
+  function selectSubAgent(subAgentId: string | null): void {
+    setState("activeSubAgentId", subAgentId);
+    if (subAgentId !== null) {
+      setState("viewTier", "sub_agent");
+      setState("status", "active_agent", subAgentId);
+    }
+  }
+
+  function setTaskLedger(taskId: string, events: LedgerEventView[]): void {
+    setState("taskLedgers", (prev) => {
+      const next: Record<string, LedgerEventView[]> = { ...prev, [taskId]: events };
+      const keys = Object.keys(next);
+      if (keys.length > MAX_CACHED_TASK_LEDGERS) {
+        const overflow = keys.length - MAX_CACHED_TASK_LEDGERS;
+        for (let i = 0; i < overflow; i++) {
+          const evictKey = keys[i];
+          if (evictKey && evictKey !== taskId) {
+            delete next[evictKey];
+          }
+        }
+      }
+      return next;
+    });
   }
 
   function cycleFocus(): void {
@@ -145,18 +201,84 @@ export function createControlPlaneStore(
     const eventType = frame.event_type;
 
     if (eventType === "AWAITING_HUMAN_ATTESTATION") {
-      setState("status", "pending_gates_count", (count) => count + 1);
+      const question =
+        typeof payload.question === "string"
+          ? payload.question
+          : typeof payload.reason === "string"
+            ? payload.reason
+            : "Human approval required";
+      const role =
+        frame.agent_role ??
+        (typeof payload.role === "string" ? payload.role : "operator");
+      let added = false;
+      const existingTask = state.tasks.find((t) => t.task_id === frame.correlation_id);
+      if (!existingTask) {
+        added = true;
+      } else {
+        setState("tasks", (prev) =>
+          prev.map((task) => {
+            if (task.task_id !== frame.correlation_id) return task;
+            const isDup = task.pending_questions.some(
+              (q) =>
+                q.question === question &&
+                (q.asked_at === frame.recorded_at || q.role === role),
+            );
+            if (isDup) return task;
+            added = true;
+            const nextQuestion: Record<string, unknown> = {
+              ...payload,
+              question,
+              role,
+              asked_at: frame.recorded_at,
+            };
+            return {
+              ...task,
+              pending_questions: [...task.pending_questions, nextQuestion],
+              updated_at: frame.recorded_at,
+            };
+          }),
+        );
+      }
+      if (added) {
+        setState("status", "pending_gates_count", (count) => count + 1);
+      }
       setState("statusMessage", `Gate pending for ${frame.correlation_id.slice(0, 8)}`);
+    } else if (
+      eventType === "HUMAN_ATTESTATION_RECORDED" ||
+      eventType === "GATE_CLEARED"
+    ) {
+      let clearedCount = 0;
+      const existingTask = state.tasks.find((t) => t.task_id === frame.correlation_id);
+      if (existingTask) {
+        clearedCount = existingTask.pending_questions.length;
+        setState("tasks", (prev) =>
+          prev.map((task) =>
+            task.task_id === frame.correlation_id
+              ? {
+                  ...task,
+                  pending_questions: [],
+                  updated_at: frame.recorded_at,
+                }
+              : task,
+          ),
+        );
+      } else {
+        clearedCount = 1;
+      }
+      if (clearedCount > 0) {
+        setState("status", "pending_gates_count", (count) =>
+          Math.max(0, count - clearedCount),
+        );
+      }
+      setState("statusMessage", `Gate resolved for ${frame.correlation_id.slice(0, 8)}`);
     } else if (eventType === "TASK_REQUESTED") {
       const goal =
         typeof payload.goal === "string"
           ? payload.goal
           : `Task ${frame.correlation_id.slice(0, 8)}`;
-      setState("tasks", (prev) => {
-        if (prev.some((t) => t.task_id === frame.correlation_id)) {
-          return prev;
-        }
-        return [
+      const exists = state.tasks.some((t) => t.task_id === frame.correlation_id);
+      if (!exists) {
+        setState("tasks", (prev) => [
           ...prev,
           {
             task_id: frame.correlation_id,
@@ -167,9 +289,9 @@ export function createControlPlaneStore(
             pending_questions: [],
             updated_at: frame.recorded_at,
           },
-        ];
-      });
-      setState("status", "active_tasks_count", (count) => count + 1);
+        ]);
+        setState("status", "active_tasks_count", (count) => count + 1);
+      }
     } else if (eventType === "PLAN_COMPILED") {
       setState("tasks", (prev) =>
         prev.map((task) =>
@@ -231,6 +353,8 @@ export function createControlPlaneStore(
       eventType === "TASK_REQUESTED" ||
       eventType === "PLAN_COMPILED" ||
       eventType === "AWAITING_HUMAN_ATTESTATION" ||
+      eventType === "HUMAN_ATTESTATION_RECORDED" ||
+      eventType === "GATE_CLEARED" ||
       eventType === "MUTATION_COMMITTED" ||
       eventType === "EXECUTION_FAILED"
     ) {
@@ -256,6 +380,9 @@ export function createControlPlaneStore(
     applyLedgerEvent,
     setViewTier,
     setActiveModal,
+    selectTask,
+    selectSubAgent,
+    setTaskLedger,
     cycleFocus,
     toggleSidebar,
   };

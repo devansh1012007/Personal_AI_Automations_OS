@@ -90,8 +90,10 @@ export type ControlPlaneWsFrame =
 
 export interface DashboardSummaryResponse {
   tasks: DashboardTaskEntry[];
+  pending_gates_count?: number;
   open_gates_count?: number;
   active_tasks_count?: number;
+  total_tasks?: number;
   [key: string]: unknown;
 }
 
@@ -139,3 +141,54 @@ export interface CliDispatchResponse {
   duration_ms: number;
   truncated?: boolean;
 }
+
+export interface TaskStatusResponse {
+  correlation_id: string;
+  phase: string;
+  modality: string;
+  plan_steps: number;
+  completed_steps: number[];
+  current_step_index: number;
+  attempts: number;
+  tokens_consumed: number;
+  awaiting_reason: string | null;
+  policy_reason: string | null;
+  errors: Array<Record<string, unknown>>;
+  is_terminal: boolean;
+}
+
+export interface LedgerEventView {
+  sequence_id: number | null;
+  state_version: number | null;
+  event_type: string;
+  agent_role: string | null;
+  recorded_at: string;
+  payload: Record<string, unknown>;
+}
+
+export interface OpenGateView {
+  correlation_id: string;
+  role: string;
+  question: string;
+  asked_at: string;
+  age_seconds: number;
+}
+
+export interface SubAgentSummary {
+  id: string;
+  role: string;
+  status: "idle" | "running" | "waiting" | "completed" | "failed";
+  summary: string;
+  stepsCompleted: number;
+  totalSteps: number;
+  toolCalls?: ToolExecutionCard[];
+  lastUpdated?: string;
+}
+
+export interface PlanStepItem {
+  index: number;
+  title: string;
+  status: "pending" | "running" | "completed" | "failed";
+  agentRole?: string;
+}
+

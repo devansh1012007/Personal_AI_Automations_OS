@@ -147,6 +147,7 @@ export const CommandPaletteModal: Component<CommandPaletteModalProps> = (props) 
         left={0}
         width="100%"
         height="100%"
+        backgroundColor={THEME.bg}
         justifyContent="center"
         alignItems="center"
         zIndex={100}

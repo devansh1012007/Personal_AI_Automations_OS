@@ -5,15 +5,16 @@ import { THEME } from "../theme/palette";
 export interface SidebarPaneProps {
   width: number;
   activeTier: ViewTier;
+  activeTaskId?: string | null;
   tasks: DashboardTaskEntry[];
   pendingGatesCount: number;
   onSelectTier?: (tier: ViewTier) => void;
+  onSelectTask?: (taskId: string) => void;
 }
 
 const TIER_BUTTONS: Array<{ id: ViewTier; label: string }> = [
   { id: "news_ai", label: "News AI" },
   { id: "dashboard", label: "Dashboard" },
-  { id: "task", label: "Tasks" },
 ];
 
 function taskStatusGlyph(status: string): { glyph: string; color: string } {
@@ -32,7 +33,7 @@ function taskStatusGlyph(status: string): { glyph: string; color: string } {
 
 /**
  * SidebarPane renders the multi-pane side panel visible on `standard` and `wide` breakpoints.
- * Displays quick tier buttons, pending gates count, and active tasks.
+ * Displays quick tier buttons (`[News AI]`, `[Dashboard]`), pending gates badge, and clickable tasks.
  */
 export const SidebarPane: Component<SidebarPaneProps> = (props) => {
   return (
@@ -54,25 +55,30 @@ export const SidebarPane: Component<SidebarPaneProps> = (props) => {
         <text fg={THEME.textMuted}>
           <strong>VIEWS</strong>
         </text>
-        <For each={TIER_BUTTONS}>
-          {(tier) => {
-            const isActive = () => props.activeTier === tier.id;
-            return (
-              <box
-                flexDirection="row"
-                height={1}
-                paddingX={1}
-                backgroundColor={isActive() ? THEME.surfaceAlt : THEME.surface}
-                onMouseDown={() => props.onSelectTier?.(tier.id)}
-              >
-                <text fg={isActive() ? THEME.accent : THEME.text}>
-                  {isActive() ? "▸ " : "  "}
-                  {tier.label}
-                </text>
-              </box>
-            );
-          }}
-        </For>
+        <box flexDirection="row" gap={1} flexWrap="wrap" marginBottom={0}>
+          <For each={TIER_BUTTONS}>
+            {(tier) => {
+              const isActive = () => props.activeTier === tier.id;
+              return (
+                <box
+                  height={1}
+                  paddingX={1}
+                  backgroundColor={isActive() ? THEME.surfaceAlt : THEME.surface}
+                  onMouseDown={() => props.onSelectTier?.(tier.id)}
+                >
+                  <text fg={isActive() ? THEME.accent : THEME.text}>
+                    {isActive() ? <strong>[{tier.label}]</strong> : `[${tier.label}]`}
+                  </text>
+                </box>
+              );
+            }}
+          </For>
+        </box>
+        <Show when={props.activeTier === "task" || props.activeTier === "sub_agent"}>
+          <text fg={THEME.accent}>
+            {props.activeTier === "sub_agent" ? "▸ Sub-Agent" : "▸ Task Planner"}
+          </text>
+        </Show>
       </box>
 
       {/* Pending Gates */}
@@ -83,9 +89,16 @@ export const SidebarPane: Component<SidebarPaneProps> = (props) => {
         borderColor={THEME.border}
         flexShrink={0}
       >
-        <text fg={THEME.textMuted}>
-          <strong>GATES</strong>
-        </text>
+        <box flexDirection="row" justifyContent="space-between" width="100%">
+          <text fg={THEME.textMuted}>
+            <strong>GATES</strong>
+          </text>
+          <Show when={props.pendingGatesCount > 0}>
+            <text fg={THEME.warning}>
+              <strong>[{props.pendingGatesCount}]</strong>
+            </text>
+          </Show>
+        </box>
         <text fg={props.pendingGatesCount > 0 ? THEME.warning : THEME.textMuted}>
           {props.pendingGatesCount} pending question{props.pendingGatesCount === 1 ? "" : "s"}
         </text>
@@ -112,12 +125,30 @@ export const SidebarPane: Component<SidebarPaneProps> = (props) => {
               <For each={props.tasks}>
                 {(task) => {
                   const st = taskStatusGlyph(task.status);
+                  const isSelected = () => props.activeTaskId === task.task_id;
+                  const gateCount = () => task.pending_questions.length;
                   return (
-                    <box flexDirection="row" gap={1} width="100%">
+                    <box
+                      flexDirection="row"
+                      gap={1}
+                      width="100%"
+                      paddingX={1}
+                      backgroundColor={isSelected() ? THEME.surfaceAlt : THEME.surface}
+                      onMouseDown={() => props.onSelectTask?.(task.task_id)}
+                    >
                       <text fg={st.color}>{st.glyph}</text>
-                      <text fg={THEME.text} wrapMode="none">
-                        {task.goal}
+                      <text
+                        fg={isSelected() ? THEME.accent : THEME.text}
+                        wrapMode="none"
+                        flexGrow={1}
+                      >
+                        {isSelected() ? <strong>{task.goal}</strong> : task.goal}
                       </text>
+                      <Show when={gateCount() > 0}>
+                        <text fg={THEME.warning} flexShrink={0}>
+                          [{gateCount()}?]
+                        </text>
+                      </Show>
                     </box>
                   );
                 }}

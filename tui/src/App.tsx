@@ -2,9 +2,11 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  Match,
   onCleanup,
   onMount,
   Show,
+  Switch,
   type Component,
 } from "solid-js";
 import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
@@ -14,7 +16,14 @@ import {
   useTerminalDimensions,
 } from "@opentui/solid";
 import type { ControlPlaneClient } from "./bridge/client";
-import type { ViewTier } from "./bridge/types";
+import type {
+  DashboardTaskEntry,
+  LedgerEventView,
+  PlanStepItem,
+  SubAgentSummary,
+  TranscriptMessage,
+  ViewTier,
+} from "./bridge/types";
 import {
   SLASH_COMMANDS,
   parseSlashInput,
@@ -33,10 +42,12 @@ import { HeaderBar } from "./components/HeaderBar";
 import { ProgressBanner } from "./components/ProgressBanner";
 import { SidebarPane } from "./components/SidebarPane";
 import { StatusFooter } from "./components/StatusFooter";
-import {
-  copyToClipboardOsc52,
-  TranscriptPane,
-} from "./components/TranscriptPane";
+import { SubAgentPickerModal } from "./components/SubAgentPickerModal";
+import { copyToClipboardOsc52 } from "./components/TranscriptPane";
+import { NewsAiView } from "./views/NewsAiView";
+import { DashboardView } from "./views/DashboardView";
+import { TaskPlannerView } from "./views/TaskPlannerView";
+import { SubAgentView } from "./views/SubAgentView";
 
 export interface AppProps {
   initialState?: Partial<ControlPlaneState>;
@@ -101,6 +112,239 @@ function extractSkillsCatalog(payload: Record<string, unknown>): SkillCatalogEnt
     }
   }
   return out;
+}
+
+function slugifyGoal(goal: string): string {
+  return goal
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+function matchTaskByRoute(
+  tasks: DashboardTaskEntry[],
+  slug: string,
+): DashboardTaskEntry | undefined {
+  const normalized = slug.toLowerCase().trim();
+  if (!normalized) return undefined;
+  let prefixMatch: DashboardTaskEntry | undefined;
+  let goalExactMatch: DashboardTaskEntry | undefined;
+  let goalSubMatch: DashboardTaskEntry | undefined;
+  for (const t of tasks) {
+    const idLower = t.task_id.toLowerCase();
+    if (idLower === normalized) return t;
+    if (!prefixMatch && idLower.startsWith(normalized)) {
+      prefixMatch = t;
+    }
+    const goalSlug = slugifyGoal(t.goal);
+    if (!goalExactMatch && goalSlug === normalized) {
+      goalExactMatch = t;
+    } else if (!goalSubMatch && goalSlug.includes(normalized)) {
+      goalSubMatch = t;
+    }
+  }
+  return prefixMatch ?? goalExactMatch ?? goalSubMatch;
+}
+
+function normalizePlanStepStatus(raw: unknown): PlanStepItem["status"] {
+  const s = typeof raw === "string" ? raw.toLowerCase() : "";
+  if (s === "completed" || s === "done" || s === "passed") return "completed";
+  if (s === "running" || s === "in_progress" || s === "active") return "running";
+  if (s === "failed" || s === "error") return "failed";
+  return "pending";
+}
+
+function normalizeSubAgentStatus(raw: unknown): SubAgentSummary["status"] {
+  const s = typeof raw === "string" ? raw.toLowerCase() : "";
+  if (s === "completed" || s === "done" || s === "passed") return "completed";
+  if (s === "running" || s === "in_progress" || s === "active") return "running";
+  if (s === "waiting" || s === "awaiting" || s === "pending") return "waiting";
+  if (s === "failed" || s === "error") return "failed";
+  return "idle";
+}
+
+function extractPlanStepsFromLedger(events: LedgerEventView[]): PlanStepItem[] {
+  const stepsByIndex = new Map<number, PlanStepItem>();
+  for (const ev of events) {
+    const payload = ev.payload ?? {};
+    if (ev.event_type === "PLAN_COMPILED" && Array.isArray(payload.steps)) {
+      payload.steps.forEach((rawStep, idx) => {
+        if (typeof rawStep === "string") {
+          stepsByIndex.set(idx, {
+            index: idx,
+            title: rawStep,
+            status: "pending",
+          });
+        } else if (rawStep && typeof rawStep === "object") {
+          const rec = rawStep as Record<string, unknown>;
+          const stepIndex = typeof rec.index === "number" ? rec.index : idx;
+          const title =
+            typeof rec.title === "string"
+              ? rec.title
+              : typeof rec.description === "string"
+                ? rec.description
+                : typeof rec.goal === "string"
+                  ? rec.goal
+                  : `Step ${stepIndex + 1}`;
+          stepsByIndex.set(stepIndex, {
+            index: stepIndex,
+            title,
+            status: normalizePlanStepStatus(rec.status),
+            agentRole:
+              typeof rec.agent_role === "string"
+                ? rec.agent_role
+                : typeof rec.role === "string"
+                  ? rec.role
+                  : undefined,
+          });
+        }
+      });
+    } else if (typeof payload.step_index === "number") {
+      const idx = payload.step_index;
+      const existing = stepsByIndex.get(idx) ?? {
+        index: idx,
+        title:
+          typeof payload.step_title === "string"
+            ? payload.step_title
+            : `Step ${idx + 1}`,
+        status: "pending" as const,
+      };
+      if (ev.event_type.includes("COMPLETED") || ev.event_type === "MUTATION_COMMITTED") {
+        existing.status = "completed";
+      } else if (ev.event_type.includes("FAILED") || ev.event_type === "EXECUTION_FAILED") {
+        existing.status = "failed";
+      } else if (ev.event_type.includes("STARTED") || ev.event_type.includes("DISPATCH")) {
+        existing.status = "running";
+      }
+      if (ev.agent_role) {
+        existing.agentRole = ev.agent_role;
+      }
+      stepsByIndex.set(idx, existing);
+    }
+  }
+  return Array.from(stepsByIndex.values()).sort((a, b) => a.index - b.index);
+}
+
+function extractSubAgentsFromLedger(
+  events: LedgerEventView[],
+  task: DashboardTaskEntry | null,
+): SubAgentSummary[] {
+  const byId = new Map<string, SubAgentSummary>();
+
+  for (const ev of events) {
+    const payload = ev.payload ?? {};
+    const rawId =
+      typeof payload.sub_agent_id === "string"
+        ? payload.sub_agent_id
+        : typeof payload.agent_id === "string"
+          ? payload.agent_id
+          : typeof payload.target_id === "string"
+            ? payload.target_id
+            : ev.agent_role && ev.agent_role !== "planner" && ev.agent_role !== "news_ai"
+              ? ev.agent_role
+              : null;
+
+    if (!rawId) continue;
+
+    const existing = byId.get(rawId) ?? {
+      id: rawId,
+      role:
+        ev.agent_role ??
+        (typeof payload.to_role === "string" ? payload.to_role : rawId),
+      status: "idle" as const,
+      summary: "",
+      stepsCompleted: 0,
+      totalSteps: 1,
+      toolCalls: [],
+      lastUpdated: ev.recorded_at,
+    };
+
+    existing.lastUpdated = ev.recorded_at;
+    if (typeof payload.summary === "string") {
+      existing.summary = payload.summary;
+    } else if (typeof payload.detail === "string") {
+      existing.summary = payload.detail;
+    } else if (typeof payload.message === "string") {
+      existing.summary = payload.message;
+    } else if (!existing.summary) {
+      existing.summary = ev.event_type;
+    }
+
+    if (typeof payload.status === "string") {
+      existing.status = normalizeSubAgentStatus(payload.status);
+    } else if (ev.event_type.includes("FAILED")) {
+      existing.status = "failed";
+    } else if (ev.event_type.includes("AWAITING")) {
+      existing.status = "waiting";
+    } else if (ev.event_type.includes("COMPLETED") || ev.event_type === "MUTATION_COMMITTED") {
+      existing.status = "completed";
+      existing.stepsCompleted = Math.max(existing.stepsCompleted, 1);
+    } else if (ev.event_type.includes("DISPATCH") || ev.event_type.includes("STARTED")) {
+      existing.status = "running";
+    }
+
+    if (typeof payload.tool_name === "string") {
+      if (!existing.toolCalls) {
+        existing.toolCalls = [];
+      }
+      existing.toolCalls.push({
+        id: `tc-${ev.sequence_id ?? ev.recorded_at}-${rawId}`,
+        tool_name: payload.tool_name,
+        status: ev.event_type.includes("FAILED") ? "error" : "success",
+        summary: existing.summary,
+        collapsed: true,
+      });
+    }
+
+    byId.set(rawId, existing);
+  }
+
+  if (byId.size === 0 && task && task.sub_agent_count > 0) {
+    for (let i = 0; i < task.sub_agent_count; i++) {
+      const id = `sub-agent-${i + 1}`;
+      byId.set(id, {
+        id,
+        role: `worker-${i + 1}`,
+        status: task.status === "completed" ? "completed" : "running",
+        summary: `Assigned to ${task.goal}`,
+        stepsCompleted: task.status === "completed" ? 1 : 0,
+        totalSteps: 1,
+        lastUpdated: task.updated_at ?? undefined,
+      });
+    }
+  }
+
+  return Array.from(byId.values());
+}
+
+function extractTaskMessages(events: LedgerEventView[]): TranscriptMessage[] {
+  return events.map((ev, idx) => {
+    const payload = ev.payload ?? {};
+    const text =
+      typeof payload.summary === "string"
+        ? payload.summary
+        : typeof payload.message === "string"
+          ? payload.message
+          : typeof payload.detail === "string"
+            ? payload.detail
+            : typeof payload.goal === "string"
+              ? payload.goal
+              : JSON.stringify(payload);
+    const roleLower = (ev.agent_role ?? "").toLowerCase();
+    const role: TranscriptMessage["role"] =
+      roleLower === "planner"
+        ? "planner"
+        : roleLower && roleLower !== "news_ai" && roleLower !== "system"
+          ? "sub_agent"
+          : "system";
+    return {
+      id: `task-ev-${ev.sequence_id ?? idx}`,
+      role,
+      author: ev.agent_role ?? "Planner",
+      content: `[${ev.event_type}] ${text}`,
+      timestamp: ev.recorded_at,
+    };
+  });
 }
 
 function formatHelpMessage(): string {
@@ -256,6 +500,113 @@ export const App: Component<AppProps> = (props) => {
     () => breakpoint() !== "compact" && state.sidebarVisible,
   );
   const sidebarWidth = createMemo(() => (breakpoint() === "wide" ? 36 : 28));
+
+  let dashboardReqId = 0;
+  let taskLedgerReqId = 0;
+  let pendingSessionPromise: Promise<string> | null = null;
+
+  const activeTask = createMemo<DashboardTaskEntry | null>(
+    () => state.tasks.find((t) => t.task_id === state.activeTaskId) ?? null,
+  );
+  const activeTaskLedger = createMemo<LedgerEventView[]>(() =>
+    state.activeTaskId ? state.taskLedgers[state.activeTaskId] ?? [] : [],
+  );
+  const activePlanSteps = createMemo<PlanStepItem[]>(() =>
+    extractPlanStepsFromLedger(activeTaskLedger()),
+  );
+  const activeSubAgents = createMemo<SubAgentSummary[]>(() => {
+    if (
+      state.activeModal !== "sub_agent_picker" &&
+      state.viewTier !== "task" &&
+      state.viewTier !== "sub_agent"
+    ) {
+      return [];
+    }
+    return extractSubAgentsFromLedger(activeTaskLedger(), activeTask());
+  });
+  const activeSubAgent = createMemo<SubAgentSummary | null>(
+    () => activeSubAgents().find((sa) => sa.id === state.activeSubAgentId) ?? null,
+  );
+  const activeTaskMessages = createMemo<TranscriptMessage[]>(() =>
+    extractTaskMessages(activeTaskLedger()),
+  );
+  const activeSubAgentMessages = createMemo<TranscriptMessage[]>(() => {
+    const sa = activeSubAgent();
+    if (!sa) return [];
+    const target = sa.id.toLowerCase();
+    const role = sa.role.toLowerCase();
+    return activeTaskMessages().filter(
+      (msg) =>
+        msg.author.toLowerCase() === target ||
+        msg.author.toLowerCase() === role ||
+        msg.content.toLowerCase().includes(target),
+    );
+  });
+
+  const refreshDashboard = async () => {
+    if (!props.client) return;
+    const reqId = ++dashboardReqId;
+    try {
+      const dashboard = await props.client.getDashboard();
+      if (reqId !== dashboardReqId) return;
+      if (Array.isArray(dashboard.tasks)) {
+        setState("tasks", dashboard.tasks);
+      }
+      if (typeof dashboard.pending_gates_count === "number") {
+        setState("status", "pending_gates_count", dashboard.pending_gates_count);
+      } else if (typeof dashboard.open_gates_count === "number") {
+        setState("status", "pending_gates_count", dashboard.open_gates_count);
+      }
+      if (typeof dashboard.active_tasks_count === "number") {
+        setState("status", "active_tasks_count", dashboard.active_tasks_count);
+      }
+    } catch {
+      if (reqId === dashboardReqId) {
+        setState("statusMessage", "Failed to refresh dashboard");
+      }
+    }
+  };
+
+  const openTask = async (taskId: string) => {
+    store.selectTask(taskId);
+    setState("statusMessage", `Opened task ${taskId.slice(0, 8)}`);
+    if (!props.client) return;
+    const reqId = ++taskLedgerReqId;
+    try {
+      const events = await props.client.getTaskLedger(taskId);
+      if (reqId !== taskLedgerReqId) return;
+      if (Array.isArray(events)) {
+        store.setTaskLedger(taskId, events);
+      }
+    } catch (err) {
+      if (reqId !== taskLedgerReqId) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      setState("statusMessage", `Failed to load ledger for ${taskId.slice(0, 8)}: ${msg}`);
+    }
+  };
+
+  const handleResolveGate = async (
+    taskId: string,
+    approved: boolean,
+    note: string,
+  ) => {
+    if (!props.client) {
+      setState("statusMessage", "Offline mode: cannot resolve gate");
+      throw new Error("Offline mode: cannot resolve gate");
+    }
+    try {
+      await props.client.clearTaskGate(taskId, approved, note);
+      setState(
+        "statusMessage",
+        `${approved ? "Approved" : "Rejected"} gate for ${taskId.slice(0, 8)}`,
+      );
+      await refreshDashboard();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setState("statusMessage", `Gate error: ${msg}`);
+      throw err;
+    }
+  };
 
   // Sync terminal selection to clipboard via OSC-52.
   useSelectionHandler((selection) => {
@@ -486,9 +837,12 @@ export const App: Component<AppProps> = (props) => {
       case "/dashboard":
         store.setViewTier("dashboard");
         setState("statusMessage", "Switched to Dashboard");
+        void refreshDashboard();
         return;
       case "/news":
         store.setViewTier("news_ai");
+        setState("status", "active_agent", "News AI");
+        setState("sessionTitle", "News AI");
         setState("statusMessage", "Switched to News AI");
         return;
       case "/model":
@@ -500,8 +854,12 @@ export const App: Component<AppProps> = (props) => {
         setState("statusMessage", "Settings opened");
         return;
       case "/sub_agent":
-        store.setActiveModal("sub_agent_picker");
-        setState("statusMessage", "Sub-agent picker opened");
+        if (activeSubAgents().length > 0 || state.activeTaskId || state.tasks.some((t) => t.sub_agent_count > 0)) {
+          store.setActiveModal("sub_agent_picker");
+          setState("statusMessage", "Sub-agent picker opened");
+        } else {
+          setState("statusMessage", "No active task with sub-agents. Select a task first.");
+        }
         return;
       case "/clear":
         setState("messages", []);
@@ -580,11 +938,13 @@ export const App: Component<AppProps> = (props) => {
         }
         return;
       case "/task":
-        store.setViewTier("task");
-        setState(
-          "statusMessage",
-          args[0] ? `Switched to task ${args[0]}` : "Switched to task view",
-        );
+        if (args[0]) {
+          const matched = matchTaskByRoute(state.tasks, args[0]);
+          await openTask(matched ? matched.task_id : args[0]);
+        } else {
+          store.setViewTier("task");
+          setState("statusMessage", "Switched to task view");
+        }
         return;
       default:
         if (cmd.actionType === "cli_dispatch") {
@@ -682,13 +1042,16 @@ export const App: Component<AppProps> = (props) => {
       }
       if (parsed.isTaskRoute) {
         const taskSlug = parsed.command.slice(1);
-        store.setViewTier("task");
-        setState("statusMessage", `Switched to task: ${taskSlug}`);
+        const matched = matchTaskByRoute(state.tasks, taskSlug);
+        const targetId = matched ? matched.task_id : taskSlug;
+        await openTask(targetId);
         store.appendMessage({
           id: nextId("task-route"),
           role: "system",
           author: "ROUTER",
-          content: `Routed to task view: ${taskSlug}`,
+          content: matched
+            ? `Routed to task: ${matched.goal} (${matched.task_id.slice(0, 8)})`
+            : `Routed to task view: ${taskSlug}`,
           timestamp: nowTimestamp(),
         });
         return;
@@ -708,12 +1071,58 @@ export const App: Component<AppProps> = (props) => {
       return;
     }
 
+    // Tier 2 (/task) & Tier 3 (/sub_agent) direct chat routes via task correction.
+    if (
+      (state.viewTier === "task" || state.viewTier === "sub_agent") &&
+      state.activeTaskId
+    ) {
+      const targetTaskId = state.activeTaskId;
+      const correction =
+        state.viewTier === "sub_agent" && state.activeSubAgentId
+          ? `[sub_agent:${state.activeSubAgentId}] ${trimmed}`
+          : trimmed;
+      try {
+        setState("statusMessage", "Sending task instruction...");
+        await props.client.recordTaskCorrection(targetTaskId, correction);
+        const events = await props.client.getTaskLedger(targetTaskId);
+        if (Array.isArray(events)) {
+          store.setTaskLedger(targetTaskId, events);
+        }
+        store.appendMessage({
+          id: nextId("planner-ack"),
+          role: state.viewTier === "sub_agent" ? "sub_agent" : "planner",
+          author:
+            state.viewTier === "sub_agent" && state.activeSubAgentId
+              ? state.activeSubAgentId
+              : "Planner",
+          content: `Instruction recorded for ${targetTaskId.slice(0, 8)}.`,
+          timestamp: nowTimestamp(),
+        });
+        setState("statusMessage", "Instruction recorded");
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setState("statusMessage", `Correction error: ${msg}`);
+      }
+      return;
+    }
+
     try {
       let sid = state.sessionId;
       if (!sid) {
-        const created = await props.client.createSession(state.sessionTitle);
-        sid = created.session_id;
-        setState("sessionId", sid);
+        if (!pendingSessionPromise) {
+          const client = props.client;
+          const title = state.sessionTitle;
+          pendingSessionPromise = client
+            .createSession(title)
+            .then((created) => {
+              setState("sessionId", created.session_id);
+              return created.session_id;
+            })
+            .finally(() => {
+              pendingSessionPromise = null;
+            });
+        }
+        sid = await pendingSessionPromise;
       }
       setState("statusMessage", "Sending turn...");
       const res = await props.client.sendTurn(sid, trimmed);
@@ -745,6 +1154,12 @@ export const App: Component<AppProps> = (props) => {
 
   const handleSelectTier = (tier: ViewTier) => {
     store.setViewTier(tier);
+    if (tier === "news_ai") {
+      setState("status", "active_agent", "News AI");
+      setState("sessionTitle", "News AI");
+    } else if (tier === "dashboard") {
+      void refreshDashboard();
+    }
     setState("statusMessage", `View: ${tier}`);
   };
 
@@ -770,28 +1185,107 @@ export const App: Component<AppProps> = (props) => {
         breakpoint={breakpoint()}
       />
 
-      {/* Middle Multi-Pane Region: Transcript (8–9) + optional SidebarPane */}
+      {/* Middle Multi-Pane Region: Four-Tier Control-Plane Router + optional SidebarPane */}
       <box flexDirection="row" flexGrow={1} width="100%" overflow="hidden">
         <box flexDirection="column" flexGrow={1} height="100%" overflow="hidden">
-          <TranscriptPane
-            messages={state.messages}
-            stickyFollow={state.autoFollow}
-            onToggleStickyFollow={() => setState("autoFollow", (prev) => !prev)}
-            onCopyText={() => setState("statusMessage", "Copied message (OSC-52)")}
-            focused={state.focusedPane === "transcript"}
-            scrollBoxRef={(el) => {
-              scrollBoxEl = el;
-            }}
-          />
+          <Switch>
+            <Match when={state.viewTier === "news_ai"}>
+              <NewsAiView
+                messages={state.messages}
+                tasks={state.tasks}
+                pendingGatesCount={state.status.pending_gates_count}
+                onOpenDashboard={() => handleSelectTier("dashboard")}
+                onSelectTask={(taskId) => void openTask(taskId)}
+                focused={
+                  state.focusedPane === "transcript" &&
+                  state.activeModal === "none"
+                }
+                autoFollow={state.autoFollow}
+                onCopyMessage={() => setState("statusMessage", "Copied message (OSC-52)")}
+                scrollBoxRef={(el) => {
+                  scrollBoxEl = el;
+                }}
+              />
+            </Match>
+            <Match when={state.viewTier === "dashboard"}>
+              <DashboardView
+                tasks={state.tasks}
+                selectedTaskId={state.activeTaskId}
+                onSelectTask={(taskId) => setState("activeTaskId", taskId)}
+                onOpenTaskPlanner={(taskId) => void openTask(taskId)}
+                onResolveGate={handleResolveGate}
+                onRefresh={() => void refreshDashboard()}
+                focused={
+                  state.focusedPane === "transcript" &&
+                  state.activeModal === "none"
+                }
+                scrollBoxRef={(el) => {
+                  scrollBoxEl = el;
+                }}
+              />
+            </Match>
+            <Match when={state.viewTier === "task"}>
+              <TaskPlannerView
+                task={activeTask()}
+                planSteps={activePlanSteps()}
+                subAgents={activeSubAgents()}
+                messages={activeTaskMessages()}
+                onOpenSubAgentPicker={() => {
+                  store.setActiveModal("sub_agent_picker");
+                  setState("statusMessage", "Sub-agent picker opened");
+                }}
+                onSelectSubAgent={(subAgentId) => {
+                  store.selectSubAgent(subAgentId);
+                  setState("statusMessage", `Switched to sub-agent ${subAgentId}`);
+                }}
+                onBackToDashboard={() => handleSelectTier("dashboard")}
+                focused={
+                  state.focusedPane === "transcript" &&
+                  state.activeModal === "none"
+                }
+                scrollBoxRef={(el) => {
+                  scrollBoxEl = el;
+                }}
+              />
+            </Match>
+            <Match when={state.viewTier === "sub_agent"}>
+              <SubAgentView
+                task={activeTask()}
+                subAgent={activeSubAgent()}
+                messages={activeSubAgentMessages()}
+                onBackToPlanner={() => {
+                  if (state.activeTaskId) {
+                    store.selectTask(state.activeTaskId);
+                  } else {
+                    store.setViewTier("task");
+                  }
+                  setState("statusMessage", "Returned to Task Planner");
+                }}
+                onSwitchSubAgent={() => {
+                  store.setActiveModal("sub_agent_picker");
+                  setState("statusMessage", "Sub-agent picker opened");
+                }}
+                focused={
+                  state.focusedPane === "transcript" &&
+                  state.activeModal === "none"
+                }
+                scrollBoxRef={(el) => {
+                  scrollBoxEl = el;
+                }}
+              />
+            </Match>
+          </Switch>
         </box>
 
         <Show when={showSidebar()}>
           <SidebarPane
             width={sidebarWidth()}
             activeTier={state.viewTier}
+            activeTaskId={state.activeTaskId}
             tasks={state.tasks}
             pendingGatesCount={state.status.pending_gates_count}
             onSelectTier={handleSelectTier}
+            onSelectTask={(taskId) => void openTask(taskId)}
           />
         </Show>
       </box>
@@ -839,6 +1333,19 @@ export const App: Component<AppProps> = (props) => {
       <CommandPaletteModal
         visible={state.activeModal === "palette"}
         onExecute={handlePaletteExecute}
+        onClose={() => store.setActiveModal("none")}
+      />
+
+      {/* /sub_agent Interactive Sub-Agent Picker */}
+      <SubAgentPickerModal
+        visible={state.activeModal === "sub_agent_picker"}
+        taskLabel={activeTask()?.goal ?? state.sessionTitle}
+        subAgents={activeSubAgents()}
+        onSelect={(subAgent) => {
+          store.setActiveModal("none");
+          store.selectSubAgent(subAgent.id);
+          setState("statusMessage", `Switched to sub-agent ${subAgent.role}`);
+        }}
         onClose={() => store.setActiveModal("none")}
       />
     </box>

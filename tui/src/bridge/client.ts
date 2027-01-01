@@ -7,6 +7,9 @@ import type {
   ControlPlaneStatus,
   ControlPlaneWsFrame,
   DashboardSummaryResponse,
+  LedgerEventView,
+  OpenGateView,
+  TaskStatusResponse,
 } from "./types.ts";
 
 export interface ControlPlaneClientOptions {
@@ -156,6 +159,55 @@ export class ControlPlaneClient {
 
   getDashboard(): Promise<DashboardSummaryResponse> {
     return this.requestJson<DashboardSummaryResponse>("/control-plane/dashboard");
+  }
+
+  getTaskStatus(correlationId: string): Promise<TaskStatusResponse> {
+    return this.requestJson<TaskStatusResponse>(
+      `/tasks/${encodeURIComponent(correlationId)}`,
+    );
+  }
+
+  getTaskLedger(correlationId: string): Promise<LedgerEventView[]> {
+    return this.requestJson<LedgerEventView[]>(
+      `/ledger/${encodeURIComponent(correlationId)}`,
+    );
+  }
+
+  listOpenGates(limit?: number): Promise<OpenGateView[]> {
+    return this.requestJson<OpenGateView[]>("/gates", {
+      query: limit !== undefined ? { limit } : undefined,
+    });
+  }
+
+  clearTaskGate(
+    correlationId: string,
+    approved: boolean,
+    note?: string,
+  ): Promise<TaskStatusResponse> {
+    return this.requestJson<TaskStatusResponse>(
+      `/tasks/${encodeURIComponent(correlationId)}/gate`,
+      {
+        method: "POST",
+        body: {
+          approved,
+          note: note ?? "",
+          approver: { kind: "operator", id: "tui-user" },
+        },
+      },
+    );
+  }
+
+  recordTaskCorrection(
+    correlationId: string,
+    correction: string,
+  ): Promise<{ status: string }> {
+    return this.requestJson<{ status: string }>(
+      `/tasks/${encodeURIComponent(correlationId)}/correction`,
+      {
+        method: "POST",
+        body: { correction },
+      },
+    );
   }
 
   listSessions(): Promise<ChatSessionSummary[]> {

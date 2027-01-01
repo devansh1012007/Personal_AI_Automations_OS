@@ -71,7 +71,7 @@ function roleStyle(role: TranscriptMessage["role"]): { color: string } {
  * ToolCardView renders Chrome Element (9):
  * Expandable/collapsible tool execution card inside assistant/agent turns.
  */
-const ToolCardView: Component<{ card: ToolExecutionCard }> = (props) => {
+export const ToolCardView: Component<{ card: ToolExecutionCard }> = (props) => {
   const [expanded, setExpanded] = createSignal(!(props.card.collapsed ?? true));
   const badge = createMemo(() => toolStatusBadge(props.card.status));
   const durationLabel = createMemo(() =>
