@@ -157,13 +157,19 @@ def _validate_cli_argv(argv: list[str]) -> str | None:
     if not argv:
         return "argv must not be empty"
     for token in argv:
-        if token in _CLI_BLOCKED_FLAGS:
-            return f"interactive flag {token!r} is not allowed via /cli/dispatch"
+        stripped = token.strip()
+        flag_name = stripped.split("=", 1)[0]
+        if flag_name in _CLI_BLOCKED_FLAGS:
+            return f"interactive flag {flag_name!r} is not allowed via /cli/dispatch"
     first = argv[0].strip()
+    if first.startswith("-"):
+        return f"flags before subcommands ({first!r}) are not allowed via /cli/dispatch"
     if first in _CLI_BLOCKED_COMMANDS:
         return f"interactive command {first!r} is not allowed via /cli/dispatch"
-    if len(argv) >= 2 and first == "mcp" and argv[1].strip() == "serve":
-        return "interactive command 'mcp serve' is not allowed via /cli/dispatch"
+    if first == "mcp":
+        for token in argv[1:]:
+            if token.strip() == "serve":
+                return "interactive command 'mcp serve' is not allowed via /cli/dispatch"
     return None
 
 
@@ -208,12 +214,18 @@ def _serialize_ledger_event(event: Any) -> dict[str, Any]:
     }
 
 
-def _scan_workspace_files(repo_root: Path, query: str, limit: int) -> WorkspaceFilesResponse:
+def _scan_workspace_files(
+    repo_root: Path,
+    query: str,
+    limit: int,
+    max_visited: int = 10_000,
+) -> WorkspaceFilesResponse:
     """List files/dirs inside ``repo_root`` skipping noisy build/VCS dirs."""
     resolved_root = repo_root.resolve()
     needle = query.strip().lower()
     entries: list[WorkspaceFileEntry] = []
     truncated = False
+    visited = 0
 
     for current_dir, dirnames, filenames in os.walk(resolved_root):
         dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
@@ -223,6 +235,14 @@ def _scan_workspace_files(repo_root: Path, query: str, limit: int) -> WorkspaceF
             continue
 
         for name in dirnames:
+            visited += 1
+            if visited > max_visited:
+                return WorkspaceFilesResponse(
+                    root=str(resolved_root),
+                    query=query,
+                    entries=entries,
+                    truncated=True,
+                )
             full = (rel_dir / name).resolve()
             if not full.is_relative_to(resolved_root):
                 continue
@@ -240,6 +260,14 @@ def _scan_workspace_files(repo_root: Path, query: str, limit: int) -> WorkspaceF
                 )
 
         for name in sorted(filenames):
+            visited += 1
+            if visited > max_visited:
+                return WorkspaceFilesResponse(
+                    root=str(resolved_root),
+                    query=query,
+                    entries=entries,
+                    truncated=True,
+                )
             full = (rel_dir / name).resolve()
             if not full.is_relative_to(resolved_root):
                 continue
@@ -320,6 +348,33 @@ def _parse_session_uuid(value: str) -> uuid.UUID:
         raise HTTPException(status_code=400, detail="invalid session id") from exc
 
 
+def _refresh_runtime_settings(runtime: Any) -> None:
+    """Reload ``runtime.settings`` from environment/dotenv after a persisted mutation."""
+    from paa.config import get_settings
+
+    with contextlib.suppress(Exception):
+        runtime.settings = get_settings()
+
+
+def _apply_in_memory_settings(runtime: Any, updates: dict[str, Any]) -> None:
+    """Validate and apply dotted setting updates onto ``runtime.settings`` in memory."""
+    current = runtime.settings
+    data = current.model_dump(exclude_unset=True)
+    for dotted_key, value in updates.items():
+        parts = dotted_key.split(".")
+        cursor: dict[str, Any] = data
+        for part in parts[:-1]:
+            nested = cursor.get(part)
+            if not isinstance(nested, dict):
+                nested = {}
+                cursor[part] = nested
+            cursor = nested
+        cursor[parts[-1]] = value
+    updated = type(current).model_validate(data)
+    with contextlib.suppress(Exception):
+        runtime.settings = updated
+
+
 def _build_chat_service(runtime: Any) -> ChatService:
     from fastapi import HTTPException
 
@@ -348,6 +403,10 @@ def create_control_plane_router(
     def _get_session_lock(session_id: str) -> asyncio.Lock:
         lock = session_locks.get(session_id)
         if lock is None:
+            if len(session_locks) > 256:
+                stale = [k for k, v in session_locks.items() if not v.locked()]
+                for k in stale:
+                    session_locks.pop(k, None)
             lock = asyncio.Lock()
             session_locks[session_id] = lock
         return lock
@@ -524,6 +583,10 @@ def create_control_plane_router(
     async def run_chat_turn(session_id: str, body: ChatTurnRequest) -> ChatTurnResponse:
         runtime = app_state_getter()
         sid = _parse_session_uuid(session_id)
+        from paa.chat.session import session_record
+
+        if await session_record(runtime.ledger, sid) is None:
+            raise HTTPException(status_code=404, detail="no such chat session")
         svc = _build_chat_service(runtime)
         lock = _get_session_lock(str(sid))
         async with lock:
@@ -567,6 +630,7 @@ def create_control_plane_router(
             "paa.cli.main",
             *body.argv,
             cwd=str(repo_root),
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -606,7 +670,7 @@ def create_control_plane_router(
         runtime = app_state_getter()
         repo_root = _resolve_repo_root(runtime)
         clamped = max(1, min(limit, 200))
-        return _scan_workspace_files(repo_root, q, clamped)
+        return await asyncio.to_thread(_scan_workspace_files, repo_root, q, clamped)
 
     @router.get(
         "/skills/catalog",
@@ -663,7 +727,28 @@ def create_control_plane_router(
         dependencies=auth_deps,
     )
     async def settings_apply(body: SettingsPatchRequest) -> SettingsPatchApplyResponse:
-        return apply_settings_patch(body.updates, persist=body.persist)
+        runtime = app_state_getter()
+        if not body.persist:
+            preview = preview_settings_patch(body.updates, settings=runtime.settings)
+            if not preview.valid:
+                return SettingsPatchApplyResponse(
+                    applied=[],
+                    persisted=False,
+                    requires_restart=[],
+                    errors=preview.errors,
+                )
+            if body.updates:
+                _apply_in_memory_settings(runtime, body.updates)
+            return SettingsPatchApplyResponse(
+                applied=[diff.name for diff in preview.diffs],
+                persisted=False,
+                requires_restart=preview.requires_restart,
+                errors={},
+            )
+        result = apply_settings_patch(body.updates, persist=True)
+        if not result.errors and result.persisted:
+            _refresh_runtime_settings(runtime)
+        return result
 
     @router.delete(
         "/settings/{field_name}",
@@ -671,10 +756,14 @@ def create_control_plane_router(
         dependencies=auth_deps,
     )
     async def settings_reset(field_name: str) -> SettingsResetResponse:
+        runtime = app_state_getter()
         try:
             removed = reset_setting_key(field_name)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _refresh_runtime_settings(runtime)
         return SettingsResetResponse(field_name=field_name, reset=removed)
 
     # -- provider CRUD & live model discovery routes ----------------------
@@ -696,9 +785,11 @@ def create_control_plane_router(
     async def providers_upsert(body: ProviderUpsertRequest) -> ProviderSummary:
         runtime = app_state_getter()
         try:
-            return upsert_provider(body, settings=runtime.settings)
+            summary = upsert_provider(body, settings=runtime.settings)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _refresh_runtime_settings(runtime)
+        return summary
 
     @router.delete(
         "/providers/{provider_id}",
@@ -711,6 +802,7 @@ def create_control_plane_router(
             removed = remove_provider(provider_id, settings=runtime.settings)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _refresh_runtime_settings(runtime)
         return ProviderRemoveResponse(provider_id=provider_id, removed=removed)
 
     @router.post(
@@ -730,30 +822,38 @@ def create_control_plane_router(
     async def providers_select_model(body: SelectModelRequest) -> SelectModelResponse:
         runtime = app_state_getter()
         try:
-            return select_active_model(body, settings=runtime.settings)
+            selected = select_active_model(body, settings=runtime.settings)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _refresh_runtime_settings(runtime)
+        return selected
 
     # -- websocket control-plane stream -----------------------------------
 
     async def ws_control_plane(websocket: WebSocket) -> None:
         expected_token = getattr(websocket.app.state, "api_token", None)
-        if expected_token:
-            supplied = _extract_ws_bearer_token(websocket)
-            expected_bytes = str(expected_token).encode("utf-8")
-            if not hmac.compare_digest(supplied.encode("utf-8"), expected_bytes):
-                await websocket.close(code=_WS_UNAUTHORIZED_CODE, reason="unauthorized")
-                return
+        if not expected_token:
+            await websocket.close(code=_WS_UNAUTHORIZED_CODE, reason="unauthorized")
+            return
+        supplied = _extract_ws_bearer_token(websocket)
+        expected_bytes = str(expected_token).encode("utf-8")
+        if not hmac.compare_digest(supplied.encode("utf-8"), expected_bytes):
+            await websocket.close(code=_WS_UNAUTHORIZED_CODE, reason="unauthorized")
+            return
 
         await websocket.accept()
         runtime = app_state_getter()
         ledger = runtime.ledger
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=_WS_QUEUE_MAXSIZE)
+        last_sent_seq = 0
+        dropped_count = 0
 
         def _enqueue(message: dict[str, Any]) -> None:
+            nonlocal dropped_count
             if queue.full():
                 with contextlib.suppress(asyncio.QueueEmpty):
                     queue.get_nowait()
+                    dropped_count += 1
             with contextlib.suppress(asyncio.QueueFull):
                 queue.put_nowait(message)
 
@@ -766,8 +866,18 @@ def create_control_plane_router(
             add_listener(_on_ledger_event)
 
         async def _send_loop() -> None:
+            nonlocal last_sent_seq, dropped_count
             while True:
+                if dropped_count > 0:
+                    gap = dropped_count
+                    dropped_count = 0
+                    await websocket.send_json({"type": "stream.gap", "dropped": gap})
                 payload = await queue.get()
+                seq = payload.get("sequence_id") if payload.get("type") == "ledger.event" else None
+                if isinstance(seq, int) and seq <= last_sent_seq:
+                    continue
+                if isinstance(seq, int):
+                    last_sent_seq = seq
                 await websocket.send_json(payload)
 
         async def _recv_loop() -> None:
@@ -792,7 +902,11 @@ def create_control_plane_router(
                 events_after = getattr(ledger, "events_after", None)
                 if callable(events_after):
                     for event in await events_after(since_seq):
-                        await websocket.send_json(_serialize_ledger_event(event))
+                        serialized = _serialize_ledger_event(event)
+                        seq = serialized.get("sequence_id")
+                        if isinstance(seq, int) and seq > last_sent_seq:
+                            last_sent_seq = seq
+                        await websocket.send_json(serialized)
 
             sender_task = asyncio.create_task(_send_loop())
             receiver_task = asyncio.create_task(_recv_loop())

@@ -24,7 +24,6 @@ from typing import Any, Literal
 import httpx
 from pydantic import BaseModel, Field
 
-import paa.config as paa_config
 from paa.config import (
     CHAT_MODEL_ENV_KEY,
     Settings,
@@ -34,6 +33,7 @@ from paa.config import (
     resolve_chat_model,
     resolved_env_or_dotenv,
     set_env_key,
+    unset_env_key,
 )
 from paa.models.base import ModelTier
 from paa.models.ollama_provider import OllamaProvider
@@ -288,52 +288,6 @@ def _write_custom_providers(path: Path, records: dict[str, dict[str, Any]]) -> N
         with contextlib.suppress(FileNotFoundError):
             tmp.unlink()
 
-
-def _unset_env_key(path: Path, key: str) -> bool:
-    """Remove ``KEY=...`` from ``path`` atomically, preferring ``config.unset_env_key``."""
-    config_unset = getattr(paa_config, "unset_env_key", None)
-    if callable(config_unset):
-        result = config_unset(path, key)
-        return bool(result)
-    if not path.is_file():
-        return False
-    body = path.read_text(encoding="utf-8")
-    out: list[str] = []
-    removed = False
-    for existing in body.splitlines():
-        stripped = existing.strip()
-        if (
-            stripped
-            and not stripped.startswith("#")
-            and stripped.split("=", 1)[0].strip() == key
-        ):
-            removed = True
-            continue
-        out.append(existing)
-    if not removed:
-        return False
-    text = "\n".join(out)
-    if text and not text.endswith("\n"):
-        text += "\n"
-    mode = stat.S_IMODE(path.stat().st_mode)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
-    )
-    tmp = Path(tmp_name)
-    try:
-        os.chmod(tmp, mode)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
-            fd = -1
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(tmp, path)
-    finally:
-        if fd >= 0:
-            os.close(fd)
-        with contextlib.suppress(FileNotFoundError):
-            tmp.unlink()
-    return True
 
 
 def _resolve_active(
@@ -613,12 +567,12 @@ def remove_provider(
             removed = True
             env_var = entry.get("env_var")
             if isinstance(env_var, str) and env_var:
-                _unset_env_key(target_env, env_var)
+                unset_env_key(target_env, env_var)
 
     spec = builtins.get(slug)
     if spec is not None:
         for key in spec.api_key_env:
-            if _unset_env_key(target_env, key):
+            if unset_env_key(target_env, key):
                 removed = True
 
     reset_dotenv_cache()

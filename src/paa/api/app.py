@@ -515,13 +515,7 @@ def create_app(runtime: Runtime) -> FastAPI:
             raise HTTPException(status_code=404, detail="no such task")
     _register_chat_task_routes(app, runtime, _auth, _require_task_lineage)
 
-    from paa.api.control_plane import create_control_plane_router
-
-    app.include_router(
-        create_control_plane_router(lambda: runtime, Depends(_require_bearer_token))
-    )
-
-    return _register_inbox_routes(_register_hierarchy_routes(app, runtime, _auth), runtime, _auth)
+    return _mount_all_routes(app, runtime, _auth)
 
 
 # ---------------------------------------------------------------------------
@@ -901,3 +895,12 @@ def _register_chat_task_routes(
         return TaskMessageResponse(
             correlation_id=str(cid), target=body.target, recorded=True
         )
+
+
+def _mount_all_routes(app: FastAPI, runtime: Runtime, auth: list[Any]) -> FastAPI:
+    """Attach hierarchy, inbox, and control-plane routers to ``app``."""
+    from paa.api.control_plane import create_control_plane_router
+
+    _register_inbox_routes(_register_hierarchy_routes(app, runtime, auth), runtime, auth)
+    app.include_router(create_control_plane_router(lambda: runtime, auth[0]))
+    return app

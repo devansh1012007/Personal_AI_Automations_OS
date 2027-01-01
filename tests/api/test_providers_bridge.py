@@ -357,3 +357,327 @@ async def test_probe_provider_echo_and_unknown(tmp_path: Path) -> None:
     unknown_res = await probe_provider("nonexistent_xyz", settings=settings)
     assert unknown_res.reachable is False
     assert unknown_res.error is not None
+
+
+async def test_probe_builtin_ollama_openai_and_generic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from paa.api import providers_bridge as pb
+
+    settings = _make_settings(tmp_path)
+
+    class FakeOllama:
+        def __init__(self, model: str, *, base_url: str) -> None:
+            self.base_url = base_url
+
+        async def list_models(self) -> list[str]:
+            return ["llama3.2:3b", "qwen2.5:3b"]
+
+        async def healthcheck(self) -> bool:
+            return True
+
+        async def aclose(self) -> None:
+            return None
+
+    class FakeOpenAI:
+        def __init__(self, model: str, **kwargs: object) -> None:
+            self.kwargs = kwargs
+
+        async def list_models(self) -> list[str]:
+            return ["gpt-4o-mini"]
+
+        async def healthcheck(self) -> bool:
+            return True
+
+        async def aclose(self) -> None:
+            return None
+
+    monkeypatch.setattr(pb, "OllamaProvider", FakeOllama)
+    monkeypatch.setattr(pb, "OpenAICompatibleProvider", FakeOpenAI)
+
+    ollama_res = await probe_provider("ollama", settings=settings)
+    assert ollama_res.reachable is True
+    assert ollama_res.models == ["llama3.2:3b", "qwen2.5:3b"]
+
+    openai_res = await probe_provider("openai", settings=settings)
+    assert openai_res.reachable is True
+    assert openai_res.models == ["gpt-4o-mini"]
+
+    # Anthropic/Gemini hit _probe_generic_http
+    class FakeAsyncClient:
+        def __init__(self, *, timeout: float) -> None:
+            self.timeout = timeout
+
+        async def __aenter__(self) -> FakeAsyncClient:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def get(self, url: str, *, headers: dict[str, str]) -> httpx.Response:
+            assert headers.get("authorization") == "Bearer sk-anth-test"
+            return httpx.Response(
+                200,
+                json={"data": [{"id": "claude-sonnet-5"}, {"id": "claude-haiku-4"}]},
+            )
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-anth-test")
+    monkeypatch.setattr(pb.httpx, "AsyncClient", FakeAsyncClient)
+
+    anth_res = await probe_provider("anthropic", settings=settings)
+    assert anth_res.reachable is True
+    assert anth_res.models == ["claude-haiku-4", "claude-sonnet-5"]
+
+    class FakeAsyncClientErr(FakeAsyncClient):
+        async def get(self, url: str, *, headers: dict[str, str]) -> httpx.Response:
+            return httpx.Response(401, text="unauthorized")
+
+    monkeypatch.setattr(pb.httpx, "AsyncClient", FakeAsyncClientErr)
+    err_res = await probe_provider("gemini", settings=settings)
+    assert err_res.reachable is False
+    assert err_res.error == "HTTP 401"
+
+    class FakeAsyncClientBadJson(FakeAsyncClient):
+        async def get(self, url: str, *, headers: dict[str, str]) -> httpx.Response:
+            return httpx.Response(200, text="not-json")
+
+    monkeypatch.setattr(pb.httpx, "AsyncClient", FakeAsyncClientBadJson)
+    bad_json_res = await probe_provider("gemini", settings=settings)
+    assert bad_json_res.reachable is True
+    assert bad_json_res.models == []
+
+
+async def test_probe_builtin_error_and_custom_providers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from paa.api import providers_bridge as pb
+
+    desc_file = tmp_path / "providers.json"
+    desc_file.write_text(
+        json.dumps(
+            {
+                "providers": [
+                    {
+                        "id": "custom_ollama",
+                        "kind": "ollama",
+                        "base_url": "http://127.0.0.1:11435",
+                        "default_model": "local-m",
+                    },
+                    {
+                        "id": "custom_openai",
+                        "kind": "openai_compat",
+                        "base_url": "http://127.0.0.1:9999",
+                        "default_model": "oai-m",
+                        "env_var": "CUSTOM_OAI_KEY",
+                    },
+                    {
+                        "id": "custom_no_url",
+                        "kind": "openai_compat",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings = _make_settings(tmp_path, desc_file)
+
+    class FailingOllama:
+        def __init__(self, model: str, *, base_url: str) -> None:
+            pass
+
+        async def list_models(self) -> list[str]:
+            raise RuntimeError("ollama down")
+
+        async def aclose(self) -> None:
+            return None
+
+    class OkOllama:
+        def __init__(self, model: str, *, base_url: str) -> None:
+            pass
+
+        async def list_models(self) -> list[str]:
+            return ["custom-ol-1"]
+
+        async def healthcheck(self) -> bool:
+            return True
+
+        async def aclose(self) -> None:
+            return None
+
+    class OkOpenAI:
+        def __init__(self, model: str, **kwargs: object) -> None:
+            pass
+
+        async def list_models(self) -> list[str]:
+            return ["custom-oai-1"]
+
+        async def healthcheck(self) -> bool:
+            return True
+
+        async def aclose(self) -> None:
+            return None
+
+    monkeypatch.setattr(pb, "OllamaProvider", FailingOllama)
+    fail_res = await probe_provider("ollama", settings=settings)
+    assert fail_res.reachable is False
+    assert fail_res.error == "ollama down"
+
+    monkeypatch.setattr(pb, "OllamaProvider", OkOllama)
+    c_ol = await probe_provider("custom_ollama", settings=settings)
+    assert c_ol.reachable is True
+    assert c_ol.models == ["custom-ol-1"]
+
+    monkeypatch.setattr(pb, "OpenAICompatibleProvider", OkOpenAI)
+    c_oai = await probe_provider("custom_openai", settings=settings)
+    assert c_oai.reachable is True
+    assert c_oai.models == ["custom-oai-1"]
+
+    c_no_url = await probe_provider("custom_no_url", settings=settings)
+    assert c_no_url.reachable is False
+    assert c_no_url.error == "no base_url configured"
+
+    class FailingOpenAI:
+        def __init__(self, model: str, **kwargs: object) -> None:
+            pass
+
+        async def list_models(self) -> list[str]:
+            raise RuntimeError("openai boom")
+
+        async def aclose(self) -> None:
+            return None
+
+    monkeypatch.setattr(pb, "OpenAICompatibleProvider", FailingOpenAI)
+    c_fail = await probe_provider("custom_openai", settings=settings)
+    assert c_fail.reachable is False
+    assert c_fail.error == "openai boom"
+
+
+def test_list_providers_probe_local_and_select_local_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from paa.api import providers_bridge as pb
+
+    monkeypatch.chdir(tmp_path)
+    _clear_hosted_env(monkeypatch)
+    env_file = tmp_path / ".env"
+    settings = _make_settings(tmp_path)
+
+    def fake_get(url: str, timeout: float) -> httpx.Response:
+        if "11434" in url:
+            return httpx.Response(200, json={"models": []})
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(pb.httpx, "get", fake_get)
+    catalog = list_providers_and_models(settings, probe_local=True)
+    by_id = {p.id: p for p in catalog.providers}
+    assert by_id["echo"].reachable is True
+    assert by_id["ollama"].reachable is True
+    assert by_id["ollama"].configured is True
+
+    with pytest.raises(ValueError, match="non-empty"):
+        select_active_model(
+            SelectModelRequest(provider_id="ollama", model_id="   ", persist=False),
+            settings=settings,
+            env_path=env_file,
+        )
+
+    res = select_active_model(
+        SelectModelRequest(provider_id="ollama", model_id="qwen2.5:7b", persist=True),
+        settings=settings,
+        env_path=env_file,
+    )
+    assert res.persisted is True
+    saved = dotenv_values(env_file)
+    assert saved.get("PAA_CHAT__MODEL") == "ollama/qwen2.5:7b"
+    assert saved.get("PAA_MODELS__LOCAL_PROVIDER") == "ollama"
+    assert saved.get("PAA_MODELS__LOCAL_MODEL") == "qwen2.5:7b"
+
+
+def test_malformed_descriptor_files_and_default_path_upsert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    _clear_hosted_env(monkeypatch)
+
+    # Corrupt JSON
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{not valid json", encoding="utf-8")
+    assert list_providers_and_models(_make_settings(tmp_path, bad_json)).providers
+
+    # Unexpected root object
+    weird_root = tmp_path / "weird.json"
+    weird_root.write_text(json.dumps({"unexpected": True}), encoding="utf-8")
+    assert list_providers_and_models(_make_settings(tmp_path, weird_root)).providers
+
+    # List format with invalid items + credential_secret_names fallback
+    list_desc = tmp_path / "list.json"
+    list_desc.write_text(
+        json.dumps(
+            [
+                "not-a-dict",
+                {},
+                {"id": "BAD SLUG!"},
+                {
+                    "provider_id": "legacy_gw",
+                    "display_name": "Legacy GW",
+                    "base_url": "http://legacy.local",
+                    "credential_secret_names": ["LEGACY_GW_TOKEN"],
+                    "model_ids": ["legacy-1"],
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    cat = list_providers_and_models(_make_settings(tmp_path, list_desc))
+    legacy = next(p for p in cat.providers if p.id == "legacy_gw")
+    assert legacy.name == "Legacy GW"
+    assert legacy.env_var == "LEGACY_GW_TOKEN"
+    assert legacy.models == ["legacy-1"]
+
+    # Single-object format
+    single_desc = tmp_path / "single.json"
+    single_desc.write_text(
+        json.dumps(
+            {
+                "id": "single_gw",
+                "base_url": "http://single.local",
+                "default_model": "s-1",
+            }
+        ),
+        encoding="utf-8",
+    )
+    cat_single = list_providers_and_models(_make_settings(tmp_path, single_desc))
+    assert any(p.id == "single_gw" for p in cat_single.providers)
+
+    # Descriptors list key format
+    descriptors_key = tmp_path / "descriptors.json"
+    descriptors_key.write_text(
+        json.dumps({"descriptors": [{"id": "desc_gw", "base_url": "http://d.local"}]}),
+        encoding="utf-8",
+    )
+    cat_desc = list_providers_and_models(_make_settings(tmp_path, descriptors_key))
+    assert any(p.id == "desc_gw" for p in cat_desc.providers)
+
+    # Upsert without pre-set provider_descriptors_file writes default path to .env
+    env_file = tmp_path / ".env"
+    settings = _make_settings(tmp_path)
+    summary = upsert_provider(
+        ProviderUpsertRequest(
+            id="local_no_key",
+            base_url="http://127.0.0.1:8080",
+            default_model="local-1",
+        ),
+        settings=settings,
+        env_path=env_file,
+    )
+    assert summary.id == "local_no_key"
+    assert summary.configured is True
+    assert dotenv_values(env_file).get("PAA_MODELS__PROVIDER_DESCRIPTORS_FILE")
+
+    with pytest.raises(ValueError, match="invalid env var name"):
+        upsert_provider(
+            ProviderUpsertRequest(id="bad_env_gw", env_var="123-BAD"),
+            settings=settings,
+            env_path=env_file,
+        )
+

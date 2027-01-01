@@ -262,3 +262,127 @@ class TestSettingsPatchLifecycle:
 
         reset_dotenv_cache()
         reset_settings_cache()
+
+    def test_secret_classification_excludes_numeric_and_env_names_and_includes_dsns(
+        self, tmp_path: Path
+    ) -> None:
+        dsn_secret = "postgresql://alice:s3cr3t@db.internal:5432/paa"
+        redis_secret = "redis://:r3d1s-pass@cache.internal:6379/0"
+        settings = Settings(
+            _env_file=None,
+            storage={"postgres_dsn": dsn_secret, "redis_url": redis_secret},
+        )
+        schema = get_settings_schema(settings=settings, env_path=tmp_path / ".env")
+        by_name = {f.name: f for f in schema.fields}
+
+        for non_secret in (
+            "context.token_ceiling",
+            "context.worker_token_ceiling",
+            "context.chars_per_token",
+            "chat.token_budget",
+            "models.escalation_api_key_env",
+            "storage.qdrant_api_key_env",
+            "storage.s3_secret_key_env",
+            "mcp.token_env",
+        ):
+            assert by_name[non_secret].is_secret is False, non_secret
+            assert by_name[non_secret].type_kind != "secret", non_secret
+
+        for secret_field in ("storage.postgres_dsn", "storage.redis_url"):
+            assert by_name[secret_field].is_secret is True, secret_field
+            assert by_name[secret_field].current_value == "***"
+        assert dsn_secret not in schema.model_dump_json()
+        assert redis_secret not in schema.model_dump_json()
+
+    def test_multiline_value_cannot_inject_env_key(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from dotenv import dotenv_values
+
+        env_file = tmp_path / ".env"
+        monkeypatch.chdir(tmp_path)
+        reset_dotenv_cache()
+        reset_settings_cache()
+
+        payload = "line1\nPAA_ALLOW_NON_LOOPBACK=true\r\nline3"
+        res = apply_settings_patch(
+            {"chat.persona": payload},
+            env_path=env_file,
+            persist=True,
+        )
+        assert res.persisted is True
+        assert res.errors == {}
+
+        parsed = dotenv_values(env_file)
+        assert "PAA_ALLOW_NON_LOOPBACK" not in parsed
+        raw_lines = [
+            line
+            for line in env_file.read_text(encoding="utf-8").splitlines()
+            if line and not line.startswith("#")
+        ]
+        assert len(raw_lines) == 1
+        assert raw_lines[0].startswith('PAA_CHAT__PERSONA="')
+        assert "\\nPAA_ALLOW_NON_LOOPBACK=true\\r\\n" in raw_lines[0]
+
+        with pytest.raises(ValueError, match="not a dotenv key"):
+            set_env_key(env_file, "BAD\rKEY", "value")
+
+    def test_set_env_keys_writes_atomically_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import paa.config as paa_config
+
+        env_file = tmp_path / ".env"
+        env_file.write_text(
+            "# header\n"
+            "PAA_API_PORT=8000\n"
+            "REMOVE_ME=1\n"
+            "KEEP=yes\n",
+            encoding="utf-8",
+        )
+        write_calls = 0
+        real_write = paa_config._atomic_write_text
+
+        def counting_write(path: Path, text: str) -> None:
+            nonlocal write_calls
+            write_calls += 1
+            real_write(path, text)
+
+        monkeypatch.setattr(paa_config, "_atomic_write_text", counting_write)
+
+        paa_config.set_env_keys(
+            env_file,
+            {
+                "PAA_API_PORT": "9090",
+                "REMOVE_ME": None,
+                "NEW_KEY": "hello world",
+            },
+            comment="atomic batch",
+        )
+        assert write_calls == 1
+        content = env_file.read_text(encoding="utf-8")
+        assert "# header" in content
+        assert "KEEP=yes" in content
+        assert "REMOVE_ME" not in content
+        assert "PAA_API_PORT=9090" in content
+        assert 'NEW_KEY="hello world"' in content
+        assert "# atomic batch" in content
+
+    def test_build_patched_settings_for_session_apply(self) -> None:
+        from paa.api.settings_bridge import build_patched_settings
+
+        base = Settings(_env_file=None, api_port=8000)
+        patched, res = build_patched_settings(
+            {"api_port": 9456, "chat.streaming": False},
+            settings=base,
+        )
+        assert res.errors == {}
+        assert res.persisted is False
+        assert patched.api_port == 9456
+        assert patched.chat.streaming is False
+        assert base.api_port == 8000
+
+        unchanged, bad = build_patched_settings({"api_port": 0}, settings=base)
+        assert "api_port" in bad.errors
+        assert unchanged is base
+

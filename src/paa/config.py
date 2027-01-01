@@ -1894,11 +1894,16 @@ def _format_env_line(key: str, value: str) -> str:
 
     The same rule the init wizard applies: python-dotenv starts an inline
     comment at an unquoted `` #`` and ends the value at the newline, so a
-    value carrying quotes, whitespace or ``#`` must be quoted (and escaped)
-    to survive the round trip.
+    value carrying quotes, whitespace, ``#``, or CR/LF must be quoted (and
+    escaped) to survive the round trip without injecting new lines.
     """
-    if any(ch in value for ch in ('"', "#", " ", "'")):
-        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    if any(ch in value for ch in ('"', "#", " ", "'", "\n", "\r")):
+        escaped = (
+            value.replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\r", "\\r")
+            .replace("\n", "\\n")
+        )
         return f'{key}="{escaped}"'
     return f"{key}={value}"
 
@@ -1932,7 +1937,7 @@ def _atomic_write_text(path: Path, text: str) -> None:
 
 def _validate_dotenv_key(key: str) -> None:
     """Reject strings that are not plausible dotenv variable names."""
-    if not key or key.strip() != key or "=" in key or "\n" in key:
+    if not key or key.strip() != key or "=" in key or "\n" in key or "\r" in key:
         raise ValueError(f"not a dotenv key: {key!r}")
 
 
@@ -2026,6 +2031,86 @@ def unset_env_key(path: Path, key: str) -> bool:
         text += "\n"
     _atomic_write_text(path, text)
     return True
+
+
+from collections.abc import Mapping  # noqa: E402
+
+
+def set_env_keys(
+    path: Path,
+    updates: Mapping[str, str | None],
+    *,
+    comment: str | None = None,
+) -> None:
+    """Apply multiple dotenv additions, updates, and removals in one atomic write.
+
+    For each ``(key, value)`` pair in ``updates``:
+    - If ``value is not None``, update the first matching ``KEY=...`` line or
+      append it under ``comment``.
+    - If ``value is None``, remove every matching ``KEY=...`` line.
+
+    All keys are validated before any file I/O occurs, and the resulting file
+    contents are persisted with a single :func:`_atomic_write_text` call.
+    """
+    if not updates:
+        return
+    for key in updates:
+        _validate_dotenv_key(key)
+
+    raw_comment = (
+        "# written by `paa chat` (/model save)" if comment is None else comment.strip()
+    )
+    comment_line = raw_comment if raw_comment.startswith("#") else f"# {raw_comment}"
+
+    if path.is_file():
+        body = path.read_text(encoding="utf-8")
+        out: list[str] = []
+        replaced: set[str] = set()
+        changed = False
+        for existing in body.splitlines():
+            stripped = existing.strip()
+            if stripped and not stripped.startswith("#"):
+                existing_key = stripped.split("=", 1)[0].strip()
+                if existing_key in updates:
+                    target = updates[existing_key]
+                    if target is None:
+                        changed = True
+                        continue
+                    if existing_key not in replaced:
+                        new_line = _format_env_line(existing_key, target)
+                        out.append(new_line)
+                        replaced.add(existing_key)
+                        changed = True
+                        continue
+            out.append(existing)
+
+        additions = [
+            _format_env_line(key, value)
+            for key, value in updates.items()
+            if value is not None and key not in replaced
+        ]
+        if additions:
+            out.append("")
+            out.append(comment_line)
+            out.extend(additions)
+            changed = True
+
+        if not changed:
+            return
+        text = "\n".join(out)
+        if text and not text.endswith("\n"):
+            text += "\n"
+    else:
+        additions = [
+            _format_env_line(key, value)
+            for key, value in updates.items()
+            if value is not None
+        ]
+        if not additions:
+            return
+        text = "\n".join([comment_line, *additions]) + "\n"
+
+    _atomic_write_text(path, text)
 
 
 # ---------------------------------------------------------------------------

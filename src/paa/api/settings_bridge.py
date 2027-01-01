@@ -26,7 +26,7 @@ from paa.config import (
     get_settings,
     reset_dotenv_cache,
     reset_settings_cache,
-    set_env_key,
+    set_env_keys,
     unset_env_key,
 )
 
@@ -39,6 +39,7 @@ __all__ = [
     "SettingsSchemaResponse",
     "SettingsTopicSummary",
     "apply_settings_patch",
+    "build_patched_settings",
     "get_settings_schema",
     "preview_settings_patch",
     "reset_setting_key",
@@ -201,7 +202,7 @@ def _unwrap_annotation(annotation: Any) -> Any:
             if args:
                 current = args[0]
                 continue
-        if origin is Union or str(origin) == "types.UnionType":
+        if origin is Union or str(origin) == "<class 'types.UnionType'>":
             args = get_args(current)
             non_none = [arg for arg in args if arg is not type(None)]
             if len(non_none) == 1:
@@ -214,11 +215,25 @@ def _is_basemodel_class(tp: Any) -> bool:
     return isinstance(tp, type) and issubclass(tp, BaseModel)
 
 
-def _is_secret_field(leaf_name: str, annotation: Any) -> bool:
+_EXPLICIT_SECRET_FIELDS: Final[frozenset[str]] = frozenset(
+    {
+        "storage.postgres_dsn",
+        "storage.redis_url",
+    }
+)
+
+
+def _is_secret_field(leaf_name: str, annotation: Any, *, dotted_name: str = "") -> bool:
     unwrapped = _unwrap_annotation(annotation)
     if unwrapped is SecretStr:
         return True
+    if dotted_name in _EXPLICIT_SECRET_FIELDS:
+        return True
     lowered = leaf_name.lower()
+    if lowered.endswith("_env"):
+        return False
+    if unwrapped in (bool, int, float, Path):
+        return False
     return any(marker in lowered for marker in _MARKER_KEYWORDS)
 
 
@@ -367,7 +382,7 @@ def _collect_descriptors(
             continue
         dotted = ".".join(path)
         env_var = "PAA_" + "__".join(part.upper() for part in path)
-        is_secret = _is_secret_field(field_name, field_info.annotation)
+        is_secret = _is_secret_field(field_name, field_info.annotation, dotted_name=dotted)
         type_kind, choices = _classify_type_kind(field_info.annotation, is_secret=is_secret)
         deprecated = dotted in _DEPRECATED_FIELDS or bool(field_info.deprecated)
         topic = _classify_topic(dotted, deprecated=deprecated)
@@ -647,9 +662,50 @@ def preview_settings_patch(
     )
 
 
+def build_patched_settings(
+    updates: Mapping[str, Any],
+    settings: Settings | None = None,
+) -> tuple[Settings, SettingsPatchApplyResponse]:
+    """Validate ``updates`` against ``settings`` and return the patched model.
+
+    Allows callers (e.g. ``control_plane.py``) to apply validated updates to
+    ``runtime.settings`` in memory even when ``persist=False``.
+    """
+    effective = _effective_settings(settings)
+    _, errors, requires_restart, validated_updates = _evaluate_patch(updates, effective)
+    if errors:
+        return (
+            effective,
+            SettingsPatchApplyResponse(
+                applied=[],
+                persisted=False,
+                requires_restart=[],
+                errors=errors,
+            ),
+        )
+
+    candidate = _extract_explicit_dict(effective)
+    for desc, val in validated_updates.values():
+        _set_nested_dict(candidate, desc.path, val)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        patched = Settings.model_validate(candidate)
+
+    return (
+        patched,
+        SettingsPatchApplyResponse(
+            applied=list(validated_updates.keys()),
+            persisted=False,
+            requires_restart=requires_restart,
+            errors={},
+        ),
+    )
+
+
 def apply_settings_patch(
     updates: Mapping[str, Any],
     *,
+    settings: Settings | None = None,
     env_path: Path | None = None,
     persist: bool = True,
 ) -> SettingsPatchApplyResponse:
@@ -657,7 +713,7 @@ def apply_settings_patch(
 
     Never writes to disk if any field or cross-field validator fails.
     """
-    effective = get_settings()
+    effective = _effective_settings(settings)
     _, errors, requires_restart, validated_updates = _evaluate_patch(updates, effective)
     if errors:
         return SettingsPatchApplyResponse(
@@ -670,16 +726,11 @@ def apply_settings_patch(
     applied_names = list(validated_updates.keys())
     if persist and validated_updates:
         target_env = _resolve_env_path(env_path)
-        for desc, val in validated_updates.values():
-            if val is None:
-                unset_env_key(target_env, desc.env_var)
-            else:
-                set_env_key(
-                    target_env,
-                    desc.env_var,
-                    _serialize_env_value(val),
-                    comment=_PERSIST_COMMENT,
-                )
+        env_updates = {
+            desc.env_var: (None if val is None else _serialize_env_value(val))
+            for desc, val in validated_updates.values()
+        }
+        set_env_keys(target_env, env_updates, comment=_PERSIST_COMMENT)
         reset_dotenv_cache()
         reset_settings_cache()
 
