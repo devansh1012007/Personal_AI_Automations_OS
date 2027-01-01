@@ -20,7 +20,7 @@ import shutil
 import socket
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Final
 
@@ -84,19 +84,31 @@ def find_tui_workspace() -> Path | None:
     return None
 
 
-def is_opentui_available() -> tuple[bool, str | None]:
-    """Return ``(True, None)`` if OpenTUI can launch, else ``(False, reason)``."""
+def _resolve_opentui_env() -> tuple[str | None, Path | None, str | None]:
+    """Resolve ``(bun_bin, tui_dir, error_reason)`` in a single pass."""
     bun_bin = find_bun_binary()
     if bun_bin is None:
-        return (False, "bun binary not found on PATH or ~/.bun/bin/bun")
+        return (None, None, "bun binary not found on PATH or ~/.bun/bin/bun")
 
     tui_dir = find_tui_workspace()
     if tui_dir is None:
-        return (False, "OpenTUI workspace (tui/package.json + tui/src/index.tsx) not found")
+        return (
+            None,
+            None,
+            "OpenTUI workspace (tui/package.json + tui/src/index.tsx) not found",
+        )
 
     if not (tui_dir / "node_modules").is_dir():
-        return (False, f"OpenTUI dependencies missing in {tui_dir / 'node_modules'}")
+        return (None, None, f"OpenTUI dependencies missing in {tui_dir / 'node_modules'}")
 
+    return (bun_bin, tui_dir, None)
+
+
+def is_opentui_available() -> tuple[bool, str | None]:
+    """Return ``(True, None)`` if OpenTUI can launch, else ``(False, reason)``."""
+    bun_bin, tui_dir, reason = _resolve_opentui_env()
+    if bun_bin is None or tui_dir is None:
+        return (False, reason)
     return (True, None)
 
 
@@ -108,10 +120,17 @@ def allocate_loopback_port() -> int:
         return int(address[1])
 
 
-def _wait_for_health(port: int, *, timeout: float = _HEALTH_TIMEOUT_SECONDS) -> bool:
+def _wait_for_health(
+    port: int,
+    *,
+    timeout: float = _HEALTH_TIMEOUT_SECONDS,
+    is_alive: Callable[[], bool] | None = None,
+) -> bool:
     """Poll ``GET /health`` on loopback until it answers HTTP 200 or times out."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if is_alive is not None and not is_alive():
+            return False
         conn: http.client.HTTPConnection | None = None
         try:
             conn = http.client.HTTPConnection(_LOOPBACK_HOST, port, timeout=0.5)
@@ -125,6 +144,8 @@ def _wait_for_health(port: int, *, timeout: float = _HEALTH_TIMEOUT_SECONDS) -> 
         finally:
             if conn is not None:
                 conn.close()
+        if is_alive is not None and not is_alive():
+            return False
         time.sleep(_HEALTH_POLL_INTERVAL_SECONDS)
     return False
 
@@ -150,14 +171,9 @@ def launch_opentui_chat(
     The bearer token is passed exclusively through ``PAA_CP_TOKEN`` in the
     subprocess environment and never on the command line.
     """
-    available, reason = is_opentui_available()
-    if not available:
-        raise RuntimeError(reason or "OpenTUI is not available")
-
-    bun_bin = find_bun_binary()
-    tui_dir = find_tui_workspace()
+    bun_bin, tui_dir, reason = _resolve_opentui_env()
     if bun_bin is None or tui_dir is None:
-        raise RuntimeError("OpenTUI became unavailable before launch")
+        raise RuntimeError(reason or "OpenTUI is not available")
 
     import uvicorn
 
@@ -183,7 +199,7 @@ def launch_opentui_chat(
     thread.start()
 
     try:
-        if not _wait_for_health(port):
+        if not _wait_for_health(port, is_alive=thread.is_alive):
             raise RuntimeError(
                 f"control-plane server on http://{_LOOPBACK_HOST}:{port}/health did not respond"
             )

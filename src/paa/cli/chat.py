@@ -57,7 +57,6 @@ import asyncio
 import importlib.util
 import logging
 import os
-import sys
 import uuid
 from logging.handlers import RotatingFileHandler
 from typing import TYPE_CHECKING, Final
@@ -316,28 +315,6 @@ async def _run_tui(
         await runtime.close()
 
 
-async def _run_opentui(
-    settings: Settings,
-    session_id: uuid.UUID | None,
-    *,
-    model: str | None = None,
-) -> int:
-    """Build the runtime and run the Bun/OpenTUI front-end supervisor."""
-    from paa.runtime import Runtime
-    from paa.tui.opentui_launcher import launch_opentui_chat
-
-    runtime = await Runtime.build(settings)
-    try:
-        return await asyncio.to_thread(
-            launch_opentui_chat,
-            runtime,
-            session_id=str(session_id) if session_id is not None else None,
-            model=model,
-        )
-    finally:
-        await runtime.close()
-
-
 def _redirect_runtime_logs_to_file(home: Path | None) -> None:
     """Point structlog at ``PAA_HOME/logs/runtime.log`` before the TUI starts.
 
@@ -528,6 +505,8 @@ def chat(
             raise typer.Exit(1) from exc
         return
 
+    import sys
+
     is_interactive = sys.stdin.isatty() and sys.stdout.isatty()
     if is_interactive and not textual and not open_console:
         from paa.tui.opentui_launcher import is_opentui_available
@@ -664,3 +643,25 @@ def chat(
         # a config error is a config error wherever it surfaces.
         console.print(f"[red]chat failed to start:[/red] {exc}")
         raise typer.Exit(1) from exc
+
+
+async def _run_opentui(
+    settings: Settings,
+    session_id: uuid.UUID | None,
+    *,
+    model: str | None = None,
+) -> int:
+    """Build the runtime and run the Bun/OpenTUI front-end supervisor."""
+    from paa.runtime import Runtime
+    from paa.tui.opentui_launcher import launch_opentui_chat
+
+    runtime = await Runtime.build(settings)
+    try:
+        return await asyncio.to_thread(
+            launch_opentui_chat,
+            runtime,
+            session_id=str(session_id) if session_id is not None else None,
+            model=model,
+        )
+    finally:
+        await runtime.close()

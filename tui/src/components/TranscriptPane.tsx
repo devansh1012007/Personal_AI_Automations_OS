@@ -1,4 +1,4 @@
-import { createSignal, For, Show, type Component } from "solid-js";
+import { createMemo, createSignal, For, Show, type Component } from "solid-js";
 import type { ScrollBoxRenderable } from "@opentui/core";
 import type { ToolExecutionCard, TranscriptMessage } from "../bridge/types";
 import { THEME } from "../theme/palette";
@@ -73,9 +73,10 @@ function roleStyle(role: TranscriptMessage["role"]): { color: string } {
  */
 const ToolCardView: Component<{ card: ToolExecutionCard }> = (props) => {
   const [expanded, setExpanded] = createSignal(!(props.card.collapsed ?? true));
-  const badge = () => toolStatusBadge(props.card.status);
-  const durationLabel = () =>
-    props.card.duration_ms !== undefined ? `${props.card.duration_ms}ms` : "";
+  const badge = createMemo(() => toolStatusBadge(props.card.status));
+  const durationLabel = createMemo(() =>
+    props.card.duration_ms !== undefined ? `${props.card.duration_ms}ms` : "",
+  );
 
   return (
     <box

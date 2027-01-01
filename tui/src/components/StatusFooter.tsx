@@ -1,4 +1,4 @@
-import { Show, type Component } from "solid-js";
+import { createMemo, Show, type Component } from "solid-js";
 import type { LayoutBreakpoint } from "../bridge/types";
 import { THEME } from "../theme/palette";
 
@@ -31,14 +31,18 @@ function renderMeterBar(ratio: number, width = 10): string {
  * (15) Footer/status line (runtime info, layout breakpoint, pending gates, active tasks, status)
  */
 export const StatusFooter: Component<StatusFooterProps> = (props) => {
-  const ratio = () => (props.tokensLimit > 0 ? props.tokensUsed / props.tokensLimit : 0);
-  const pct = () => Math.min(100, Math.max(0, Math.round(ratio() * 100)));
-  const meterColor = () => {
+  const ratio = createMemo(() =>
+    props.tokensLimit > 0 ? props.tokensUsed / props.tokensLimit : 0,
+  );
+  const pct = createMemo(() =>
+    Math.min(100, Math.max(0, Math.round(ratio() * 100))),
+  );
+  const meterColor = createMemo(() => {
     if (pct() >= 90) return THEME.error;
     if (pct() >= 70) return THEME.warning;
     return THEME.success;
-  };
-  const isCompact = () => props.breakpoint === "compact";
+  });
+  const isCompact = createMemo(() => props.breakpoint === "compact");
 
   return (
     <box

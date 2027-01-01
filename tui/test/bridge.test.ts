@@ -210,6 +210,101 @@ describe("ControlPlaneClient", () => {
     client.disconnect();
     expect(sockets[1]?.closed).toBe(true);
   });
+
+  test("drops duplicate or stale ledger.event frames with sequence_id <= lastSeq", () => {
+    const sockets: MockWebSocket[] = [];
+    const frames: ControlPlaneWsFrame[] = [];
+
+    const client = new ControlPlaneClient({
+      baseUrl: "http://127.0.0.1:8765",
+      token: "ws-secret",
+      wsFactory: (url, headers) => {
+        const ws = new MockWebSocket(url, headers);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+
+    client.connectStream((frame) => frames.push(frame));
+    sockets[0]?.emit("open");
+
+    const makeFrame = (seq: number): LedgerEventFrame => ({
+      type: "ledger.event",
+      sequence_id: seq,
+      state_version: seq,
+      correlation_id: `cid-${seq}`,
+      event_type: "TASK_REQUESTED",
+      agent_role: "News AI",
+      recorded_at: "2027-01-01T00:00:00Z",
+      payload: { goal: `goal ${seq}` },
+    });
+
+    sockets[0]?.emit("message", { data: JSON.stringify(makeFrame(10)) });
+    sockets[0]?.emit("message", { data: JSON.stringify(makeFrame(10)) });
+    sockets[0]?.emit("message", { data: JSON.stringify(makeFrame(5)) });
+    sockets[0]?.emit("message", { data: JSON.stringify(makeFrame(11)) });
+
+    expect(client.lastSequenceId).toBe(11);
+    expect(frames).toHaveLength(2);
+    expect((frames[0] as LedgerEventFrame).sequence_id).toBe(10);
+    expect((frames[1] as LedgerEventFrame).sequence_id).toBe(11);
+
+    client.disconnect();
+  });
+
+  test("aborts in-flight requests on disconnect() and uses fresh signal afterwards", async () => {
+    let capturedSignal: AbortSignal | undefined;
+    let callCount = 0;
+
+    const fetchImpl: typeof fetch = (async (_input, init) => {
+      callCount += 1;
+      const signal = init?.signal ?? undefined;
+      if (callCount === 1) {
+        capturedSignal = signal;
+        return new Promise<Response>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      }
+      expect(signal?.aborted).toBe(false);
+      return new Response(
+        JSON.stringify({
+          app_name: "PAA OS",
+          version: "4.2.0",
+          connection_status: "connected",
+          project_name: "paa",
+          repo_root: "/repo",
+          git_branch: "main",
+          active_model: "echo",
+          active_provider: "echo",
+          active_agent: "News AI",
+          permission_policy: "ASK",
+          context_tokens_used: 0,
+          context_tokens_limit: 1000,
+          pending_gates_count: 0,
+          active_tasks_count: 0,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    const client = new ControlPlaneClient({
+      baseUrl: "http://127.0.0.1:8765",
+      token: "tok",
+      fetchImpl,
+    });
+
+    const inFlight = client.getStatus();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    client.disconnect();
+    expect(capturedSignal?.aborted).toBe(true);
+    await expect(inFlight).rejects.toThrow();
+
+    const recovered = await client.getStatus();
+    expect(recovered.app_name).toBe("PAA OS");
+  });
 });
 
 describe("createControlPlaneStore", () => {
@@ -283,5 +378,57 @@ describe("createControlPlaneStore", () => {
     store.toggleSidebar();
     expect(store.state.sidebarVisible).toBe(false);
     expect(store.state.focusedPane).toBe("composer");
+  });
+
+  test("ignores duplicate or replayed ledger events with sequence_id <= lastSeq", () => {
+    const store = createControlPlaneStore();
+
+    store.applyLedgerEvent({
+      type: "ledger.event",
+      sequence_id: 5,
+      state_version: 5,
+      correlation_id: "task-dup-1",
+      event_type: "TASK_REQUESTED",
+      agent_role: "News AI",
+      recorded_at: "2027-01-01T02:00:00Z",
+      payload: { goal: "Run once" },
+    });
+    store.applyLedgerEvent({
+      type: "ledger.event",
+      sequence_id: 6,
+      state_version: 6,
+      correlation_id: "task-dup-1",
+      event_type: "AWAITING_HUMAN_ATTESTATION",
+      agent_role: "planner",
+      recorded_at: "2027-01-01T02:00:05Z",
+      payload: { summary: "Gate once" },
+    });
+
+    // Replayed / duplicate frames must be ignored
+    store.applyLedgerEvent({
+      type: "ledger.event",
+      sequence_id: 5,
+      state_version: 5,
+      correlation_id: "task-dup-1",
+      event_type: "TASK_REQUESTED",
+      agent_role: "News AI",
+      recorded_at: "2027-01-01T02:00:00Z",
+      payload: { goal: "Run once" },
+    });
+    store.applyLedgerEvent({
+      type: "ledger.event",
+      sequence_id: 6,
+      state_version: 6,
+      correlation_id: "task-dup-1",
+      event_type: "AWAITING_HUMAN_ATTESTATION",
+      agent_role: "planner",
+      recorded_at: "2027-01-01T02:00:05Z",
+      payload: { summary: "Gate once" },
+    });
+
+    expect(store.state.lastSeq).toBe(6);
+    expect(store.state.status.active_tasks_count).toBe(1);
+    expect(store.state.status.pending_gates_count).toBe(1);
+    expect(store.state.messages).toHaveLength(2);
   });
 });

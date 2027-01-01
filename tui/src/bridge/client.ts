@@ -50,6 +50,7 @@ export class ControlPlaneClient {
   private reconnectAttempt = 0;
   private shouldReconnect = false;
   private lastSeq = 0;
+  private sessionAbortController = new AbortController();
 
   constructor(options: ControlPlaneClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
@@ -83,6 +84,7 @@ export class ControlPlaneClient {
       method?: string;
       body?: unknown;
       query?: Record<string, string | number | boolean | undefined>;
+      signal?: AbortSignal;
     },
   ): Promise<T> {
     const url = new URL(`${this.baseUrl}${path}`);
@@ -98,18 +100,45 @@ export class ControlPlaneClient {
       init?.body !== undefined ? { "Content-Type": "application/json" } : undefined,
     );
 
-    const response = await this.fetchImpl(url.toString(), {
-      method: init?.method ?? "GET",
-      headers,
-      body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
-    });
-
-    if (!response.ok) {
-      const text = await response.text().catch(() => "");
-      throw new ControlPlaneApiError(response.status, response.statusText, text);
+    const sessionSignal = this.sessionAbortController.signal;
+    let signal: AbortSignal = sessionSignal;
+    let cleanup: (() => void) | undefined;
+    if (init?.signal) {
+      if (init.signal.aborted) {
+        signal = init.signal;
+      } else if (sessionSignal.aborted) {
+        signal = sessionSignal;
+      } else {
+        const combined = new AbortController();
+        const abortFromInit = () => combined.abort(init.signal?.reason);
+        const abortFromSession = () => combined.abort(sessionSignal.reason);
+        init.signal.addEventListener("abort", abortFromInit, { once: true });
+        sessionSignal.addEventListener("abort", abortFromSession, { once: true });
+        cleanup = () => {
+          init.signal?.removeEventListener("abort", abortFromInit);
+          sessionSignal.removeEventListener("abort", abortFromSession);
+        };
+        signal = combined.signal;
+      }
     }
 
-    return (await response.json()) as T;
+    try {
+      const response = await this.fetchImpl(url.toString(), {
+        method: init?.method ?? "GET",
+        headers,
+        body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
+        signal,
+      });
+
+      if (!response.ok) {
+        const text = await response.text().catch(() => "");
+        throw new ControlPlaneApiError(response.status, response.statusText, text);
+      }
+
+      return (await response.json()) as T;
+    } finally {
+      cleanup?.();
+    }
   }
 
   private buildWsUrl(): string {
@@ -271,11 +300,10 @@ export class ControlPlaneClient {
         return;
       }
 
-      if (
-        frame.type === "ledger.event" &&
-        typeof frame.sequence_id === "number" &&
-        frame.sequence_id > this.lastSeq
-      ) {
+      if (frame.type === "ledger.event" && typeof frame.sequence_id === "number") {
+        if (frame.sequence_id <= this.lastSeq) {
+          return;
+        }
         this.lastSeq = frame.sequence_id;
       }
 
@@ -292,11 +320,13 @@ export class ControlPlaneClient {
         return;
       }
       onStatus?.("reconnecting");
-      const delay = Math.min(
-        this.initialReconnectDelayMs * 2 ** this.reconnectAttempt,
-        this.maxReconnectDelayMs,
-      );
-      this.reconnectAttempt += 1;
+      const rawDelay = this.initialReconnectDelayMs * 2 ** this.reconnectAttempt;
+      const cappedDelay = Math.min(rawDelay, this.maxReconnectDelayMs);
+      if (rawDelay < this.maxReconnectDelayMs) {
+        this.reconnectAttempt += 1;
+      }
+      const jitterFactor = 0.8 + Math.random() * 0.4;
+      const delay = Math.max(1, Math.round(cappedDelay * jitterFactor));
       this.reconnectTimer = setTimeout(() => {
         this.reconnectTimer = null;
         this.openSocket(onFrame, onStatus, true);
@@ -311,6 +341,8 @@ export class ControlPlaneClient {
 
   disconnect(): void {
     this.shouldReconnect = false;
+    this.sessionAbortController.abort();
+    this.sessionAbortController = new AbortController();
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

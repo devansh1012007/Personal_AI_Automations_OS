@@ -134,10 +134,10 @@ export function createControlPlaneStore(
   }
 
   function applyLedgerEvent(frame: LedgerEventFrame): void {
-    if (
-      typeof frame.sequence_id === "number" &&
-      frame.sequence_id > state.lastSeq
-    ) {
+    if (typeof frame.sequence_id === "number") {
+      if (frame.sequence_id <= state.lastSeq) {
+        return;
+      }
       setState("lastSeq", frame.sequence_id);
     }
 

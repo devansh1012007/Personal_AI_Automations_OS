@@ -133,7 +133,7 @@ def test_launch_opentui_chat_passes_token_via_env_and_shuts_down(
     monkeypatch.setattr(launcher, "find_bun_binary", lambda: "/fake/bin/bun")
     monkeypatch.setattr(launcher, "find_tui_workspace", lambda: tui_dir)
     monkeypatch.setattr(launcher, "allocate_loopback_port", lambda: 43210)
-    monkeypatch.setattr(launcher, "_wait_for_health", lambda port: True)
+    monkeypatch.setattr(launcher, "_wait_for_health", lambda port, **kwargs: True)
 
     captured: dict[str, Any] = {}
 
@@ -220,9 +220,155 @@ def test_launch_opentui_chat_passes_token_via_env_and_shuts_down(
 
 
 def test_launch_opentui_chat_raises_when_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(launcher, "is_opentui_available", lambda: (False, "bun missing"))
-    with pytest.raises(RuntimeError, match="bun missing"):
+    monkeypatch.setattr(launcher, "find_bun_binary", lambda: None)
+    with pytest.raises(RuntimeError, match="bun binary not found"):
         launcher.launch_opentui_chat(object())
+
+
+def test_launch_opentui_chat_raises_on_health_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tui_dir = _make_tui_workspace(tmp_path, with_node_modules=True)
+    monkeypatch.setattr(launcher, "find_bun_binary", lambda: "/fake/bin/bun")
+    monkeypatch.setattr(launcher, "find_tui_workspace", lambda: tui_dir)
+    monkeypatch.setattr(launcher, "allocate_loopback_port", lambda: 43211)
+
+    captured_kwargs: dict[str, Any] = {}
+
+    def fake_wait_for_health(port: int, **kwargs: Any) -> bool:
+        captured_kwargs.update(kwargs)
+        return False
+
+    monkeypatch.setattr(launcher, "_wait_for_health", fake_wait_for_health)
+
+    server_state: dict[str, Any] = {}
+
+    class FakeConfig:
+        def __init__(self, app: Any, *, host: str, port: int, log_level: str) -> None:
+            pass
+
+    class FakeServer:
+        def __init__(self, config: FakeConfig) -> None:
+            self.should_exit = False
+            server_state["instance"] = self
+
+        def run(self) -> None:
+            pass
+
+    monkeypatch.setitem(
+        sys.modules,
+        "uvicorn",
+        types.SimpleNamespace(Config=FakeConfig, Server=FakeServer),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "paa.api.app",
+        types.SimpleNamespace(create_app=lambda rt: object()),
+    )
+
+    with pytest.raises(RuntimeError, match="did not respond"):
+        launcher.launch_opentui_chat(object())
+
+    assert callable(captured_kwargs.get("is_alive"))
+    assert server_state["instance"].should_exit is True
+
+
+def test_wait_for_health_succeeds_after_oserror(monkeypatch: pytest.MonkeyPatch) -> None:
+    attempts = {"count": 0}
+    closed = {"count": 0}
+
+    class FakeResponse:
+        status = 200
+
+        def read(self) -> bytes:
+            return b"ok"
+
+    class FakeConn:
+        def __init__(self, host: str, port: int, timeout: float) -> None:
+            pass
+
+        def request(self, method: str, path: str) -> None:
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise OSError("connection refused")
+
+        def getresponse(self) -> FakeResponse:
+            return FakeResponse()
+
+        def close(self) -> None:
+            closed["count"] += 1
+
+    monkeypatch.setattr(launcher.http.client, "HTTPConnection", FakeConn)
+    monkeypatch.setattr(launcher.time, "sleep", lambda _: None)
+
+    assert launcher._wait_for_health(43210, timeout=1.0, is_alive=lambda: True) is True
+    assert attempts["count"] == 2
+    assert closed["count"] == 2
+
+
+def test_wait_for_health_returns_false_immediately_when_dead(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    called = {"conn": False}
+
+    class FakeConn:
+        def __init__(self, host: str, port: int, timeout: float) -> None:
+            called["conn"] = True
+
+    monkeypatch.setattr(launcher.http.client, "HTTPConnection", FakeConn)
+
+    assert launcher._wait_for_health(43210, timeout=10.0, is_alive=lambda: False) is False
+    assert called["conn"] is False
+
+
+def test_wait_for_health_returns_false_on_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = {"now": 0.0}
+
+    def fake_monotonic() -> float:
+        clock["now"] += 0.6
+        return clock["now"]
+
+    class FakeResponse:
+        status = 503
+
+        def read(self) -> bytes:
+            return b"starting"
+
+    class FakeConn:
+        def __init__(self, host: str, port: int, timeout: float) -> None:
+            pass
+
+        def request(self, method: str, path: str) -> None:
+            pass
+
+        def getresponse(self) -> FakeResponse:
+            return FakeResponse()
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(launcher.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(launcher.http.client, "HTTPConnection", FakeConn)
+    monkeypatch.setattr(launcher.time, "sleep", lambda _: None)
+
+    assert launcher._wait_for_health(43210, timeout=1.0) is False
+
+
+def test_runtime_with_token_proxy_delegates_attributes() -> None:
+    base = types.SimpleNamespace(extra_attr="hello", settings=types.SimpleNamespace(api_token=None))
+    patched = types.SimpleNamespace(api_token="secret")
+    proxy = launcher._RuntimeWithToken(base, patched)
+
+    assert proxy.settings is patched
+    assert proxy.extra_attr == "hello"
+
+
+def test_runtime_with_token_fallback_without_model_copy() -> None:
+    no_settings = types.SimpleNamespace()
+    assert launcher._runtime_with_token(no_settings, "tok") is no_settings
+
+    plain_settings = types.SimpleNamespace(settings=types.SimpleNamespace(api_token=None))
+    assert launcher._runtime_with_token(plain_settings, "tok") is plain_settings
 
 
 def test_launcher_module_stays_textual_and_fastapi_free() -> None:

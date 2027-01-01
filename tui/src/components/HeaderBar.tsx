@@ -1,4 +1,4 @@
-import { Show, type Component } from "solid-js";
+import { createMemo, Show, type Component } from "solid-js";
 import type { ConnectionStatus, LayoutBreakpoint } from "../bridge/types";
 import { THEME } from "../theme/palette";
 
@@ -39,8 +39,8 @@ function statusDot(status: ConnectionStatus): { glyph: string; color: string; la
  * (7) Permission indicator
  */
 export const HeaderBar: Component<HeaderBarProps> = (props) => {
-  const conn = () => statusDot(props.connectionStatus);
-  const isCompact = () => props.breakpoint === "compact";
+  const conn = createMemo(() => statusDot(props.connectionStatus));
+  const isCompact = createMemo(() => props.breakpoint === "compact");
 
   return (
     <box
@@ -83,7 +83,7 @@ export const HeaderBar: Component<HeaderBarProps> = (props) => {
       <box flexDirection="row" justifyContent="space-between" width="100%" gap={1}>
         <Show
           when={isCompact()}
-          fallback={<text fg={THEME.textMuted}>ctrl+p cmds · ctrl+b sidebar</text>}
+          fallback={<text fg={THEME.textMuted}>ctrl+k cmds · ctrl+l sidebar</text>}
         >
           <text fg={THEME.text} wrapMode="none">
             {props.sessionTitle}

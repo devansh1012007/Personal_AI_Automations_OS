@@ -1,4 +1,4 @@
-import { Show, type Component } from "solid-js";
+import { createMemo, Show, type Component } from "solid-js";
 import { THEME } from "../theme/palette";
 
 export interface ProgressBannerProps {
@@ -20,7 +20,9 @@ function renderProgressBar(percent: number, width = 16): string {
  * Execution progress strip showing active task, phase, and progress bar/percentage (or idle).
  */
 export const ProgressBanner: Component<ProgressBannerProps> = (props) => {
-  const pct = () => Math.max(0, Math.min(100, Math.round(props.percent ?? 0)));
+  const pct = createMemo(() =>
+    Math.max(0, Math.min(100, Math.round(props.percent ?? 0))),
+  );
 
   return (
     <box
