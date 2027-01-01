@@ -59,9 +59,9 @@ export const HeaderBar: Component<HeaderBarProps> = (props) => {
       width="100%"
       minWidth={0}
       backgroundColor={THEME.surface}
-      border={isUltraCompact() ? undefined : ["bottom"]}
+      border={isUltraCompact() ? [] : ["bottom"]}
       borderStyle={isUltraCompact() ? undefined : "single"}
-      borderColor={THEME.border}
+      borderColor={isUltraCompact() ? undefined : THEME.border}
       paddingX={1}
       flexShrink={0}
     >
@@ -97,7 +97,12 @@ export const HeaderBar: Component<HeaderBarProps> = (props) => {
         <Show
           when={!isUltraCompact()}
           fallback={
-            <box flexDirection="row" gap={1} flexShrink={0}>
+            <box flexDirection="row" gap={1} flexShrink={1} minWidth={0} justifyContent="flex-end">
+              <Show when={!isCompact()}>
+                <text fg={THEME.text} wrapMode="none">
+                  {safeTitle()}
+                </text>
+              </Show>
               <box
                 backgroundColor={THEME.badgeModel}
                 paddingX={1}

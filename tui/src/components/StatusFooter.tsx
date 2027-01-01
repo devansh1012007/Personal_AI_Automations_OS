@@ -146,9 +146,9 @@ export const StatusFooter: Component<StatusFooterProps> = (props) => {
       height={isUltraCompact() ? 1 : 2}
       paddingX={1}
       backgroundColor={THEME.surface}
-      border={isUltraCompact() ? undefined : ["top"]}
+      border={isUltraCompact() ? [] : ["top"]}
       borderStyle={isUltraCompact() ? undefined : "single"}
-      borderColor={THEME.border}
+      borderColor={isUltraCompact() ? undefined : THEME.border}
       flexShrink={0}
       gap={1}
     >

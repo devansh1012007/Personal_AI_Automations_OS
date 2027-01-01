@@ -569,14 +569,30 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
       width="100%"
       minWidth={0}
       backgroundColor={THEME.surface}
-      border={["top"]}
-      borderStyle="single"
-      borderColor={props.focused ? THEME.borderFocus : THEME.border}
+      border={props.compactChrome ? [] : ["top"]}
+      borderStyle={props.compactChrome ? undefined : "single"}
+      borderColor={
+        props.compactChrome
+          ? undefined
+          : props.focused
+            ? THEME.borderFocus
+            : THEME.border
+      }
       paddingX={1}
       flexShrink={0}
       gap={0}
     >
       {/* Element 12: Attachment control bar + live mode badges */}
+      <Show
+        when={
+          !props.compactChrome ||
+          props.attachments.length > 0 ||
+          Boolean(largePasteBadge()) ||
+          Boolean(modeBadgeVim()) ||
+          Boolean(modeBadgeTrigger()) ||
+          stashCount() > 0
+        }
+      >
       <box
         flexDirection="row"
         justifyContent="space-between"
@@ -651,6 +667,7 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
           </box>
         </box>
       </box>
+      </Show>
 
       {/* Autocomplete popup rendered directly above the composer input */}
       <AutocompletePopup

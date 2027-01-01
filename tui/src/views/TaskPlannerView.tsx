@@ -1,4 +1,5 @@
-import { For, Show, createMemo, type Component } from "solid-js";
+import { For, Show, createMemo, createSignal, type Component } from "solid-js";
+import { useKeyboard } from "@opentui/solid";
 import type { ScrollBoxRenderable } from "@opentui/core";
 import type { DashboardTaskEntry, TranscriptMessage } from "../bridge/types";
 import {
@@ -29,18 +30,19 @@ export interface TaskPlannerViewProps {
 
 function planStepBadge(status: PlanStepItem["status"]): {
   glyph: string;
+  label: string;
   color: string;
 } {
   switch (status) {
     case "completed":
-      return { glyph: "✓", color: THEME.success };
+      return { glyph: "✓", label: "OK", color: THEME.success };
     case "running":
-      return { glyph: "●", color: THEME.warning };
+      return { glyph: "●", label: "RUN", color: THEME.warning };
     case "failed":
-      return { glyph: "✕", color: THEME.error };
+      return { glyph: "✕", label: "ERR", color: THEME.error };
     case "pending":
     default:
-      return { glyph: "○", color: THEME.textMuted };
+      return { glyph: "○", label: "WAIT", color: THEME.textMuted };
   }
 }
 
@@ -66,6 +68,42 @@ function messageRoleColor(role: TranscriptMessage["role"]): string {
  * sub-agent roster summaries, and direct Planner conversation scrollbox.
  */
 export const TaskPlannerView: Component<TaskPlannerViewProps> = (props) => {
+  const [selectedAgentIdx, setSelectedAgentIdx] = createSignal(0);
+
+  useKeyboard((event) => {
+    if (!props.focused) return;
+    if (event.name === "escape") {
+      event.preventDefault?.();
+      props.onBackToDashboard?.();
+      return;
+    }
+    if (event.name === "s" && !event.ctrl && !event.meta) {
+      event.preventDefault?.();
+      props.onOpenSubAgentPicker?.();
+      return;
+    }
+    const len = props.subAgents.length;
+    if (len > 0) {
+      if (event.name === "j" || event.name === "down") {
+        event.preventDefault?.();
+        setSelectedAgentIdx((i) => (i + 1) % len);
+        return;
+      }
+      if (event.name === "k" || event.name === "up") {
+        event.preventDefault?.();
+        setSelectedAgentIdx((i) => (i - 1 + len) % len);
+        return;
+      }
+      if (event.name === "return" || event.name === "enter") {
+        const agent = props.subAgents[Math.min(selectedAgentIdx(), len - 1)];
+        if (agent) {
+          event.preventDefault?.();
+          props.onSelectSubAgent?.(agent.id);
+        }
+      }
+    }
+  });
+
   return (
     <box
       flexDirection="column"
@@ -156,7 +194,7 @@ export const TaskPlannerView: Component<TaskPlannerViewProps> = (props) => {
               return (
                 <box flexDirection="row" width="100%" minWidth={0} height={1} gap={1}>
                   <text fg={badge().color} flexShrink={0}>
-                    {badge().glyph}
+                    {badge().glyph} {badge().label}
                   </text>
                   <text fg={THEME.textMuted} flexShrink={0}>
                     {step.index}.

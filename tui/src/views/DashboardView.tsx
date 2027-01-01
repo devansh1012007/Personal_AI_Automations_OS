@@ -111,7 +111,7 @@ export const DashboardView: Component<DashboardViewProps> = (props) => {
     props.selectedTaskId ?? props.tasks[0]?.task_id ?? null,
   );
   const [resolutionNote, setResolutionNote] = createSignal("");
-  const [resolving, setResolving] = createSignal(false);
+  const [resolvingTaskIds, setResolvingTaskIds] = createSignal<ReadonlySet<string>>(new Set());
   const [feedback, setFeedback] = createSignal<{
     kind: "success" | "error";
     text: string;
@@ -141,6 +141,10 @@ export const DashboardView: Component<DashboardViewProps> = (props) => {
   );
 
   const isSelected = createSelector(selectedTaskId);
+  const isSelectedResolving = createMemo(() => {
+    const id = selectedTaskId();
+    return id !== null && resolvingTaskIds().has(id);
+  });
 
   const totalPendingGates = createMemo(() =>
     props.tasks.reduce((sum, task) => sum + task.pending_questions.length, 0),
@@ -153,6 +157,7 @@ export const DashboardView: Component<DashboardViewProps> = (props) => {
     if (nextId !== previousTaskId) {
       previousTaskId = nextId;
       setFeedback(null);
+      setResolutionNote("");
     }
   });
 
@@ -174,14 +179,35 @@ export const DashboardView: Component<DashboardViewProps> = (props) => {
   };
 
   const handleKeyDown = (event: KeyEvent) => {
-    if (event.name === "down") {
+    if (event.name === "down" || event.name === "j") {
       event.preventDefault?.();
       moveSelection(1);
       return;
     }
-    if (event.name === "up") {
+    if (event.name === "up" || event.name === "k") {
       event.preventDefault?.();
       moveSelection(-1);
+      return;
+    }
+    if (event.name === "a" && !event.ctrl && !event.meta) {
+      const task = selectedTask();
+      if (task && task.pending_questions.length > 0) {
+        event.preventDefault?.();
+        void handleResolve(true);
+      }
+      return;
+    }
+    if (event.name === "x" && !event.ctrl && !event.meta) {
+      const task = selectedTask();
+      if (task && task.pending_questions.length > 0) {
+        event.preventDefault?.();
+        void handleResolve(false);
+      }
+      return;
+    }
+    if (event.name === "r" && !event.ctrl && !event.meta) {
+      event.preventDefault?.();
+      props.onRefresh?.();
       return;
     }
     if (event.name === "return" || event.name === "enter") {
@@ -197,6 +223,10 @@ export const DashboardView: Component<DashboardViewProps> = (props) => {
   useKeyboard((event) => {
     if (!props.focused) return;
     if (noteInputRef?.focused) {
+      if (event.name === "escape") {
+        event.preventDefault?.();
+        noteInputRef.blur?.();
+      }
       return;
     }
     handleKeyDown(event);
@@ -204,19 +234,26 @@ export const DashboardView: Component<DashboardViewProps> = (props) => {
 
   const handleResolve = async (approved: boolean) => {
     const task = selectedTask();
-    if (!task || !props.onResolveGate || resolving()) return;
+    if (!task || !props.onResolveGate || resolvingTaskIds().has(task.task_id)) return;
+    const taskId = task.task_id;
     const note = resolutionNote().trim();
-    setResolving(true);
+    setResolvingTaskIds((prev) => {
+      const next = new Set(prev);
+      next.add(taskId);
+      return next;
+    });
     setFeedback(null);
     try {
-      await props.onResolveGate(task.task_id, approved, note);
+      await props.onResolveGate(taskId, approved, note);
       setFeedback({
         kind: "success",
         text: approved
-          ? `Gate approved for ${shortTaskId(task.task_id)}${note ? ` — "${note}"` : ""}`
-          : `Gate rejected for ${shortTaskId(task.task_id)}${note ? ` — "${note}"` : ""}`,
+          ? `Gate approved for ${shortTaskId(taskId)}${note ? ` — "${note}"` : ""}`
+          : `Gate rejected for ${shortTaskId(taskId)}${note ? ` — "${note}"` : ""}`,
       });
-      setResolutionNote("");
+      if (selectedTaskId() === taskId) {
+        setResolutionNote("");
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       setFeedback({
@@ -224,7 +261,11 @@ export const DashboardView: Component<DashboardViewProps> = (props) => {
         text: `Failed to resolve gate: ${message}`,
       });
     } finally {
-      setResolving(false);
+      setResolvingTaskIds((prev) => {
+        const next = new Set(prev);
+        next.delete(taskId);
+        return next;
+      });
     }
   };
 
@@ -585,7 +626,7 @@ export const DashboardView: Component<DashboardViewProps> = (props) => {
                     >
                       <text fg={THEME.success}>
                         <strong>
-                          {resolving() ? "[Working...]" : "[Approve Gate]"}
+                          {isSelectedResolving() ? "[Working...]" : "[Approve Gate]"}
                         </strong>
                       </text>
                     </box>
@@ -596,7 +637,7 @@ export const DashboardView: Component<DashboardViewProps> = (props) => {
                     >
                       <text fg={THEME.error}>
                         <strong>
-                          {resolving() ? "[Working...]" : "[Reject Gate]"}
+                          {isSelectedResolving() ? "[Working...]" : "[Reject Gate]"}
                         </strong>
                       </text>
                     </box>
