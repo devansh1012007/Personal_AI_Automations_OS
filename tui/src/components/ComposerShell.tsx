@@ -1,8 +1,36 @@
-import { For, Show, type Component } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  Show,
+  type Component,
+} from "solid-js";
 import type { KeyEvent, TextareaRenderable } from "@opentui/core";
 import type { AttachmentItem } from "../bridge/types";
+import {
+  searchCommands,
+  type AutocompleteItem,
+} from "../commands/registry";
+import {
+  ComposerEngine,
+  computeComposerHeight,
+  sanitizeClipboardPaste,
+  type VimMode,
+} from "../composer/engine";
+import {
+  applyTriggerCompletion,
+  detectTrigger,
+  type TriggerKind,
+} from "../composer/triggers";
 import { COMMAND_HINTS } from "../keymap/bindings";
 import { THEME } from "../theme/palette";
+import { AutocompletePopup } from "./AutocompletePopup";
+
+export interface SkillCatalogEntry {
+  name: string;
+  description?: string;
+}
 
 export interface ComposerShellProps {
   value: string;
@@ -10,6 +38,12 @@ export interface ComposerShellProps {
   focused?: boolean;
   disabled?: boolean;
   placeholder?: string;
+  workspaceFiles?: string[];
+  skillsCatalog?: SkillCatalogEntry[];
+  engine?: ComposerEngine;
+  vimMode?: VimMode;
+  onVimModeChange?: (mode: VimMode) => void;
+  onStatusMessage?: (message: string) => void;
   onInput?: (value: string) => void;
   onSubmit?: (value: string) => void;
   onRemoveAttachment?: (id: string) => void;
@@ -17,30 +51,348 @@ export interface ComposerShellProps {
   textareaRef?: (el: TextareaRenderable) => void;
 }
 
+const NOTE_TAG_SUGGESTIONS: ReadonlyArray<{
+  tag: string;
+  detail: string;
+}> = [
+  { tag: "#decision", detail: "Record an architectural or design decision" },
+  { tag: "#bug", detail: "Flag a defect or unexpected behavior" },
+  { tag: "#todo", detail: "Add a follow-up action item" },
+  { tag: "#constraint", detail: "Document a hard requirement or boundary" },
+  { tag: "#context", detail: "Attach background context or reference" },
+];
+
+function triggerHintBadge(kind: TriggerKind): string | null {
+  switch (kind) {
+    case "slash":
+      return "[/ CMD]";
+    case "file":
+      return "[@ FILE]";
+    case "skill":
+      return "[$ SKILL]";
+    case "note":
+      return "[# NOTE]";
+    case "shell":
+      return "[! SHELL]";
+    case "none":
+    default:
+      return null;
+  }
+}
+
+function popupTitle(kind: TriggerKind): string {
+  switch (kind) {
+    case "slash":
+      return "Commands (/)";
+    case "file":
+      return "Workspace Files (@)";
+    case "skill":
+      return "Skills ($)";
+    case "note":
+      return "Context Tags (#)";
+    default:
+      return "Suggestions";
+  }
+}
+
+function vimBadgeLabel(mode: VimMode): string | null {
+  switch (mode) {
+    case "normal":
+      return "[VIM:NORMAL]";
+    case "insert":
+      return "[VIM:INSERT]";
+    case "visual":
+      return "[VIM:VISUAL]";
+    case "off":
+    default:
+      return null;
+  }
+}
+
 /**
  * ComposerShell renders Chrome Elements 11–13:
- * (11) Composer multiline input area (Enter submits, Shift+Enter inserts newline)
- * (12) Attachment control bar (chips + [+ Attach] trigger)
+ * (11) Full Composer multiline input area (auto-resize, Vim, undo/redo, stash,
+ *      external editor, history, clipboard sanitization, triggers + autocomplete)
+ * (12) Attachment & live mode badge bar (chips, mode badges, [+ Attach] trigger)
  * (13) Command hint strip (key shortcuts from COMMAND_HINTS)
  */
 export const ComposerShell: Component<ComposerShellProps> = (props) => {
+  const engine = props.engine ?? new ComposerEngine();
+  if (props.value && engine.getValue() !== props.value) {
+    engine.setText(props.value);
+  }
+
   let textareaInstance: TextareaRenderable | undefined;
+  let internalUpdate = false;
+
+  const [internalText, setInternalText] = createSignal(props.value);
+  const [cursorPos, setCursorPos] = createSignal(props.value.length);
+  const [selectedIndex, setSelectedIndex] = createSignal(0);
+  const [dismissedTriggerKey, setDismissedTriggerKey] = createSignal<string | null>(null);
+  const [localVimMode, setLocalVimMode] = createSignal<VimMode>(engine.vimMode);
+  const [stashCount, setStashCount] = createSignal(engine.getStashes().length);
+
+  const effectiveVimMode = createMemo<VimMode>(() => props.vimMode ?? localVimMode());
+
+  // Keep internal state synced with controlled props.value updates from parent.
+  createEffect(() => {
+    const incoming = props.value;
+    if (internalUpdate) {
+      internalUpdate = false;
+      return;
+    }
+    setInternalText(incoming);
+    setCursorPos(incoming.length);
+    if (engine.getValue() !== incoming) {
+      engine.setText(incoming);
+    }
+    if (textareaInstance && textareaInstance.plainText !== incoming) {
+      textareaInstance.setText(incoming);
+    }
+  });
+
+  // Sync controlled vimMode prop into engine when supplied.
+  createEffect(() => {
+    const incoming = props.vimMode;
+    if (incoming !== undefined && engine.vimMode !== incoming) {
+      engine.setVimMode(incoming);
+      setLocalVimMode(incoming);
+    }
+  });
+
+  const currentText = createMemo(() => internalText());
+  const composerHeight = createMemo(() => computeComposerHeight(currentText(), 2, 6));
+  const activeTrigger = createMemo(() => detectTrigger(currentText(), cursorPos()));
+
+  const triggerKey = createMemo(() => {
+    const t = activeTrigger();
+    return `${t.kind}:${t.startIndex}:${t.query}`;
+  });
+
+  const autocompleteItems = createMemo<AutocompleteItem[]>(() => {
+    const t = activeTrigger();
+    const q = t.query.trim().toLowerCase();
+
+    if (t.kind === "slash") {
+      return searchCommands(t.query).map((cmd) => ({
+        id: `cmd:${cmd.name}`,
+        label: cmd.name,
+        insertText: cmd.name,
+        detail: cmd.description,
+        badge: cmd.actionType === "cli_dispatch" ? "cli" : cmd.shortcut,
+      }));
+    }
+
+    if (t.kind === "file") {
+      const files = props.workspaceFiles ?? [];
+      return files
+        .filter((f) => !q || f.toLowerCase().includes(q))
+        .slice(0, 20)
+        .map((filePath) => ({
+          id: `file:${filePath}`,
+          label: `@${filePath}`,
+          insertText: `@${filePath}`,
+          detail: "workspace file",
+          badge: "file",
+        }));
+    }
+
+    if (t.kind === "skill") {
+      const skills = props.skillsCatalog ?? [];
+      return skills
+        .filter(
+          (s) =>
+            !q ||
+            s.name.toLowerCase().includes(q) ||
+            (s.description ?? "").toLowerCase().includes(q),
+        )
+        .slice(0, 20)
+        .map((skill) => ({
+          id: `skill:${skill.name}`,
+          label: `$${skill.name}`,
+          insertText: `$${skill.name}`,
+          detail: skill.description ?? "skill",
+          badge: "skill",
+        }));
+    }
+
+    if (t.kind === "note") {
+      return NOTE_TAG_SUGGESTIONS.filter(
+        (n) => !q || n.tag.slice(1).toLowerCase().includes(q) || n.detail.toLowerCase().includes(q),
+      ).map((n) => ({
+        id: `note:${n.tag}`,
+        label: n.tag,
+        insertText: n.tag,
+        detail: n.detail,
+        badge: "note",
+      }));
+    }
+
+    return [];
+  });
+
+  const isTriggerPopupKind = createMemo(() => {
+    const kind = activeTrigger().kind;
+    return kind === "slash" || kind === "file" || kind === "skill" || kind === "note";
+  });
+
+  const autocompleteOpen = createMemo(() => {
+    if (!isTriggerPopupKind()) return false;
+    if (dismissedTriggerKey() === triggerKey()) return false;
+    return autocompleteItems().length > 0;
+  });
+
+  const clampedSelectedIndex = createMemo(() => {
+    const len = autocompleteItems().length;
+    if (len === 0) return 0;
+    return Math.min(Math.max(selectedIndex(), 0), len - 1);
+  });
 
   const setTextareaRef = (el: TextareaRenderable) => {
     textareaInstance = el;
     props.textareaRef?.(el);
   };
 
+  const syncBuffer = (nextText: string, nextCursor = nextText.length) => {
+    internalUpdate = true;
+    setInternalText(nextText);
+    setCursorPos(nextCursor);
+    setSelectedIndex(0);
+    setDismissedTriggerKey(null);
+    setStashCount(engine.getStashes().length);
+    if (textareaInstance && textareaInstance.plainText !== nextText) {
+      textareaInstance.setText(nextText);
+    }
+    props.onInput?.(nextText);
+  };
+
+  const acceptAutocompleteItem = (item: AutocompleteItem) => {
+    const completed = applyTriggerCompletion(currentText(), activeTrigger(), item.insertText);
+    engine.setText(completed.text, completed.cursor);
+    syncBuffer(completed.text, completed.cursor);
+    textareaInstance?.focus();
+  };
+
   const handleSubmit = () => {
-    const current = textareaInstance?.plainText ?? props.value;
+    const current = textareaInstance?.plainText ?? currentText();
     if (!current.trim() || props.disabled) return;
+    engine.pushHistory(current);
     props.onSubmit?.(current);
+    engine.clear();
+    internalUpdate = true;
+    setInternalText("");
+    setCursorPos(0);
+    setSelectedIndex(0);
+    setDismissedTriggerKey(null);
     textareaInstance?.clear();
   };
 
   const handleKeyDown = (event: KeyEvent) => {
+    const name = (event.name ?? "").toLowerCase();
+
+    // Autocomplete popup interactions take priority when open.
+    if (autocompleteOpen()) {
+      if (name === "tab") {
+        event.preventDefault?.();
+        const item = autocompleteItems()[clampedSelectedIndex()];
+        if (item) {
+          acceptAutocompleteItem(item);
+        }
+        return;
+      }
+      if (name === "down") {
+        event.preventDefault?.();
+        const len = autocompleteItems().length;
+        setSelectedIndex((prev) => (prev + 1) % len);
+        return;
+      }
+      if (name === "up") {
+        event.preventDefault?.();
+        const len = autocompleteItems().length;
+        setSelectedIndex((prev) => (prev - 1 + len) % len);
+        return;
+      }
+      if (name === "escape") {
+        event.preventDefault?.();
+        setDismissedTriggerKey(triggerKey());
+        return;
+      }
+    }
+
+    // Undo / Redo (Ctrl+Z / Ctrl+Y)
+    if (event.ctrl && name === "z") {
+      event.preventDefault?.();
+      if (engine.undo()) {
+        syncBuffer(engine.getValue(), engine.getCursor());
+        props.onStatusMessage?.("Undo");
+      }
+      return;
+    }
+    if (event.ctrl && name === "y") {
+      event.preventDefault?.();
+      if (engine.redo()) {
+        syncBuffer(engine.getValue(), engine.getCursor());
+        props.onStatusMessage?.("Redo");
+      }
+      return;
+    }
+
+    // Stash push (Ctrl+S)
+    if (event.ctrl && name === "s") {
+      event.preventDefault?.();
+      const entry = engine.stashPush();
+      if (entry) {
+        syncBuffer("", 0);
+        props.onStatusMessage?.(`Stashed draft (${engine.getStashes().length} saved)`);
+      } else {
+        props.onStatusMessage?.("Nothing to stash");
+      }
+      return;
+    }
+
+    // External editor (Ctrl+G)
+    if (event.ctrl && name === "g") {
+      event.preventDefault?.();
+      const result = engine.openExternalEditor();
+      if (result.ok) {
+        syncBuffer(engine.getValue(), engine.getCursor());
+        props.onStatusMessage?.("Loaded draft from $EDITOR");
+      } else {
+        props.onStatusMessage?.(`Editor failed: ${result.error ?? "unknown error"}`);
+      }
+      return;
+    }
+
+    // Vim mode key routing when enabled
+    if (effectiveVimMode() !== "off" && !event.meta && !event.super) {
+      const keyToken = name === "escape" ? "Escape" : event.sequence || name;
+      if (engine.handleVimKey(keyToken, Boolean(event.ctrl))) {
+        event.preventDefault?.();
+        setLocalVimMode(engine.vimMode);
+        props.onVimModeChange?.(engine.vimMode);
+        syncBuffer(engine.getValue(), engine.getCursor());
+        return;
+      }
+    }
+
+    // History navigation when autocomplete popup is closed
+    if (name === "up" && !event.ctrl && !event.meta && !event.shift) {
+      if (engine.historyUp()) {
+        event.preventDefault?.();
+        syncBuffer(engine.getValue(), engine.getCursor());
+      }
+      return;
+    }
+    if (name === "down" && !event.ctrl && !event.meta && !event.shift) {
+      if (engine.historyDown()) {
+        event.preventDefault?.();
+        syncBuffer(engine.getValue(), engine.getCursor());
+      }
+      return;
+    }
+
     // Enter submits; Shift+Enter inserts a newline.
-    if (event.name === "return" || event.name === "enter") {
+    if (name === "return" || name === "enter") {
       if (event.shift) {
         return; // Allow textarea default newline insertion
       }
@@ -48,6 +400,9 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
       handleSubmit();
     }
   };
+
+  const modeBadgeVim = createMemo(() => vimBadgeLabel(effectiveVimMode()));
+  const modeBadgeTrigger = createMemo(() => triggerHintBadge(activeTrigger().kind));
 
   return (
     <box
@@ -61,7 +416,7 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
       flexShrink={0}
       gap={0}
     >
-      {/* Element 12: Attachment control bar */}
+      {/* Element 12: Attachment control bar + live mode badges */}
       <box
         flexDirection="row"
         justifyContent="space-between"
@@ -90,29 +445,72 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
             </For>
           </Show>
         </box>
-        <box
-          backgroundColor={THEME.surfaceAlt}
-          paddingX={1}
-          onMouseDown={() => props.onRequestAttach?.()}
-          flexShrink={0}
-        >
-          <text fg={THEME.text}>[+ Attach]</text>
+        <box flexDirection="row" gap={1} alignItems="center" flexShrink={0}>
+          <Show when={modeBadgeVim()}>
+            <box backgroundColor={THEME.badgeAgent} paddingX={1} flexShrink={0}>
+              <text fg={THEME.text}>{modeBadgeVim()}</text>
+            </box>
+          </Show>
+          <Show when={modeBadgeTrigger()}>
+            <box
+              backgroundColor={
+                activeTrigger().kind === "shell" ? THEME.warning : THEME.badgeModel
+              }
+              paddingX={1}
+              flexShrink={0}
+            >
+              <text fg={activeTrigger().kind === "shell" ? THEME.bg : THEME.text}>
+                {modeBadgeTrigger()}
+              </text>
+            </box>
+          </Show>
+          <Show when={stashCount() > 0}>
+            <box backgroundColor={THEME.surfaceAlt} paddingX={1} flexShrink={0}>
+              <text fg={THEME.accent}>{`[STASH:${stashCount()}]`}</text>
+            </box>
+          </Show>
+          <box
+            backgroundColor={THEME.surfaceAlt}
+            paddingX={1}
+            onMouseDown={() => props.onRequestAttach?.()}
+            flexShrink={0}
+          >
+            <text fg={THEME.text}>[+ Attach]</text>
+          </box>
         </box>
       </box>
+
+      {/* Autocomplete popup rendered directly above the composer input */}
+      <AutocompletePopup
+        visible={autocompleteOpen()}
+        title={popupTitle(activeTrigger().kind)}
+        items={autocompleteItems()}
+        selectedIndex={clampedSelectedIndex()}
+        onSelect={acceptAutocompleteItem}
+        onHover={(index) => setSelectedIndex(index)}
+      />
 
       {/* Element 11: Multiline composer input area */}
       <box
         flexDirection="row"
         width="100%"
-        minHeight={2}
+        minHeight={composerHeight()}
         maxHeight={6}
         backgroundColor={THEME.surfaceAlt}
         paddingX={1}
         border={true}
         borderStyle="single"
-        borderColor={props.focused ? THEME.borderFocus : THEME.border}
+        borderColor={
+          activeTrigger().kind === "shell"
+            ? THEME.warning
+            : props.focused
+              ? THEME.borderFocus
+              : THEME.border
+        }
       >
-        <text fg={THEME.accent}>❯ </text>
+        <text fg={activeTrigger().kind === "shell" ? THEME.warning : THEME.accent}>
+          {activeTrigger().kind === "shell" ? "! " : "❯ "}
+        </text>
         <textarea
           ref={setTextareaRef}
           flexGrow={1}
@@ -128,9 +526,17 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
           focused={props.focused}
           onSubmit={handleSubmit}
           onContentChange={(val) => {
-            const text =
-              typeof val === "string" ? val : (textareaInstance?.plainText ?? props.value);
-            props.onInput?.(text);
+            const raw =
+              typeof val === "string" ? val : (textareaInstance?.plainText ?? currentText());
+            const sanitized = sanitizeClipboardPaste(raw);
+            engine.setText(sanitized, sanitized.length);
+            internalUpdate = true;
+            setInternalText(sanitized);
+            setCursorPos(sanitized.length);
+            setSelectedIndex(0);
+            setDismissedTriggerKey(null);
+            setStashCount(engine.getStashes().length);
+            props.onInput?.(sanitized);
           }}
           onKeyDown={handleKeyDown}
         />
