@@ -13,6 +13,7 @@ UI extras.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import http.client
 import os
 import secrets
@@ -191,8 +192,16 @@ def launch_opentui_chat(
     )
     server = uvicorn.Server(config)
 
+    server_error: list[BaseException] = []
+
+    def _run_server() -> None:
+        try:
+            server.run()
+        except BaseException as exc:
+            server_error.append(exc)
+
     thread = threading.Thread(
-        target=server.run,
+        target=_run_server,
         name="paa-opentui-cp",
         daemon=True,
     )
@@ -200,8 +209,10 @@ def launch_opentui_chat(
 
     try:
         if not _wait_for_health(port, is_alive=thread.is_alive):
+            detail = f": {server_error[0]}" if server_error else ""
             raise RuntimeError(
-                f"control-plane server on http://{_LOOPBACK_HOST}:{port}/health did not respond"
+                f"control-plane server on http://{_LOOPBACK_HOST}:{port}/health "
+                f"did not respond{detail}"
             )
 
         env = dict(os.environ)
@@ -222,7 +233,25 @@ def launch_opentui_chat(
                 cwd=str(tui_dir),
                 env=env,
             )
-            return int(await proc.wait())
+            try:
+                return int(await proc.wait())
+            except BaseException:
+                if proc.returncode is None:
+                    with_suppress = False
+                    try:
+                        proc.terminate()
+                    except ProcessLookupError:
+                        with_suppress = True
+                    if not with_suppress:
+                        try:
+                            await asyncio.wait_for(proc.wait(), timeout=2.0)
+                        except TimeoutError:
+                            with contextlib.suppress(ProcessLookupError):
+                                proc.kill()
+                            await proc.wait()
+                        except ProcessLookupError:
+                            pass
+                raise
 
         return asyncio.run(_spawn_and_wait())
     finally:

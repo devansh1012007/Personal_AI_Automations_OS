@@ -121,6 +121,7 @@ async def _detect_git_branch(repo_root: Path) -> str | None:
     git_bin = shutil.which("git")
     if git_bin is None:
         return None
+    proc: asyncio.subprocess.Process | None = None
     try:
         proc = await asyncio.create_subprocess_exec(
             git_bin,
@@ -132,9 +133,16 @@ async def _detect_git_branch(repo_root: Path) -> str | None:
             stderr=asyncio.subprocess.PIPE,
         )
         stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=2.0)
-    except (OSError, TimeoutError):
+    except TimeoutError:
+        if proc is not None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            with contextlib.suppress(OSError, ProcessLookupError):
+                await proc.communicate()
         return None
-    if proc.returncode != 0:
+    except OSError:
+        return None
+    if proc is None or proc.returncode != 0:
         return None
     branch = stdout.decode("utf-8", errors="replace").strip()
     return branch or None
@@ -466,14 +474,24 @@ def create_control_plane_router(
             try:
                 proj = await project_task(runtime.ledger, cid)
                 phase_str = proj.phase.value
-            except Exception:
+            except Exception as exc:
+                log.debug(
+                    "control_plane.dashboard_project_failed",
+                    correlation_id=item.correlation_id,
+                    error=redact(str(exc)),
+                )
                 phase_str = item.status
             sub_agent_count = 0
             try:
                 hier = await project_task_hierarchy_from_ledger(runtime.ledger, cid)
                 if hier is not None:
                     sub_agent_count = hier.child_count + hier.segment_count
-            except Exception:
+            except Exception as exc:
+                log.debug(
+                    "control_plane.dashboard_hierarchy_failed",
+                    correlation_id=item.correlation_id,
+                    error=redact(str(exc)),
+                )
                 sub_agent_count = 0
             pending_questions = list(gates_by_task.get(item.correlation_id, []))
             for question in item.open_questions:
@@ -720,7 +738,12 @@ def create_control_plane_router(
                 except Exception as exc:
                     log.warning("control_plane.settings_apply_failed", error=redact(str(exc)))
             return response
-        result = apply_settings_patch(body.updates, persist=True)
+        result = await asyncio.to_thread(
+            apply_settings_patch,
+            body.updates,
+            settings=runtime.settings,
+            persist=True,
+        )
         if not result.errors and result.persisted:
             _refresh_runtime_settings(runtime)
         return result
@@ -733,7 +756,7 @@ def create_control_plane_router(
     async def settings_reset(field_name: str) -> SettingsResetResponse:
         runtime = app_state_getter()
         try:
-            removed = reset_setting_key(field_name)
+            removed = await asyncio.to_thread(reset_setting_key, field_name)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
@@ -764,7 +787,9 @@ def create_control_plane_router(
     async def providers_upsert(body: ProviderUpsertRequest) -> ProviderSummary:
         runtime = app_state_getter()
         try:
-            summary = upsert_provider(body, settings=runtime.settings)
+            summary = await asyncio.to_thread(
+                upsert_provider, body, settings=runtime.settings
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         _refresh_runtime_settings(runtime)
@@ -778,7 +803,9 @@ def create_control_plane_router(
     async def providers_remove(provider_id: str) -> ProviderRemoveResponse:
         runtime = app_state_getter()
         try:
-            removed = remove_provider(provider_id, settings=runtime.settings)
+            removed = await asyncio.to_thread(
+                remove_provider, provider_id, settings=runtime.settings
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         _refresh_runtime_settings(runtime)
@@ -801,7 +828,9 @@ def create_control_plane_router(
     async def providers_select_model(body: SelectModelRequest) -> SelectModelResponse:
         runtime = app_state_getter()
         try:
-            selected = select_active_model(body, settings=runtime.settings)
+            selected = await asyncio.to_thread(
+                select_active_model, body, settings=runtime.settings
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         _refresh_runtime_settings(runtime)
@@ -902,9 +931,15 @@ def create_control_plane_router(
         except WebSocketDisconnect:
             pass
         finally:
-            for active_task in (sender_task, receiver_task):
-                if active_task is not None and not active_task.done():
-                    active_task.cancel()
+            to_cancel = [
+                active_task
+                for active_task in (sender_task, receiver_task)
+                if active_task is not None and not active_task.done()
+            ]
+            for active_task in to_cancel:
+                active_task.cancel()
+            if to_cancel:
+                await asyncio.gather(*to_cancel, return_exceptions=True)
             if callable(remove_listener):
                 remove_listener(_on_ledger_event)
 

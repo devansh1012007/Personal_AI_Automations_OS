@@ -1,4 +1,4 @@
-import { For, Show, type Component } from "solid-js";
+import { For, Show, createMemo, type Component } from "solid-js";
 import type { ScrollBoxRenderable } from "@opentui/core";
 import type { DashboardTaskEntry, TranscriptMessage } from "../bridge/types";
 import {
@@ -8,6 +8,10 @@ import {
   type SubAgentSummary,
 } from "../components/SubAgentPickerModal";
 import { THEME } from "../theme/palette";
+import {
+  stripSingleLineControls,
+  stripTerminalControls,
+} from "../utils/sanitize";
 
 export type { PlanStepItem, SubAgentSummary };
 
@@ -86,7 +90,7 @@ export const TaskPlannerView: Component<TaskPlannerViewProps> = (props) => {
         gap={1}
         flexShrink={0}
       >
-        <box flexDirection="row" gap={1} alignItems="center" flexShrink={1}>
+        <box flexDirection="row" gap={1} alignItems="center" flexShrink={1} minWidth={0}>
           <box
             backgroundColor={THEME.surfaceAlt}
             paddingX={1}
@@ -103,13 +107,14 @@ export const TaskPlannerView: Component<TaskPlannerViewProps> = (props) => {
             }
           >
             {(task) => (
-              <box flexDirection="row" gap={1} alignItems="center" flexShrink={1}>
+              <box flexDirection="row" gap={1} alignItems="center" flexShrink={1} minWidth={0}>
                 <text fg={THEME.text} wrapMode="none">
-                  <strong>{task().goal}</strong>
+                  <strong>{stripSingleLineControls(task().goal)}</strong>
                 </text>
                 <box backgroundColor={THEME.badgeModel} paddingX={1} flexShrink={0}>
                   <text fg={THEME.text}>
-                    {task().phase} · {task().status}
+                    {stripSingleLineControls(task().phase)} ·{" "}
+                    {stripSingleLineControls(task().status)}
                   </text>
                 </box>
               </box>
@@ -147,9 +152,9 @@ export const TaskPlannerView: Component<TaskPlannerViewProps> = (props) => {
         >
           <For each={props.planSteps}>
             {(step) => {
-              const badge = () => planStepBadge(step.status);
+              const badge = createMemo(() => planStepBadge(step.status));
               return (
-                <box flexDirection="row" width="100%" height={1} gap={1}>
+                <box flexDirection="row" width="100%" minWidth={0} height={1} gap={1}>
                   <text fg={badge().color} flexShrink={0}>
                     {badge().glyph}
                   </text>
@@ -157,11 +162,11 @@ export const TaskPlannerView: Component<TaskPlannerViewProps> = (props) => {
                     {step.index}.
                   </text>
                   <text fg={THEME.text} wrapMode="none" flexGrow={1}>
-                    {step.title}
+                    {stripSingleLineControls(step.title)}
                   </text>
                   <Show when={step.agentRole}>
                     <text fg={THEME.accent} flexShrink={0}>
-                      [{step.agentRole}]
+                      [{stripSingleLineControls(step.agentRole!)}]
                     </text>
                   </Show>
                 </box>
@@ -192,13 +197,16 @@ export const TaskPlannerView: Component<TaskPlannerViewProps> = (props) => {
         >
           <For each={props.subAgents}>
             {(agent) => {
-              const badge = () => subAgentStatusBadge(agent.status);
-              const line = () =>
-                `${badge().glyph} ${agent.role} — ${collapseToSingleLine(agent.summary, 68)} (${agent.stepsCompleted}/${agent.totalSteps})`;
+              const badge = createMemo(() => subAgentStatusBadge(agent.status));
+              const line = createMemo(
+                () =>
+                  `${badge().glyph} ${stripSingleLineControls(agent.role)} — ${collapseToSingleLine(agent.summary, 68)} (${agent.stepsCompleted}/${agent.totalSteps})`,
+              );
               return (
                 <box
                   flexDirection="row"
                   width="100%"
+                  minWidth={0}
                   height={1}
                   onMouseDown={() => props.onSelectSubAgent?.(agent.id)}
                 >
@@ -245,7 +253,11 @@ export const TaskPlannerView: Component<TaskPlannerViewProps> = (props) => {
                 >
                   <box flexDirection="row" gap={1}>
                     <text fg={messageRoleColor(msg.role)}>
-                      <strong>{msg.author || msg.role.toUpperCase()}</strong>
+                      <strong>
+                        {stripSingleLineControls(
+                          msg.author || msg.role.toUpperCase(),
+                        )}
+                      </strong>
                     </text>
                     <Show when={msg.timestamp}>
                       <text fg={THEME.textMuted}>{msg.timestamp}</text>
@@ -258,7 +270,7 @@ export const TaskPlannerView: Component<TaskPlannerViewProps> = (props) => {
                   >
                     {msg.role === "sub_agent"
                       ? collapseToSingleLine(msg.content, 80)
-                      : msg.content}
+                      : stripTerminalControls(msg.content)}
                   </text>
                 </box>
               )}

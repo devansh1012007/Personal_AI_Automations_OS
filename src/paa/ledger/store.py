@@ -696,7 +696,7 @@ class LedgerStore:
                     "ledger.listener_failed",
                     event_type=event.event_type.value,
                     correlation_id=str(event.correlation_id),
-                    error=str(exc),
+                    error=redact(str(exc)),
                 )
                 continue
             if inspect.isawaitable(result):
@@ -727,7 +727,7 @@ class LedgerStore:
                     "ledger.listener_failed",
                     event_type=event.event_type.value,
                     correlation_id=str(event.correlation_id),
-                    error=str(exc),
+                    error=redact(str(exc)),
                 )
 
         task = loop.create_task(_run())
@@ -743,7 +743,7 @@ class LedgerStore:
                     "ledger.listener_task_failed",
                     event_type=event.event_type.value,
                     correlation_id=str(event.correlation_id),
-                    error=str(exc),
+                    error=redact(str(exc)),
                 )
 
         task.add_done_callback(_on_done)
@@ -777,5 +777,7 @@ def _row_to_event(row: Any) -> LedgerEvent:
 import asyncio  # noqa: E402
 import inspect  # noqa: E402
 from collections.abc import Awaitable, Callable  # noqa: E402
+
+from paa.models.base import redact  # noqa: E402
 
 LedgerListener = Callable[[LedgerEvent], Awaitable[None] | None]

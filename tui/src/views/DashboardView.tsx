@@ -15,6 +15,10 @@ import type {
 } from "@opentui/core";
 import type { DashboardTaskEntry } from "../bridge/types";
 import { THEME } from "../theme/palette";
+import {
+  stripSingleLineControls,
+  stripTerminalControls,
+} from "../utils/sanitize";
 
 export interface DashboardViewProps {
   tasks: DashboardTaskEntry[];
@@ -192,7 +196,7 @@ export const DashboardView: Component<DashboardViewProps> = (props) => {
 
   useKeyboard((event) => {
     if (!props.focused) return;
-    if (noteInputRef?.focused && (event.name === "return" || event.name === "enter")) {
+    if (noteInputRef?.focused) {
       return;
     }
     handleKeyDown(event);
@@ -379,19 +383,19 @@ export const DashboardView: Component<DashboardViewProps> = (props) => {
                         {shortTaskId(task.task_id)}
                       </text>
                     </box>
-                    <box flexGrow={1} flexShrink={1}>
+                    <box flexGrow={1} flexShrink={1} minWidth={0}>
                       <text fg={THEME.text} wrapMode="none">
-                        {task.goal}
+                        {stripSingleLineControls(task.goal)}
                       </text>
                     </box>
                     <box width={12} flexShrink={0}>
                       <text fg={THEME.textMuted} wrapMode="none">
-                        {task.phase}
+                        {stripSingleLineControls(task.phase)}
                       </text>
                     </box>
                     <box width={12} flexShrink={0}>
                       <text fg={statusColor(task.status)} wrapMode="none">
-                        {task.status}
+                        {stripSingleLineControls(task.status)}
                       </text>
                     </box>
                     <box width={8} justifyContent="flex-end" flexShrink={0}>
@@ -441,14 +445,15 @@ export const DashboardView: Component<DashboardViewProps> = (props) => {
                 justifyContent="space-between"
                 alignItems="center"
                 width="100%"
+                minWidth={0}
                 gap={1}
               >
-                <box flexDirection="row" gap={1} flexShrink={1}>
+                <box flexDirection="row" gap={1} flexShrink={1} minWidth={0}>
                   <text fg={THEME.accent}>
                     <strong>Task {shortTaskId(task().task_id)}</strong>
                   </text>
                   <text fg={THEME.text} wrapMode="none">
-                    {task().goal}
+                    {stripSingleLineControls(task().goal)}
                   </text>
                 </box>
                 <box flexDirection="row" gap={1} flexShrink={0}>
@@ -476,9 +481,11 @@ export const DashboardView: Component<DashboardViewProps> = (props) => {
               {/* Metadata line */}
               <box flexDirection="row" gap={2} width="100%">
                 <text fg={THEME.textMuted}>ID: {task().task_id}</text>
-                <text fg={THEME.textMuted}>Phase: {task().phase}</text>
+                <text fg={THEME.textMuted}>
+                  Phase: {stripSingleLineControls(task().phase)}
+                </text>
                 <text fg={statusColor(task().status)}>
-                  Status: {task().status}
+                  Status: {stripSingleLineControls(task().status)}
                 </text>
                 <text fg={THEME.textMuted}>
                   Sub-Agents: {task().sub_agent_count}
@@ -517,15 +524,21 @@ export const DashboardView: Component<DashboardViewProps> = (props) => {
 
                   <For each={task().pending_questions}>
                     {(question, idx) => {
-                      const prompt = extractQuestionPrompt(question, idx());
-                      const meta = extractQuestionMeta(question);
+                      const prompt = () =>
+                        stripTerminalControls(
+                          extractQuestionPrompt(question, idx()),
+                        );
+                      const meta = () => {
+                        const raw = extractQuestionMeta(question);
+                        return raw ? stripSingleLineControls(raw) : null;
+                      };
                       return (
                         <box flexDirection="column" width="100%">
                           <text fg={THEME.text} wrapMode="word">
-                            {idx() + 1}. {prompt}
+                            {idx() + 1}. {prompt()}
                           </text>
-                          <Show when={meta}>
-                            <text fg={THEME.textMuted}>{meta}</text>
+                          <Show when={meta()}>
+                            {(m) => <text fg={THEME.textMuted}>{m()}</text>}
                           </Show>
                         </box>
                       );
@@ -596,7 +609,7 @@ export const DashboardView: Component<DashboardViewProps> = (props) => {
                               : THEME.error
                           }
                         >
-                          {fb().text}
+                          {stripTerminalControls(fb().text)}
                         </text>
                       )}
                     </Show>

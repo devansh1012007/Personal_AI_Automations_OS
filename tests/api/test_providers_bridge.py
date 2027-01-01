@@ -681,3 +681,115 @@ def test_malformed_descriptor_files_and_default_path_upsert(
             env_path=env_file,
         )
 
+
+def test_remove_provider_preserves_shared_env_var(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    _clear_hosted_env(monkeypatch)
+    env_file = tmp_path / ".env"
+    desc_file = tmp_path / "providers.json"
+    settings = _make_settings(tmp_path, desc_file)
+
+    # Custom provider sharing a built-in env var (OPENAI_API_KEY).
+    upsert_provider(
+        ProviderUpsertRequest(
+            id="openai_proxy",
+            kind="openai_compat",
+            api_key="dummy-shared-builtin",
+            env_var="OPENAI_API_KEY",
+            base_url="https://proxy.example.com",
+            default_model="proxy-1",
+        ),
+        settings=settings,
+        env_path=env_file,
+    )
+    assert remove_provider("openai_proxy", settings=settings, env_path=env_file) is True
+    assert dotenv_values(env_file).get("OPENAI_API_KEY") == "dummy-shared-builtin"
+
+    # Two custom providers sharing a custom env var.
+    upsert_provider(
+        ProviderUpsertRequest(
+            id="gw_one",
+            kind="openai_compat",
+            api_key="dummy-shared-custom",
+            env_var="SHARED_GW_KEY",
+            base_url="https://one.example.com",
+            default_model="m1",
+        ),
+        settings=settings,
+        env_path=env_file,
+    )
+    upsert_provider(
+        ProviderUpsertRequest(
+            id="gw_two",
+            kind="openai_compat",
+            env_var="SHARED_GW_KEY",
+            base_url="https://two.example.com",
+            default_model="m2",
+        ),
+        settings=settings,
+        env_path=env_file,
+    )
+    assert remove_provider("gw_one", settings=settings, env_path=env_file) is True
+    assert dotenv_values(env_file).get("SHARED_GW_KEY") == "dummy-shared-custom"
+
+    # Removing the last referencing custom provider unsets the env var.
+    assert remove_provider("gw_two", settings=settings, env_path=env_file) is True
+    assert dotenv_values(env_file).get("SHARED_GW_KEY") is None
+
+
+async def test_probe_builtin_and_custom_redact_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from paa.api import providers_bridge as pb
+
+    desc_file = tmp_path / "providers.json"
+    desc_file.write_text(
+        json.dumps(
+            {
+                "providers": [
+                    {
+                        "id": "custom_err",
+                        "kind": "openai_compat",
+                        "base_url": "http://127.0.0.1:9999",
+                        "default_model": "m",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings = _make_settings(tmp_path, desc_file)
+
+    class FailingOllama:
+        def __init__(self, model: str, *, base_url: str) -> None:
+            pass
+
+        async def list_models(self) -> list[str]:
+            raise RuntimeError("boom with dummy-secret-val")
+
+        async def aclose(self) -> None:
+            return None
+
+    class FailingOpenAI:
+        def __init__(self, model: str, **kwargs: object) -> None:
+            pass
+
+        async def list_models(self) -> list[str]:
+            raise RuntimeError("custom boom with dummy-secret-val")
+
+        async def aclose(self) -> None:
+            return None
+
+    monkeypatch.setattr(pb, "redact", lambda text: text.replace("dummy-secret-val", "[REDACTED]"))
+    monkeypatch.setattr(pb, "OllamaProvider", FailingOllama)
+    monkeypatch.setattr(pb, "OpenAICompatibleProvider", FailingOpenAI)
+
+    builtin_res = await probe_provider("ollama", settings=settings)
+    assert builtin_res.reachable is False
+    assert builtin_res.error == "boom with [REDACTED]"
+
+    custom_res = await probe_provider("custom_err", settings=settings)
+    assert custom_res.reachable is False
+    assert custom_res.error == "custom boom with [REDACTED]"

@@ -1,6 +1,7 @@
-import { For, Show, type Component } from "solid-js";
+import { createSelector, For, Show, type Component } from "solid-js";
 import type { DashboardTaskEntry, ViewTier } from "../bridge/types";
 import { THEME } from "../theme/palette";
+import { stripTerminalControls } from "../utils/sanitize";
 
 export interface SidebarPaneProps {
   width: number;
@@ -36,6 +37,9 @@ function taskStatusGlyph(status: string): { glyph: string; color: string } {
  * Displays quick tier buttons (`[News AI]`, `[Dashboard]`), pending gates badge, and clickable tasks.
  */
 export const SidebarPane: Component<SidebarPaneProps> = (props) => {
+  const isTierActive = createSelector(() => props.activeTier);
+  const isTaskSelected = createSelector(() => props.activeTaskId);
+
   return (
     <box
       flexDirection="column"
@@ -58,7 +62,7 @@ export const SidebarPane: Component<SidebarPaneProps> = (props) => {
         <box flexDirection="row" gap={1} flexWrap="wrap" marginBottom={0}>
           <For each={TIER_BUTTONS}>
             {(tier) => {
-              const isActive = () => props.activeTier === tier.id;
+              const isActive = () => isTierActive(tier.id);
               return (
                 <box
                   height={1}
@@ -124,9 +128,10 @@ export const SidebarPane: Component<SidebarPaneProps> = (props) => {
             <box flexDirection="column" gap={0}>
               <For each={props.tasks}>
                 {(task) => {
-                  const st = taskStatusGlyph(task.status);
-                  const isSelected = () => props.activeTaskId === task.task_id;
+                  const st = () => taskStatusGlyph(task.status);
+                  const isSelected = () => isTaskSelected(task.task_id);
                   const gateCount = () => task.pending_questions.length;
+                  const safeGoal = () => stripTerminalControls(task.goal);
                   return (
                     <box
                       flexDirection="row"
@@ -136,13 +141,13 @@ export const SidebarPane: Component<SidebarPaneProps> = (props) => {
                       backgroundColor={isSelected() ? THEME.surfaceAlt : THEME.surface}
                       onMouseDown={() => props.onSelectTask?.(task.task_id)}
                     >
-                      <text fg={st.color}>{st.glyph}</text>
+                      <text fg={st().color}>{st().glyph}</text>
                       <text
                         fg={isSelected() ? THEME.accent : THEME.text}
                         wrapMode="none"
                         flexGrow={1}
                       >
-                        {isSelected() ? <strong>{task.goal}</strong> : task.goal}
+                        {isSelected() ? <strong>{safeGoal()}</strong> : safeGoal()}
                       </text>
                       <Show when={gateCount() > 0}>
                         <text fg={THEME.warning} flexShrink={0}>

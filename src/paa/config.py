@@ -1915,6 +1915,7 @@ def _atomic_write_text(path: Path, text: str) -> None:
     and defaults to owner-only ``0o600`` when creating a new file (``.env``
     may carry credentials alongside configuration).
     """
+    path.parent.mkdir(parents=True, exist_ok=True)
     mode = stat.S_IMODE(path.stat().st_mode) if path.is_file() else 0o600
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
@@ -2082,6 +2083,8 @@ def set_env_keys(
                         replaced.add(existing_key)
                         changed = True
                         continue
+                    changed = True
+                    continue
             out.append(existing)
 
         additions = [

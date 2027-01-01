@@ -549,8 +549,10 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
             if (sanitized !== raw) {
               textareaInstance?.setText(sanitized);
             }
-            const rawCursor = (textareaInstance as { cursorOffset?: number } | undefined)
-              ?.cursorOffset;
+            const rawCursor =
+              textareaInstance && "cursorOffset" in textareaInstance
+                ? textareaInstance.cursorOffset
+                : undefined;
             const nextCursor =
               typeof rawCursor === "number"
                 ? Math.max(0, Math.min(rawCursor, sanitized.length))

@@ -347,6 +347,36 @@ describe("DashboardView", () => {
     }
   });
 
+  test("ignores ArrowDown task switching while gate note input is focused", async () => {
+    const selected: string[] = [];
+
+    const setup = await testRender(
+      () => (
+        <DashboardView
+          tasks={SAMPLE_TASKS}
+          selectedTaskId="task-alpha-12345678"
+          onSelectTask={(taskId) => selected.push(taskId)}
+          focused={true}
+        />
+      ),
+      { width: 120, height: 32 },
+    );
+
+    try {
+      await setup.renderOnce();
+      const frame = setup.captureCharFrame();
+      const noteCoords = findTextCoords(frame, "Add optional approval note");
+      await setup.mockMouse.click(noteCoords.x, noteCoords.y);
+      await setup.renderOnce();
+
+      setup.mockInput.pressArrow("down");
+      await setup.renderOnce();
+      expect(selected).toEqual([]);
+    } finally {
+      await setup.dispose();
+    }
+  });
+
   test("renders clean empty state when no tasks exist", async () => {
     const setup = await testRender(
       () => <DashboardView tasks={[]} focused={true} />,

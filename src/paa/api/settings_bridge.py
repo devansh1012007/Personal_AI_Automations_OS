@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import json
 import os
+import types
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
+from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal, Union, get_args, get_origin
 
@@ -202,7 +204,7 @@ def _unwrap_annotation(annotation: Any) -> Any:
             if args:
                 current = args[0]
                 continue
-        if origin is Union or str(origin) == "<class 'types.UnionType'>":
+        if origin is Union or origin is types.UnionType:
             args = get_args(current)
             non_none = [arg for arg in args if arg is not type(None)]
             if len(non_none) == 1:
@@ -408,6 +410,7 @@ def _collect_descriptors(
     return descriptors
 
 
+@lru_cache(maxsize=1)
 def _descriptor_maps() -> tuple[list[_FieldDescriptor], dict[str, _FieldDescriptor]]:
     descriptors = _collect_descriptors(Settings)
     lookup: dict[str, _FieldDescriptor] = {}
@@ -531,6 +534,8 @@ def _evaluate_patch(
         desc = lookup.get(raw_key)
         if desc is None:
             errors[raw_key] = f"unknown setting: {raw_key}"
+            continue
+        if desc.is_secret and raw_value == _MASKED_VALUE:
             continue
 
         old_raw = _get_nested_value(settings, desc.path)

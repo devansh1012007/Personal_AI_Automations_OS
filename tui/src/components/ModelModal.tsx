@@ -10,6 +10,7 @@ import {
 import { useKeyboard } from "@opentui/solid";
 import type { InputRenderable, KeyEvent } from "@opentui/core";
 import { THEME } from "../theme/palette";
+import { maskSecret, stripTerminalControls } from "../utils/sanitize";
 
 export type ProviderUpsertKind =
   | "openai_compat"
@@ -135,11 +136,6 @@ function truncateText(text: string, maxLen: number): string {
   return `${text.slice(0, maxLen - 1)}…`;
 }
 
-function maskSecret(value: string): string {
-  if (!value) return "";
-  return "•".repeat(Math.min(value.length, 24));
-}
-
 function formatLatency(ms: number): string {
   if (!Number.isFinite(ms)) return "?ms";
   return ms >= 100 ? `${Math.round(ms)}ms` : `${ms.toFixed(ms < 10 ? 1 : 0)}ms`;
@@ -187,6 +183,8 @@ export const ModelModal: Component<ModelModalProps> = (props) => {
   let defaultModelInputRef: InputRenderable | undefined;
 
   createEffect(() => {
+    setFormOpen(false);
+    setFormApiKey("");
     if (props.visible) {
       setActionError(null);
       setModelIndex(0);
@@ -212,20 +210,28 @@ export const ModelModal: Component<ModelModalProps> = (props) => {
     () => configuredProviderIds().size,
   );
 
+  const normalizedQuery = createMemo(() => searchQuery().trim().toLowerCase());
+
+  const indexedModels = createMemo<
+    Array<{ model: ProviderModelOption; haystack: string }>
+  >(() =>
+    (props.catalog?.available_models ?? []).map((model) => ({
+      model,
+      haystack: `${model.model_id}\0${model.provider_id}\0${model.display_name}`.toLowerCase(),
+    })),
+  );
+
   // Strict configured-only filter: never expose models belonging to unconfigured providers.
   const configuredModels = createMemo<ProviderModelOption[]>(() => {
     const allowed = configuredProviderIds();
-    const raw = props.catalog?.available_models ?? [];
-    const q = searchQuery().trim().toLowerCase();
-    return raw.filter((m) => {
-      if (!allowed.has(m.provider_id)) return false;
-      if (!q) return true;
-      return (
-        m.model_id.toLowerCase().includes(q) ||
-        m.provider_id.toLowerCase().includes(q) ||
-        m.display_name.toLowerCase().includes(q)
-      );
-    });
+    const q = normalizedQuery();
+    const out: ProviderModelOption[] = [];
+    for (const entry of indexedModels()) {
+      if (!allowed.has(entry.model.provider_id)) continue;
+      if (q && !entry.haystack.includes(q)) continue;
+      out.push(entry.model);
+    }
+    return out;
   });
 
   const clampedModelIndex = createMemo(() => {
@@ -403,6 +409,10 @@ export const ModelModal: Component<ModelModalProps> = (props) => {
           }),
     };
     const apiKey = formApiKey().trim();
+    if (isEditingBuiltin() && apiKey.length === 0) {
+      setActionError("API key is required to update a built-in provider.");
+      return;
+    }
     if (apiKey) {
       payload.api_key = apiKey;
     }
@@ -467,13 +477,14 @@ export const ModelModal: Component<ModelModalProps> = (props) => {
           !event.ctrl &&
           !event.meta &&
           typeof event.sequence === "string" &&
-          event.sequence.length > 0 &&
-          event.sequence >= " " &&
-          event.sequence !== "\x7f"
+          event.sequence.length > 0
         ) {
-          event.preventDefault?.();
-          setFormApiKey((prev) => prev + event.sequence);
-          return;
+          const clean = event.sequence.replace(/[\x00-\x1f\x7f]/g, "");
+          if (clean.length > 0) {
+            event.preventDefault?.();
+            setFormApiKey((prev) => prev + clean);
+            return;
+          }
         }
       }
       if (event.name === "return" || event.name === "enter") {
@@ -552,9 +563,13 @@ export const ModelModal: Component<ModelModalProps> = (props) => {
 
   useKeyboard(handleKeyDown);
 
-  const displayedError = () => actionError() || props.error || null;
+  const displayedError = () => {
+    const err = actionError() || props.error || null;
+    return err ? stripTerminalControls(err) : null;
+  };
   const activeSummary = () => {
     if (!props.activeProvider && !props.activeModel) return "";
+    if (!props.activeProvider) return props.activeModel;
     if (!props.activeModel) return props.activeProvider;
     return `${props.activeProvider}/${props.activeModel}`;
   };
@@ -1019,14 +1034,7 @@ export const ModelModal: Component<ModelModalProps> = (props) => {
                         </text>
                       }
                     >
-                      <box
-                        flexDirection="row"
-                        gap={1}
-                        onMouseDown={() => {
-                          setActiveField("kind");
-                          cycleFormKind(1);
-                        }}
-                      >
+                      <box flexDirection="row" gap={1}>
                         <For each={PROVIDER_KINDS}>
                           {(k) => {
                             const selected = () => formKind() === k;
@@ -1351,90 +1359,99 @@ export const ModelModal: Component<ModelModalProps> = (props) => {
                                       </text>
                                     }
                                   >
-                                    <Show
-                                      when={probe()?.reachable}
-                                      fallback={
-                                        <text fg={THEME.error} wrapMode="none">
-                                          ✕ {probe()?.error ?? "unreachable"} ·{" "}
+                                      <Show
+                                        when={probe()?.reachable}
+                                        fallback={
+                                          <text fg={THEME.error} wrapMode="none">
+                                            ✕{" "}
+                                            {stripTerminalControls(
+                                              probe()?.error ?? "unreachable",
+                                            )}{" "}
+                                            ·{" "}
+                                            {formatLatency(
+                                              probe()?.latency_ms ?? 0,
+                                            )}
+                                          </text>
+                                        }
+                                      >
+                                        <text fg={THEME.success} wrapMode="none">
+                                          ✓ reachable ·{" "}
                                           {formatLatency(
                                             probe()?.latency_ms ?? 0,
-                                          )}
+                                          )}{" "}
+                                          · {probe()?.models.length ?? 0}{" "}
+                                          discovered model
+                                          {(probe()?.models.length ?? 0) === 1
+                                            ? ""
+                                            : "s"}
                                         </text>
-                                      }
-                                    >
-                                      <text fg={THEME.success} wrapMode="none">
-                                        ✓ reachable ·{" "}
-                                        {formatLatency(
-                                          probe()?.latency_ms ?? 0,
-                                        )}{" "}
-                                        · {probe()?.models.length ?? 0}{" "}
-                                        discovered model
-                                        {(probe()?.models.length ?? 0) === 1
-                                          ? ""
-                                          : "s"}
-                                      </text>
+                                      </Show>
                                     </Show>
-                                  </Show>
-                                </box>
-                              </Show>
-                            </box>
-                          );
-                        }}
-                      </For>
-                    </box>
-                  </scrollbox>
-                </Show>
+                                  </box>
+                                </Show>
+                              </box>
+                            );
+                          }}
+                        </For>
+                      </box>
+                    </scrollbox>
+                  </Show>
 
-                {/* Selected provider quick probe summary */}
-                <Show when={selectedProvider() && !selectedProbe()}>
-                  <box
-                    width="100%"
-                    height={1}
-                    paddingX={1}
-                    backgroundColor={THEME.surfaceAlt}
-                    flexShrink={0}
+                  {/* Selected provider quick probe summary */}
+                  <Show
+                    when={!selectedProbe() ? selectedProvider() : null}
                   >
-                    <text fg={THEME.textMuted} wrapMode="none">
-                      Selected: {selectedProvider()!.id} (
-                      {selectedProvider()!.kind}
-                      {selectedProvider()!.is_custom ? ", custom" : ""})
-                      {selectedProvider()!.env_var
-                        ? ` · env ${selectedProvider()!.env_var}`
-                        : ""}
-                    </text>
-                  </box>
-                </Show>
-              </box>
+                    {(p) => (
+                      <box
+                        width="100%"
+                        height={1}
+                        paddingX={1}
+                        backgroundColor={THEME.surfaceAlt}
+                        flexShrink={0}
+                      >
+                        <text fg={THEME.textMuted} wrapMode="none">
+                          Selected: {p().id} ({p().kind}
+                          {p().is_custom ? ", custom" : ""})
+                          {p().env_var ? ` · env ${p().env_var}` : ""}
+                        </text>
+                      </box>
+                    )}
+                  </Show>
+                </box>
+              </Show>
             </Show>
-          </Show>
 
-          {/* Footer */}
-          <box
-            flexDirection="row"
-            justifyContent="space-between"
-            width="100%"
-            height={2}
-            border={["top"]}
-            borderStyle="single"
-            borderColor={THEME.border}
-            flexShrink={0}
-          >
-            <Show
-              when={activeTab() === "models"}
-              fallback={
-                <text fg={THEME.textMuted}>
-                  {formOpen()
-                    ? "Tab Next Field · ←/→ Kind · Enter Save"
-                    : "↑/↓ Nav · p Probe · e Edit · a Add · x Remove · Tab Models"}
-                </text>
-              }
+            {/* Footer */}
+            <box
+              flexDirection="row"
+              justifyContent="space-between"
+              width="100%"
+              height={2}
+              border={["top"]}
+              borderStyle="single"
+              borderColor={THEME.border}
+              flexShrink={0}
             >
+              <Show
+                when={activeTab() === "models"}
+                fallback={
+                  <text fg={THEME.textMuted}>
+                    {formOpen()
+                      ? "Tab Next Field · ←/→ Kind · Enter Save"
+                      : "↑/↓ Nav · p Probe · e Edit · a Add · x Remove · Tab Models"}
+                  </text>
+                }
+              >
+                <text fg={THEME.textMuted}>
+                  ↑/↓ Navigate · Enter Select · Tab Providers
+                </text>
+              </Show>
               <text fg={THEME.textMuted}>
-                ↑/↓ Navigate · Enter Select · Tab Providers
+                {activeTab() === "providers" && formOpen()
+                  ? "Esc Cancel"
+                  : "Esc Close"}
               </text>
-            </Show>
-            <text fg={THEME.textMuted}>Esc Close</text>
-          </box>
+            </box>
         </box>
       </box>
     </Show>

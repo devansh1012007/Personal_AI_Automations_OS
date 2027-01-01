@@ -89,10 +89,9 @@ export const SLASH_COMMANDS: ReadonlyArray<SlashCommandDef> = [
     name: "/help",
     aliases: ["/?"],
     category: "control_plane",
-    description: "Open the command palette and keyboard shortcut reference",
+    description: "Print control-plane commands, CLI quick commands, and shortcuts",
     usage: "/help [command]",
-    shortcut: "Ctrl+K",
-    actionType: "modal",
+    actionType: "composer",
   },
   {
     name: "/clear",

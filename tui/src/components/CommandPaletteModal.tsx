@@ -3,6 +3,7 @@ import {
   Show,
   createEffect,
   createMemo,
+  createSelector,
   createSignal,
   type Component,
 } from "solid-js";
@@ -95,6 +96,8 @@ export const CommandPaletteModal: Component<CommandPaletteModalProps> = (props) 
     if (len === 0) return 0;
     return Math.min(Math.max(selectedIndex(), 0), len - 1);
   });
+  const isSelectedRow = createSelector(clampedIndex);
+  const isTabActive = createSelector(activeTab);
 
   const moveSelection = (delta: number) => {
     const len = filteredCommands().length;
@@ -233,7 +236,7 @@ export const CommandPaletteModal: Component<CommandPaletteModalProps> = (props) 
           >
             <For each={PALETTE_TABS}>
               {(tab) => {
-                const isActive = () => activeTab() === tab.id;
+                const isActive = () => isTabActive(tab.id);
                 return (
                   <box
                     paddingX={1}
@@ -274,7 +277,7 @@ export const CommandPaletteModal: Component<CommandPaletteModalProps> = (props) 
               <box flexDirection="column" width="100%" gap={0}>
                 <For each={filteredCommands()}>
                   {(cmd, index) => {
-                    const isSelected = () => index() === clampedIndex();
+                    const isSelected = () => isSelectedRow(index());
                     return (
                       <box
                         flexDirection="row"

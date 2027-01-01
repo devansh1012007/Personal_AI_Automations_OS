@@ -10,6 +10,7 @@ import type {
   TranscriptMessage,
   ViewTier,
 } from "../bridge/types.ts";
+import { stripTerminalControls } from "../utils/sanitize";
 
 export type FocusedPane = "transcript" | "composer" | "sidebar";
 
@@ -156,20 +157,21 @@ export function createControlPlaneStore(
   }
 
   function setTaskLedger(taskId: string, events: LedgerEventView[]): void {
-    setState("taskLedgers", (prev) => {
-      const next: Record<string, LedgerEventView[]> = { ...prev, [taskId]: events };
-      const keys = Object.keys(next);
-      if (keys.length > MAX_CACHED_TASK_LEDGERS) {
-        const overflow = keys.length - MAX_CACHED_TASK_LEDGERS;
-        for (let i = 0; i < overflow; i++) {
-          const evictKey = keys[i];
-          if (evictKey && evictKey !== taskId) {
-            delete next[evictKey];
-          }
+    const existingKeys = Object.keys(state.taskLedgers);
+    const isNew = !(taskId in state.taskLedgers);
+    const nextSize = existingKeys.length + (isNew ? 1 : 0);
+    setState("taskLedgers", taskId, events);
+    if (nextSize > MAX_CACHED_TASK_LEDGERS) {
+      const overflow = nextSize - MAX_CACHED_TASK_LEDGERS;
+      let evicted = 0;
+      for (let i = 0; i < existingKeys.length && evicted < overflow; i++) {
+        const evictKey = existingKeys[i];
+        if (evictKey && evictKey !== taskId) {
+          setState("taskLedgers", evictKey, undefined as unknown as LedgerEventView[]);
+          evicted += 1;
         }
       }
-      return next;
-    });
+    }
   }
 
   function cycleFocus(): void {
@@ -189,6 +191,11 @@ export function createControlPlaneStore(
     }
   }
 
+  function isActiveTaskStatus(status: string): boolean {
+    const s = status.toLowerCase();
+    return s === "active" || s === "running" || s === "in_progress";
+  }
+
   function applyLedgerEvent(frame: LedgerEventFrame): void {
     if (typeof frame.sequence_id === "number") {
       if (frame.sequence_id <= state.lastSeq) {
@@ -199,45 +206,43 @@ export function createControlPlaneStore(
 
     const payload = frame.payload ?? {};
     const eventType = frame.event_type;
+    const taskIdx = state.tasks.findIndex((t) => t.task_id === frame.correlation_id);
 
     if (eventType === "AWAITING_HUMAN_ATTESTATION") {
-      const question =
+      const rawQuestion =
         typeof payload.question === "string"
           ? payload.question
           : typeof payload.reason === "string"
             ? payload.reason
             : "Human approval required";
-      const role =
+      const question = stripTerminalControls(rawQuestion);
+      const role = stripTerminalControls(
         frame.agent_role ??
-        (typeof payload.role === "string" ? payload.role : "operator");
+          (typeof payload.role === "string" ? payload.role : "operator"),
+      );
       let added = false;
-      const existingTask = state.tasks.find((t) => t.task_id === frame.correlation_id);
-      if (!existingTask) {
+      if (taskIdx === -1) {
         added = true;
       } else {
-        setState("tasks", (prev) =>
-          prev.map((task) => {
-            if (task.task_id !== frame.correlation_id) return task;
-            const isDup = task.pending_questions.some(
-              (q) =>
-                q.question === question &&
-                (q.asked_at === frame.recorded_at || q.role === role),
-            );
-            if (isDup) return task;
-            added = true;
-            const nextQuestion: Record<string, unknown> = {
-              ...payload,
-              question,
-              role,
-              asked_at: frame.recorded_at,
-            };
-            return {
-              ...task,
-              pending_questions: [...task.pending_questions, nextQuestion],
-              updated_at: frame.recorded_at,
-            };
-          }),
+        const existingTask = state.tasks[taskIdx]!;
+        const isDup = existingTask.pending_questions.some(
+          (q) =>
+            q.question === question &&
+            (q.asked_at === frame.recorded_at || q.role === role),
         );
+        if (!isDup) {
+          added = true;
+          const nextQuestion: Record<string, unknown> = {
+            ...payload,
+            question,
+            role,
+            asked_at: frame.recorded_at,
+          };
+          setState("tasks", taskIdx, {
+            pending_questions: [...existingTask.pending_questions, nextQuestion],
+            updated_at: frame.recorded_at,
+          });
+        }
       }
       if (added) {
         setState("status", "pending_gates_count", (count) => count + 1);
@@ -248,20 +253,13 @@ export function createControlPlaneStore(
       eventType === "GATE_CLEARED"
     ) {
       let clearedCount = 0;
-      const existingTask = state.tasks.find((t) => t.task_id === frame.correlation_id);
-      if (existingTask) {
+      if (taskIdx !== -1) {
+        const existingTask = state.tasks[taskIdx]!;
         clearedCount = existingTask.pending_questions.length;
-        setState("tasks", (prev) =>
-          prev.map((task) =>
-            task.task_id === frame.correlation_id
-              ? {
-                  ...task,
-                  pending_questions: [],
-                  updated_at: frame.recorded_at,
-                }
-              : task,
-          ),
-        );
+        setState("tasks", taskIdx, {
+          pending_questions: [],
+          updated_at: frame.recorded_at,
+        });
       } else {
         clearedCount = 1;
       }
@@ -272,75 +270,74 @@ export function createControlPlaneStore(
       }
       setState("statusMessage", `Gate resolved for ${frame.correlation_id.slice(0, 8)}`);
     } else if (eventType === "TASK_REQUESTED") {
-      const goal =
+      const rawGoal =
         typeof payload.goal === "string"
           ? payload.goal
           : `Task ${frame.correlation_id.slice(0, 8)}`;
-      const exists = state.tasks.some((t) => t.task_id === frame.correlation_id);
-      if (!exists) {
-        setState("tasks", (prev) => [
-          ...prev,
-          {
-            task_id: frame.correlation_id,
-            goal,
-            phase: "requested",
-            status: "active",
-            sub_agent_count: 0,
-            pending_questions: [],
-            updated_at: frame.recorded_at,
-          },
-        ]);
+      const goal = stripTerminalControls(rawGoal);
+      if (taskIdx === -1) {
+        setState("tasks", state.tasks.length, {
+          task_id: frame.correlation_id,
+          goal,
+          phase: "requested",
+          status: "active",
+          sub_agent_count: 0,
+          pending_questions: [],
+          updated_at: frame.recorded_at,
+        });
         setState("status", "active_tasks_count", (count) => count + 1);
       }
     } else if (eventType === "PLAN_COMPILED") {
-      setState("tasks", (prev) =>
-        prev.map((task) =>
-          task.task_id === frame.correlation_id
-            ? { ...task, phase: "planned", updated_at: frame.recorded_at }
-            : task,
-        ),
-      );
+      if (taskIdx !== -1) {
+        setState("tasks", taskIdx, {
+          phase: "planned",
+          updated_at: frame.recorded_at,
+        });
+      }
       setState("activeProgress", {
         taskId: frame.correlation_id,
-        label:
+        label: stripTerminalControls(
           typeof payload.summary === "string"
             ? payload.summary
             : `Plan compiled for ${frame.correlation_id.slice(0, 8)}`,
+        ),
         phase: "planned",
         percent: 25,
       });
     } else if (eventType === "MUTATION_COMMITTED") {
-      setState("tasks", (prev) =>
-        prev.map((task) =>
-          task.task_id === frame.correlation_id
-            ? {
-                ...task,
-                phase: "completed",
-                status: "completed",
-                updated_at: frame.recorded_at,
-              }
-            : task,
-        ),
-      );
+      if (taskIdx !== -1) {
+        const prevStatus = state.tasks[taskIdx]!.status;
+        setState("tasks", taskIdx, {
+          phase: "completed",
+          status: "completed",
+          updated_at: frame.recorded_at,
+        });
+        if (isActiveTaskStatus(prevStatus)) {
+          setState("status", "active_tasks_count", (count) =>
+            Math.max(0, count - 1),
+          );
+        }
+      }
       setState("activeProgress", null);
     } else if (eventType === "EXECUTION_FAILED") {
-      setState("tasks", (prev) =>
-        prev.map((task) =>
-          task.task_id === frame.correlation_id
-            ? {
-                ...task,
-                phase: "failed",
-                status: "failed",
-                updated_at: frame.recorded_at,
-              }
-            : task,
-        ),
-      );
+      if (taskIdx !== -1) {
+        const prevStatus = state.tasks[taskIdx]!.status;
+        setState("tasks", taskIdx, {
+          phase: "failed",
+          status: "failed",
+          updated_at: frame.recorded_at,
+        });
+        if (isActiveTaskStatus(prevStatus)) {
+          setState("status", "active_tasks_count", (count) =>
+            Math.max(0, count - 1),
+          );
+        }
+      }
       setState("activeProgress", null);
       setState("statusMessage", `Execution failed: ${frame.correlation_id.slice(0, 8)}`);
     }
 
-    const summary =
+    const rawSummary =
       typeof payload.summary === "string"
         ? payload.summary
         : typeof payload.message === "string"
@@ -348,6 +345,7 @@ export function createControlPlaneStore(
           : typeof payload.goal === "string"
             ? payload.goal
             : "";
+    const summary = stripTerminalControls(rawSummary);
 
     if (
       eventType === "TASK_REQUESTED" ||
@@ -364,7 +362,7 @@ export function createControlPlaneStore(
       appendMessage({
         id: `ledger-${frame.sequence_id ?? frame.recorded_at}-${frame.correlation_id}`,
         role: "news_ai",
-        author: frame.agent_role ?? "News AI",
+        author: stripTerminalControls(frame.agent_role ?? "News AI"),
         content,
         timestamp: frame.recorded_at,
       });

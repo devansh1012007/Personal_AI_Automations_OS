@@ -304,10 +304,12 @@ describe("Wave 5 ModelModal", () => {
         default_model: "qwen3-8b",
       });
 
-      // Open Edit form on selected provider (ollama), update default_model, and save.
+      // Open Edit form on selected provider (ollama), provide a replacement API key, and save.
       setup.mockInput.pressKey("e");
       await setup.renderOnce();
       expect(setup.captureCharFrame()).toContain("Edit Provider: ollama");
+      await setup.mockInput.typeText("dummy-api-key");
+      await setup.renderOnce();
       setup.mockInput.pressEnter();
       await new Promise((resolve) => setTimeout(resolve, 40));
       await setup.renderOnce();
@@ -389,6 +391,107 @@ describe("Wave 5 ModelModal", () => {
       await new Promise((resolve) => setTimeout(resolve, 60));
       await setup.renderOnce();
       expect(closedCount).toBe(1);
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("clicking a kind pill selects that exact kind without bubbling", async () => {
+    const upserted: ProviderUpsertPayload[] = [];
+    const setup = await testRender(
+      () => (
+        <ModelModal
+          visible={true}
+          activeProvider="ollama"
+          activeModel="llama3.2"
+          catalog={SAMPLE_CATALOG}
+          onSelectModel={() => {}}
+          onUpsertProvider={(payload) => {
+            upserted.push(payload);
+          }}
+          onRemoveProvider={() => {}}
+          onProbeProvider={() => null}
+          onClose={() => {}}
+        />
+      ),
+      { width: 120, height: 30 },
+    );
+
+    try {
+      await setup.renderOnce();
+      setup.mockInput.pressTab();
+      await setup.renderOnce();
+      setup.mockInput.pressKey("a");
+      await setup.renderOnce();
+
+      await setup.mockInput.typeText("gw-kind-test");
+      await setup.renderOnce();
+
+      const frame = setup.captureCharFrame();
+      const lines = frame.split("\n");
+      let googleCoords: { x: number; y: number } | null = null;
+      for (let y = 0; y < lines.length; y++) {
+        const x = lines[y]!.indexOf("google");
+        if (x >= 0) {
+          googleCoords = { x: x + 2, y };
+          break;
+        }
+      }
+      expect(googleCoords).not.toBeNull();
+      await setup.mockMouse.click(googleCoords!.x, googleCoords!.y);
+      await setup.renderOnce();
+
+      setup.mockInput.pressEnter();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      await setup.renderOnce();
+
+      expect(upserted.length).toBe(1);
+      expect(upserted[0]?.kind).toBe("google");
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("submitting built-in provider edit with empty api_key shows validation error without calling onUpsertProvider", async () => {
+    const upserted: ProviderUpsertPayload[] = [];
+    const setup = await testRender(
+      () => (
+        <ModelModal
+          visible={true}
+          activeProvider="ollama"
+          activeModel="llama3.2"
+          catalog={SAMPLE_CATALOG}
+          onSelectModel={() => {}}
+          onUpsertProvider={(payload) => {
+            upserted.push(payload);
+          }}
+          onRemoveProvider={() => {}}
+          onProbeProvider={() => null}
+          onClose={() => {}}
+        />
+      ),
+      { width: 120, height: 30 },
+    );
+
+    try {
+      await setup.renderOnce();
+      setup.mockInput.pressTab();
+      await setup.renderOnce();
+      setup.mockInput.pressKey("e");
+      await setup.renderOnce();
+
+      const editFrame = setup.captureCharFrame();
+      expect(editFrame).toContain("Edit Provider: ollama");
+      expect(editFrame).toContain("Esc Cancel");
+
+      setup.mockInput.pressEnter();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      await setup.renderOnce();
+
+      expect(upserted.length).toBe(0);
+      expect(setup.captureCharFrame()).toContain(
+        "API key is required to update a built-in provider.",
+      );
     } finally {
       await setup.dispose();
     }

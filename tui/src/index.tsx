@@ -18,7 +18,10 @@ async function main(): Promise<void> {
     enableMouseMovement: false,
   });
 
+  let exiting = false;
   const handleExit = () => {
+    if (exiting) return;
+    exiting = true;
     client?.disconnect();
     renderer.destroy();
     process.exit(0);

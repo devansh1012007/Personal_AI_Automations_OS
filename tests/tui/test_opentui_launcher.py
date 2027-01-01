@@ -389,3 +389,110 @@ def test_launcher_module_stays_textual_and_fastapi_free() -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_launch_opentui_chat_reports_server_thread_exception(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tui_dir = _make_tui_workspace(tmp_path, with_node_modules=True)
+    monkeypatch.setattr(launcher, "find_bun_binary", lambda: "/fake/bin/bun")
+    monkeypatch.setattr(launcher, "find_tui_workspace", lambda: tui_dir)
+    monkeypatch.setattr(launcher, "allocate_loopback_port", lambda: 43212)
+
+    def fake_wait_for_health(port: int, **kwargs: Any) -> bool:
+        import time
+
+        time.sleep(0.05)
+        return False
+
+    monkeypatch.setattr(launcher, "_wait_for_health", fake_wait_for_health)
+
+    class FakeConfig:
+        def __init__(self, app: Any, *, host: str, port: int, log_level: str) -> None:
+            pass
+
+    class CrashingServer:
+        def __init__(self, config: FakeConfig) -> None:
+            self.should_exit = False
+
+        def run(self) -> None:
+            raise OSError("port already bound")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "uvicorn",
+        types.SimpleNamespace(Config=FakeConfig, Server=CrashingServer),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "paa.api.app",
+        types.SimpleNamespace(create_app=lambda rt: object()),
+    )
+
+    with pytest.raises(RuntimeError, match="port already bound"):
+        launcher.launch_opentui_chat(object())
+
+
+def test_launch_opentui_chat_terminates_proc_on_base_exception(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tui_dir = _make_tui_workspace(tmp_path, with_node_modules=True)
+    monkeypatch.setattr(launcher, "find_bun_binary", lambda: "/fake/bin/bun")
+    monkeypatch.setattr(launcher, "find_tui_workspace", lambda: tui_dir)
+    monkeypatch.setattr(launcher, "allocate_loopback_port", lambda: 43213)
+    monkeypatch.setattr(launcher, "_wait_for_health", lambda port, **kwargs: True)
+
+    class FakeConfig:
+        def __init__(self, app: Any, *, host: str, port: int, log_level: str) -> None:
+            pass
+
+    class FakeServer:
+        def __init__(self, config: FakeConfig) -> None:
+            self.should_exit = False
+
+        def run(self) -> None:
+            pass
+
+    monkeypatch.setitem(
+        sys.modules,
+        "uvicorn",
+        types.SimpleNamespace(Config=FakeConfig, Server=FakeServer),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "paa.api.app",
+        types.SimpleNamespace(create_app=lambda rt: object()),
+    )
+
+    events: list[str] = []
+
+    class FakeProc:
+        def __init__(self) -> None:
+            self.returncode: int | None = None
+            self._first = True
+
+        async def wait(self) -> int:
+            if self._first:
+                self._first = False
+                raise KeyboardInterrupt("user cancelled")
+            return -15
+
+        def terminate(self) -> None:
+            events.append("terminated")
+
+        def kill(self) -> None:
+            events.append("killed")
+
+    async def fake_create_subprocess_exec(
+        *args: str, cwd: str, env: dict[str, str]
+    ) -> FakeProc:
+        return FakeProc()
+
+    monkeypatch.setattr(
+        launcher.asyncio, "create_subprocess_exec", fake_create_subprocess_exec
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        launcher.launch_opentui_chat(object())
+
+    assert events == ["terminated"]

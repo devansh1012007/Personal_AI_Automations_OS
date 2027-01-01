@@ -40,6 +40,7 @@ import {
   type ControlPlaneState,
 } from "./state/store";
 import { computeBreakpoint, THEME } from "./theme/palette";
+import { stripTerminalControls } from "./utils/sanitize";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import { ComposerShell, type SkillCatalogEntry } from "./components/ComposerShell";
 import { HeaderBar } from "./components/HeaderBar";
@@ -326,7 +327,7 @@ function extractSubAgentsFromLedger(
 function extractTaskMessages(events: LedgerEventView[]): TranscriptMessage[] {
   return events.map((ev, idx) => {
     const payload = ev.payload ?? {};
-    const text =
+    const rawText =
       typeof payload.summary === "string"
         ? payload.summary
         : typeof payload.message === "string"
@@ -336,6 +337,7 @@ function extractTaskMessages(events: LedgerEventView[]): TranscriptMessage[] {
             : typeof payload.goal === "string"
               ? payload.goal
               : JSON.stringify(payload);
+    const text = stripTerminalControls(rawText);
     const roleLower = (ev.agent_role ?? "").toLowerCase();
     const role: TranscriptMessage["role"] =
       roleLower === "planner"
@@ -346,7 +348,7 @@ function extractTaskMessages(events: LedgerEventView[]): TranscriptMessage[] {
     return {
       id: `task-ev-${ev.sequence_id ?? idx}`,
       role,
-      author: ev.agent_role ?? "Planner",
+      author: stripTerminalControls(ev.agent_role ?? "Planner"),
       content: `[${ev.event_type}] ${text}`,
       timestamp: ev.recorded_at,
     };
@@ -458,8 +460,8 @@ async function runShellCommand(
     ]);
     return {
       exitCode: timedOut ? 124 : exitCode,
-      stdout: truncateOutput(stdout),
-      stderr: truncateOutput(stderr),
+      stdout: truncateOutput(stripTerminalControls(stdout)),
+      stderr: truncateOutput(stripTerminalControls(stderr)),
       durationMs: Date.now() - started,
       timedOut,
     };
@@ -788,13 +790,22 @@ export const App: Component<AppProps> = (props) => {
           `Applied ${res.applied.length} setting(s)${res.persisted ? " (saved)" : ""}${restartNote}`,
         );
         const statusId = ++statusReqId;
+        const seqAtStart = state.lastSeq;
         await Promise.all([
           refreshSettings(),
           props.client
             .getStatus()
             .then((status) => {
               if (statusId === statusReqId) {
-                setState("status", status);
+                if (state.lastSeq > seqAtStart) {
+                  setState("status", {
+                    ...status,
+                    active_tasks_count: state.status.active_tasks_count,
+                    pending_gates_count: state.status.pending_gates_count,
+                  });
+                } else {
+                  setState("status", status);
+                }
               }
             })
             .catch(() => {}),
@@ -853,6 +864,7 @@ export const App: Component<AppProps> = (props) => {
 
   // Global keyboard shortcuts wired through @opentui/keymap.
   useKeyboard((key) => {
+    if (key.defaultPrevented) return;
     if (key.ctrl && key.name === "c") {
       props.client?.disconnect();
       props.onExit?.();
@@ -900,6 +912,8 @@ export const App: Component<AppProps> = (props) => {
         break;
       case "view_dashboard":
         store.setViewTier("dashboard");
+        setState("sessionTitle", "Dashboard");
+        setState("status", "active_agent", "Control Plane");
         setState("statusMessage", "Switched to Dashboard");
         break;
       case "view_news_ai":
@@ -954,10 +968,19 @@ export const App: Component<AppProps> = (props) => {
       },
     );
 
+    const seqAtStart = state.lastSeq;
     void client
       .getStatus()
       .then((status) => {
-        setState("status", status);
+        if (state.lastSeq > seqAtStart) {
+          setState("status", {
+            ...status,
+            active_tasks_count: state.status.active_tasks_count,
+            pending_gates_count: state.status.pending_gates_count,
+          });
+        } else {
+          setState("status", status);
+        }
       })
       .catch(() => {
         setState("statusMessage", "Offline mode (control plane unreachable)");
@@ -1022,8 +1045,8 @@ export const App: Component<AppProps> = (props) => {
     try {
       const res = await props.client.dispatchCli(argv);
       const outputParts: string[] = [];
-      if (res.stdout?.trim()) outputParts.push(res.stdout.trimEnd());
-      if (res.stderr?.trim()) outputParts.push(`[stderr]\n${res.stderr.trimEnd()}`);
+      if (res.stdout?.trim()) outputParts.push(stripTerminalControls(res.stdout.trimEnd()));
+      if (res.stderr?.trim()) outputParts.push(`[stderr]\n${stripTerminalControls(res.stderr.trimEnd())}`);
       const body = outputParts.length > 0 ? outputParts.join("\n") : "(no output)";
       const exitLabel = `exit=${res.exit_code}`;
       const truncatedNote = res.truncated ? " [truncated]" : "";
@@ -1072,6 +1095,8 @@ export const App: Component<AppProps> = (props) => {
     switch (cmd.name) {
       case "/dashboard":
         store.setViewTier("dashboard");
+        setState("sessionTitle", "Dashboard");
+        setState("status", "active_agent", "Control Plane");
         setState("statusMessage", "Switched to Dashboard");
         void refreshDashboard();
         return;
@@ -1161,7 +1186,7 @@ export const App: Component<AppProps> = (props) => {
       case "/attach":
         if (args[0]) {
           const path = args[0];
-          const label = path.split("/").pop() ?? path;
+          const label = path.replace(/\/+$/, "").split("/").pop() || path;
           store.addAttachment({
             id: nextId("att"),
             label,
@@ -1366,7 +1391,7 @@ export const App: Component<AppProps> = (props) => {
         id: `assistant-${res.turn_id}`,
         role: "assistant",
         author: state.status.active_agent || "PAA",
-        content: res.reply || res.error || "(empty response)",
+        content: stripTerminalControls(res.reply || res.error || "(empty response)"),
         timestamp: nowTimestamp(),
       });
       setState("status", "context_tokens_used", res.bundle_tokens);
@@ -1394,6 +1419,8 @@ export const App: Component<AppProps> = (props) => {
       setState("status", "active_agent", "News AI");
       setState("sessionTitle", "News AI");
     } else if (tier === "dashboard") {
+      setState("sessionTitle", "Dashboard");
+      setState("status", "active_agent", "Control Plane");
       void refreshDashboard();
     }
     setState("statusMessage", `View: ${tier}`);

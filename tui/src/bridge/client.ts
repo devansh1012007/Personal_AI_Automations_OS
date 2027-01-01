@@ -391,7 +391,11 @@ export class ControlPlaneClient {
       }
       let frame: ControlPlaneWsFrame;
       try {
-        frame = JSON.parse(event.data) as ControlPlaneWsFrame;
+        const parsed = JSON.parse(event.data) as ControlPlaneWsFrame;
+        if (!parsed || typeof parsed !== "object" || typeof parsed.type !== "string") {
+          return;
+        }
+        frame = parsed;
       } catch {
         return;
       }

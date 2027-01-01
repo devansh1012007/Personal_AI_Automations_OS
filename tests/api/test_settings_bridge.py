@@ -386,3 +386,48 @@ class TestSettingsPatchLifecycle:
         assert "api_port" in bad.errors
         assert unchanged is base
 
+    def test_masked_secret_sentinel_does_not_overwrite_dotenv(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        env_file = tmp_path / ".env"
+        original_secret = "dummy-secret-val"
+        env_file.write_text(f"PAA_API_TOKEN={original_secret}\n", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        reset_dotenv_cache()
+        reset_settings_cache()
+
+        settings = Settings(_env_file=None, api_token=original_secret)
+        preview = preview_settings_patch(
+            {"api_token": "***"},
+            settings=settings,
+            env_path=env_file,
+        )
+        assert preview.valid is True
+        assert preview.diffs == []
+        assert preview.errors == {}
+
+        res = apply_settings_patch(
+            {"api_token": "***"},
+            settings=settings,
+            env_path=env_file,
+            persist=True,
+        )
+        assert res.errors == {}
+        assert res.applied == []
+        assert res.persisted is False
+        assert env_file.read_text(encoding="utf-8") == f"PAA_API_TOKEN={original_secret}\n"
+
+    def test_set_env_keys_drops_duplicate_existing_lines(self, tmp_path: Path) -> None:
+        import paa.config as paa_config
+
+        nested_env = tmp_path / "subdir" / ".env"
+        paa_config.set_env_keys(nested_env, {"DUP_KEY": "first"})
+        nested_env.write_text(
+            "# header\nDUP_KEY=old1\nKEEP=1\nDUP_KEY=old2\n",
+            encoding="utf-8",
+        )
+        paa_config.set_env_keys(nested_env, {"DUP_KEY": "updated"})
+        content = nested_env.read_text(encoding="utf-8")
+        assert content.count("DUP_KEY=") == 1
+        assert "DUP_KEY=updated" in content
+        assert "KEEP=1" in content

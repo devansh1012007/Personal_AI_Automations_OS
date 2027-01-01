@@ -10,6 +10,10 @@ import {
   type SubAgentSummary,
 } from "../components/SubAgentPickerModal";
 import { THEME } from "../theme/palette";
+import {
+  stripSingleLineControls,
+  stripTerminalControls,
+} from "../utils/sanitize";
 
 export type { SubAgentSummary };
 
@@ -82,11 +86,11 @@ const VerboseToolCard: Component<{
       paddingX={1}
       onMouseDown={() => props.onToggle()}
     >
-      <box flexDirection="row" justifyContent="space-between" width="100%" gap={1}>
-        <box flexDirection="row" gap={1} flexShrink={1}>
+      <box flexDirection="row" justifyContent="space-between" width="100%" minWidth={0} gap={1}>
+        <box flexDirection="row" gap={1} flexShrink={1} minWidth={0}>
           <text fg={style().color}>{style().glyph}</text>
-          <text fg={THEME.text}>
-            <strong>{props.card.tool_name}</strong>
+          <text fg={THEME.text} wrapMode="none">
+            <strong>{stripSingleLineControls(props.card.tool_name)}</strong>
           </text>
           <box backgroundColor={THEME.surface} paddingX={1} flexShrink={0}>
             <text fg={style().color}>{style().label}</text>
@@ -102,7 +106,7 @@ const VerboseToolCard: Component<{
       <Show when={props.expanded}>
         <box paddingY={0}>
           <text fg={THEME.textMuted} wrapMode="word" selectable={true}>
-            {props.card.summary}
+            {stripTerminalControls(props.card.summary)}
           </text>
         </box>
       </Show>
@@ -178,7 +182,7 @@ export const SubAgentView: Component<SubAgentViewProps> = (props) => {
         gap={1}
         flexShrink={0}
       >
-        <box flexDirection="row" gap={1} alignItems="center" flexShrink={1}>
+        <box flexDirection="row" gap={1} alignItems="center" flexShrink={1} minWidth={0}>
           <box
             backgroundColor={THEME.surfaceAlt}
             paddingX={1}
@@ -195,16 +199,17 @@ export const SubAgentView: Component<SubAgentViewProps> = (props) => {
             }
           >
             {(agent) => (
-              <box flexDirection="row" gap={1} alignItems="center" flexShrink={1}>
+              <box flexDirection="row" gap={1} alignItems="center" flexShrink={1} minWidth={0}>
                 <text fg={agentBadge()?.color ?? THEME.textMuted}>
                   {agentBadge()?.glyph ?? "○"}
                 </text>
                 <text fg={THEME.text} wrapMode="none">
-                  <strong>{agent().role}</strong>
+                  <strong>{stripSingleLineControls(agent().role)}</strong>
                 </text>
                 <box backgroundColor={THEME.badgeModel} paddingX={1} flexShrink={0}>
                   <text fg={THEME.text}>
-                    {agent().status} · {agent().stepsCompleted}/{agent().totalSteps}
+                    {stripSingleLineControls(agent().status)} ·{" "}
+                    {agent().stepsCompleted}/{agent().totalSteps}
                   </text>
                 </box>
               </box>
@@ -238,7 +243,8 @@ export const SubAgentView: Component<SubAgentViewProps> = (props) => {
           <Show when={props.task}>
             {(task) => (
               <text fg={THEME.textMuted} wrapMode="none">
-                Task: {task().goal} ({task().phase})
+                Task: {stripSingleLineControls(task().goal)} (
+                {stripSingleLineControls(task().phase)})
               </text>
             )}
           </Show>
@@ -285,14 +291,18 @@ export const SubAgentView: Component<SubAgentViewProps> = (props) => {
                   >
                     <box flexDirection="row" gap={1}>
                       <text fg={roleColor(msg.role)}>
-                        <strong>{msg.author || msg.role.toUpperCase()}</strong>
+                        <strong>
+                          {stripSingleLineControls(
+                            msg.author || msg.role.toUpperCase(),
+                          )}
+                        </strong>
                       </text>
                       <Show when={msg.timestamp}>
                         <text fg={THEME.textMuted}>{msg.timestamp}</text>
                       </Show>
                     </box>
                     <text fg={THEME.text} wrapMode="word" selectable={true}>
-                      {msg.content}
+                      {stripTerminalControls(msg.content)}
                     </text>
                   </box>
                 )}

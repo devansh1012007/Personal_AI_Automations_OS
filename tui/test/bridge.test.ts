@@ -431,4 +431,144 @@ describe("createControlPlaneStore", () => {
     expect(store.state.status.pending_gates_count).toBe(1);
     expect(store.state.messages).toHaveLength(2);
   });
+
+  test("ignores malformed WebSocket JSON frames without throwing", () => {
+    const sockets: MockWebSocket[] = [];
+    const frames: ControlPlaneWsFrame[] = [];
+
+    const client = new ControlPlaneClient({
+      baseUrl: "http://127.0.0.1:8765",
+      token: "ws-secret",
+      wsFactory: (url, headers) => {
+        const ws = new MockWebSocket(url, headers);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+
+    client.connectStream((frame) => frames.push(frame));
+    sockets[0]?.emit("open");
+
+    sockets[0]?.emit("message", { data: "not-json{" });
+    sockets[0]?.emit("message", { data: "null" });
+    sockets[0]?.emit("message", { data: "42" });
+    sockets[0]?.emit("message", { data: JSON.stringify({}) });
+    sockets[0]?.emit("message", { data: JSON.stringify({ type: 123 }) });
+    sockets[0]?.emit("message", { data: JSON.stringify({ type: "pong" }) });
+
+    expect(frames).toEqual([{ type: "pong" }]);
+    client.disconnect();
+  });
+
+  test("decrements active_tasks_count on MUTATION_COMMITTED and EXECUTION_FAILED and clamps at 0", () => {
+    const store = createControlPlaneStore();
+
+    store.applyLedgerEvent({
+      type: "ledger.event",
+      sequence_id: 1,
+      state_version: 1,
+      correlation_id: "task-1",
+      event_type: "TASK_REQUESTED",
+      agent_role: "News AI",
+      recorded_at: "2027-01-01T03:00:00Z",
+      payload: { goal: "First" },
+    });
+    store.applyLedgerEvent({
+      type: "ledger.event",
+      sequence_id: 2,
+      state_version: 2,
+      correlation_id: "task-2",
+      event_type: "TASK_REQUESTED",
+      agent_role: "News AI",
+      recorded_at: "2027-01-01T03:00:01Z",
+      payload: { goal: "Second" },
+    });
+    expect(store.state.status.active_tasks_count).toBe(2);
+
+    store.applyLedgerEvent({
+      type: "ledger.event",
+      sequence_id: 3,
+      state_version: 3,
+      correlation_id: "task-1",
+      event_type: "MUTATION_COMMITTED",
+      agent_role: "planner",
+      recorded_at: "2027-01-01T03:00:02Z",
+      payload: { summary: "Done" },
+    });
+    expect(store.state.tasks[0]?.status).toBe("completed");
+    expect(store.state.status.active_tasks_count).toBe(1);
+
+    // Duplicate terminal transition must not decrement twice
+    store.applyLedgerEvent({
+      type: "ledger.event",
+      sequence_id: 4,
+      state_version: 4,
+      correlation_id: "task-1",
+      event_type: "MUTATION_COMMITTED",
+      agent_role: "planner",
+      recorded_at: "2027-01-01T03:00:03Z",
+      payload: { summary: "Done again" },
+    });
+    expect(store.state.status.active_tasks_count).toBe(1);
+
+    store.applyLedgerEvent({
+      type: "ledger.event",
+      sequence_id: 5,
+      state_version: 5,
+      correlation_id: "task-2",
+      event_type: "EXECUTION_FAILED",
+      agent_role: "planner",
+      recorded_at: "2027-01-01T03:00:04Z",
+      payload: { summary: "Boom" },
+    });
+    expect(store.state.tasks[1]?.status).toBe("failed");
+    expect(store.state.status.active_tasks_count).toBe(0);
+  });
+
+  test("strips ANSI escape sequences and control chars from untrusted ledger payloads", () => {
+    const store = createControlPlaneStore();
+
+    store.applyLedgerEvent({
+      type: "ledger.event",
+      sequence_id: 1,
+      state_version: 1,
+      correlation_id: "task-ansi",
+      event_type: "TASK_REQUESTED",
+      agent_role: "\x1b[31mNews AI\x1b[0m",
+      recorded_at: "2027-01-01T04:00:00Z",
+      payload: {
+        goal: "Ship\x1b]0;evil\x07\x1b[2J safe\r\nnow\x00",
+      },
+    });
+    store.applyLedgerEvent({
+      type: "ledger.event",
+      sequence_id: 2,
+      state_version: 2,
+      correlation_id: "task-ansi",
+      event_type: "PLAN_COMPILED",
+      agent_role: "planner",
+      recorded_at: "2027-01-01T04:00:01Z",
+      payload: { summary: "\x1b[32m3 steps\x1b[0m ready" },
+    });
+
+    expect(store.state.tasks[0]?.goal).toBe("Ship safe\nnow");
+    expect(store.state.activeProgress?.label).toBe("3 steps ready");
+    expect(store.state.messages[0]?.author).toBe("News AI");
+    expect(store.state.messages[0]?.content).toBe("[TASK_REQUESTED] Ship safe\nnow");
+    expect(store.state.messages[1]?.content).toBe("[PLAN_COMPILED] 3 steps ready");
+  });
+
+  test("setTaskLedger eviction caps cache size at MAX_CACHED_TASK_LEDGERS (20)", () => {
+    const store = createControlPlaneStore();
+    for (let i = 0; i < 25; i++) {
+      store.setTaskLedger(`t-${i}`, []);
+    }
+    expect(Object.keys(store.state.taskLedgers).length).toBeLessThanOrEqual(20);
+    // Re-updating an existing key when at capacity must stay <= 20
+    store.setTaskLedger("t-24", []);
+    expect(Object.keys(store.state.taskLedgers).length).toBe(20);
+    // Updating the oldest key and inserting a new key must still stay <= 20
+    store.setTaskLedger("t-25", []);
+    expect(Object.keys(store.state.taskLedgers).length).toBe(20);
+  });
 });

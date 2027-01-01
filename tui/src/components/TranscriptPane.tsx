@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show, type Component } from "solid-js";
 import type { ScrollBoxRenderable } from "@opentui/core";
 import type { ToolExecutionCard, TranscriptMessage } from "../bridge/types";
 import { THEME } from "../theme/palette";
+import { stripTerminalControls } from "../utils/sanitize";
 
 /**
  * Copy text to the terminal clipboard via the OSC-52 escape sequence.
@@ -78,6 +79,9 @@ export const ToolCardView: Component<{ card: ToolExecutionCard }> = (props) => {
     props.card.duration_ms !== undefined ? `${props.card.duration_ms}ms` : "",
   );
 
+  const safeToolName = createMemo(() => stripTerminalControls(props.card.tool_name));
+  const safeSummary = createMemo(() => stripTerminalControls(props.card.summary));
+
   return (
     <box
       flexDirection="column"
@@ -93,11 +97,11 @@ export const ToolCardView: Component<{ card: ToolExecutionCard }> = (props) => {
         <box flexDirection="row" gap={1} flexShrink={1}>
           <text fg={badge().color}>{badge().glyph}</text>
           <text fg={THEME.text}>
-            <strong>{props.card.tool_name}</strong>
+            <strong>{safeToolName()}</strong>
           </text>
           <Show when={!expanded()}>
             <text fg={THEME.textMuted} wrapMode="none">
-              {props.card.summary}
+              {safeSummary()}
             </text>
           </Show>
         </box>
@@ -111,7 +115,7 @@ export const ToolCardView: Component<{ card: ToolExecutionCard }> = (props) => {
       <Show when={expanded()}>
         <box paddingY={0}>
           <text fg={THEME.textMuted} wrapMode="word" selectable={true}>
-            {props.card.summary}
+            {safeSummary()}
           </text>
         </box>
       </Show>
@@ -198,7 +202,10 @@ export const TranscriptPane: Component<TranscriptPaneProps> = (props) => {
           <box flexDirection="column" gap={1} width="100%">
             <For each={props.messages}>
               {(msg) => {
-                const role = roleStyle(msg.role);
+                const role = () => roleStyle(msg.role);
+                const safeAuthor = () =>
+                  stripTerminalControls(msg.author || msg.role.toUpperCase());
+                const safeContent = () => stripTerminalControls(msg.content);
                 return (
                   <box
                     flexDirection="column"
@@ -209,14 +216,14 @@ export const TranscriptPane: Component<TranscriptPaneProps> = (props) => {
                   >
                     <box flexDirection="row" justifyContent="space-between" width="100%">
                       <box flexDirection="row" gap={1}>
-                        <text fg={role.color}>
-                          <strong>{msg.author || msg.role.toUpperCase()}</strong>
+                        <text fg={role().color}>
+                          <strong>{safeAuthor()}</strong>
                         </text>
                         <Show when={msg.timestamp}>
                           <text fg={THEME.textMuted}>{msg.timestamp}</text>
                         </Show>
                       </box>
-                      <box onMouseDown={() => handleCopy(msg.id, msg.content)}>
+                      <box onMouseDown={() => handleCopy(msg.id, safeContent())}>
                         <text fg={copiedId() === msg.id ? THEME.success : THEME.textMuted}>
                           {copiedId() === msg.id ? "[copied]" : "[copy]"}
                         </text>
@@ -224,7 +231,7 @@ export const TranscriptPane: Component<TranscriptPaneProps> = (props) => {
                     </box>
 
                     <text fg={THEME.text} wrapMode="word" selectable={true}>
-                      {msg.content}
+                      {safeContent()}
                     </text>
 
                     <Show when={msg.tool_cards && msg.tool_cards.length > 0}>

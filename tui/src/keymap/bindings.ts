@@ -45,7 +45,6 @@ const BINDINGS: ReadonlyArray<{
   key: string;
   action: ControlPlaneKeyAction;
   desc: string;
-  modalOnly?: boolean;
 }> = [
   { key: "ctrl+k", action: "open_palette", desc: "Open command palette" },
   { key: "ctrl+m", action: "open_model", desc: "Open model selector" },

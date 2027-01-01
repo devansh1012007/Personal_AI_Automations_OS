@@ -11,6 +11,12 @@ import { useKeyboard } from "@opentui/solid";
 import type { KeyEvent } from "@opentui/core";
 import type { ToolExecutionCard } from "../bridge/types";
 import { THEME } from "../theme/palette";
+import {
+  collapseToSingleLine,
+  stripSingleLineControls,
+} from "../utils/sanitize";
+
+export { collapseToSingleLine };
 
 export interface SubAgentSummary {
   id: string;
@@ -56,12 +62,6 @@ export function subAgentStatusBadge(status: SubAgentSummary["status"]): {
     default:
       return { glyph: "○", color: THEME.textMuted };
   }
-}
-
-export function collapseToSingleLine(text: string, maxChars = 72): string {
-  const normalized = text.replace(/\s+/g, " ").trim();
-  if (normalized.length <= maxChars) return normalized;
-  return `${normalized.slice(0, Math.max(0, maxChars - 1))}…`;
 }
 
 /**
@@ -161,7 +161,9 @@ export const SubAgentPickerModal: Component<SubAgentPickerModalProps> = (props) 
             flexShrink={0}
           >
             <text fg={THEME.accent} wrapMode="none">
-              <strong>Select Sub-Agent — {props.taskLabel}</strong>
+              <strong>
+                Select Sub-Agent — {stripSingleLineControls(props.taskLabel)}
+              </strong>
             </text>
             <box onMouseDown={() => props.onClose()}>
               <text fg={THEME.textMuted}>[Esc] Close</text>
@@ -188,13 +190,16 @@ export const SubAgentPickerModal: Component<SubAgentPickerModalProps> = (props) 
                   {(agent, index) => {
                     const selected = () => isSelected(index());
                     const badge = createMemo(() => subAgentStatusBadge(agent.status));
-                    const oneLine = () => collapseToSingleLine(agent.summary, 64);
+                    const oneLine = createMemo(() =>
+                      collapseToSingleLine(agent.summary, 64),
+                    );
                     return (
                       <box
                         flexDirection="row"
                         justifyContent="space-between"
                         alignItems="center"
                         width="100%"
+                        minWidth={0}
                         height={1}
                         paddingX={1}
                         gap={1}
@@ -213,7 +218,7 @@ export const SubAgentPickerModal: Component<SubAgentPickerModalProps> = (props) 
                           </text>
                           <text fg={badge().color}>{badge().glyph}</text>
                           <text fg={selected() ? THEME.accent : THEME.text}>
-                            <strong>{agent.role}</strong>
+                            <strong>{stripSingleLineControls(agent.role)}</strong>
                           </text>
                         </box>
                         <text

@@ -331,5 +331,3 @@ export interface SelectModelResponse {
   active_model: string;
   persisted: boolean;
 }
-
-

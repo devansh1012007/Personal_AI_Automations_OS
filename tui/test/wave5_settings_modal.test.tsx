@@ -527,4 +527,99 @@ describe("Wave 5 SettingsModal", () => {
       await setup.dispose();
     }
   });
+
+  test("secret input strips embedded control characters before staging", async () => {
+    const applyCalls: Array<Record<string, unknown>> = [];
+    const setup = await testRender(
+      () => (
+        <SettingsModal
+          visible={true}
+          schema={SAMPLE_SCHEMA}
+          onPreview={() => null}
+          onApply={(updates, persist) => {
+            applyCalls.push({ ...updates });
+            return {
+              applied: Object.keys(updates),
+              persisted: persist,
+              requires_restart: ["api_token"],
+              errors: {},
+            };
+          }}
+          onResetField={() => {}}
+          onClose={() => {}}
+        />
+      ),
+      { width: 140, height: 36 },
+    );
+
+    try {
+      await setup.renderOnce();
+      let frame = setup.captureCharFrame();
+
+      const authCoords = findTextCoords(frame, "Auth & Security (1)");
+      await setup.mockMouse.click(authCoords.x, authCoords.y);
+      await setup.renderOnce();
+      frame = setup.captureCharFrame();
+
+      const secretCoords = findTextCoords(frame, "••••••••");
+      await setup.mockMouse.click(secretCoords.x, secretCoords.y);
+      await setup.renderOnce();
+
+      await setup.mockInput.typeText("abc\x07\x0bdef");
+      await setup.renderOnce();
+
+      setup.mockInput.pressEscape();
+      await new Promise((r) => setTimeout(r, 40));
+      await setup.renderOnce();
+
+      const applyBtn = findTextCoords(
+        setup.captureCharFrame(),
+        "[Apply (Session Only)]",
+      );
+      await setup.mockMouse.click(applyBtn.x, applyBtn.y);
+      await new Promise((r) => setTimeout(r, 20));
+      await setup.renderOnce();
+
+      expect(applyCalls).toEqual([{ api_token: "abcdef" }]);
+    } finally {
+      await setup.dispose();
+    }
+  });
+
+  test("reverting a numeric field back to current_value clears pending state", async () => {
+    const setup = await testRender(
+      () => (
+        <SettingsModal
+          visible={true}
+          schema={SAMPLE_SCHEMA}
+          onPreview={() => null}
+          onApply={() => null}
+          onResetField={() => {}}
+          onClose={() => {}}
+        />
+      ),
+      { width: 140, height: 36 },
+    );
+
+    try {
+      await setup.renderOnce();
+      let frame = setup.captureCharFrame();
+
+      const retriesLabel = findTextCoords(frame, "models.max_retries");
+      await setup.mockMouse.click(retriesLabel.x, retriesLabel.y + 2);
+      await setup.renderOnce();
+
+      await setup.mockInput.typeText("5");
+      await setup.renderOnce();
+      frame = setup.captureCharFrame();
+      expect(frame).toContain("[1 pending]");
+
+      setup.mockInput.pressBackspace();
+      await setup.renderOnce();
+      frame = setup.captureCharFrame();
+      expect(frame).not.toContain("[1 pending]");
+    } finally {
+      await setup.dispose();
+    }
+  });
 });

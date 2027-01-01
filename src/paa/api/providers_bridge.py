@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import httpx
+import structlog
 from pydantic import BaseModel, Field
 
 from paa.config import (
@@ -34,12 +35,15 @@ from paa.config import (
     resolve_chat_model,
     resolved_env_or_dotenv,
     set_env_key,
+    set_env_keys,
     unset_env_key,
 )
-from paa.models.base import ModelTier
+from paa.models.base import ModelTier, redact
 from paa.models.ollama_provider import OllamaProvider
 from paa.models.openai_compatible_provider import OpenAICompatibleProvider
 from paa.models.registry import KNOWN_PROVIDERS, ProviderSpec
+
+log = structlog.get_logger(__name__)
 
 __all__ = [
     "ModelOption",
@@ -333,7 +337,13 @@ def _probe_local_sync(spec: ProviderSpec, settings: Settings) -> bool:
     url = f"{base.rstrip('/')}{models_path}"
     try:
         response = httpx.get(url, timeout=_LOCAL_PROBE_TIMEOUT_SECONDS)
-    except Exception:
+    except Exception as exc:
+        log.debug(
+            "providers_bridge.local_probe_failed",
+            provider=spec.name,
+            url=url,
+            error=redact(str(exc)),
+        )
         return False
     return response.status_code == 200
 
@@ -502,12 +512,14 @@ def upsert_provider(
     else:
         env_var = None
 
+    env_updates: dict[str, str | None] = {}
     if req.api_key is not None and req.api_key.strip() and env_var is not None:
-        set_env_key(target_env, env_var, req.api_key.strip())
+        env_updates[env_var] = req.api_key.strip()
 
     if spec is None:
         desc_path = _descriptors_path(cfg, for_write=True)
-        assert desc_path is not None
+        if desc_path is None:
+            raise RuntimeError("missing provider descriptors path")
         customs = _load_custom_providers(cfg)
         existing = customs.get(slug, {})
         default_model = _optional_str(req.default_model) or existing.get("default_model")
@@ -526,7 +538,10 @@ def upsert_provider(
         }
         _write_custom_providers(desc_path, customs)
         if not cfg.models.provider_descriptors_file.strip():
-            set_env_key(target_env, "PAA_MODELS__PROVIDER_DESCRIPTORS_FILE", str(desc_path))
+            env_updates["PAA_MODELS__PROVIDER_DESCRIPTORS_FILE"] = str(desc_path)
+
+    if env_updates:
+        set_env_keys(target_env, env_updates)
 
     reset_dotenv_cache()
     reset_settings_cache()
@@ -569,7 +584,14 @@ def remove_provider(
             removed = True
             env_var = entry.get("env_var")
             if isinstance(env_var, str) and env_var:
-                unset_env_key(target_env, env_var)
+                shared_with_builtin = any(
+                    env_var in bspec.api_key_env for bspec in builtins.values()
+                )
+                shared_with_custom = any(
+                    other.get("env_var") == env_var for other in customs.values()
+                )
+                if not shared_with_builtin and not shared_with_custom:
+                    unset_env_key(target_env, env_var)
 
     spec = builtins.get(slug)
     if spec is not None:
@@ -731,7 +753,7 @@ async def _probe_builtin(
             reachable=False,
             latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
             models=[],
-            error=str(exc),
+            error=redact(str(exc)),
         )
 
 
@@ -793,7 +815,7 @@ async def _probe_custom(
             reachable=False,
             latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
             models=[],
-            error=str(exc),
+            error=redact(str(exc)),
         )
 
 
@@ -820,15 +842,14 @@ async def _probe_generic_http(
         if isinstance(payload, dict):
             raw_items = payload.get("data") or payload.get("models")
             if isinstance(raw_items, list):
-                ids = {
-                    str(item["id"]).strip()
-                    for item in raw_items
-                    if (
-                        isinstance(item, dict)
-                        and isinstance(item.get("id"), str)
-                        and item["id"].strip()
-                    )
-                }
+                ids: set[str] = set()
+                for item in raw_items:
+                    if isinstance(item, str) and item.strip():
+                        ids.add(item.strip())
+                    elif isinstance(item, dict):
+                        candidate = item.get("id") or item.get("name")
+                        if isinstance(candidate, str) and candidate.strip():
+                            ids.add(candidate.strip())
                 models = sorted(ids)
     return ProviderProbeResponse(
         provider_id=provider_id,

@@ -10,6 +10,7 @@ import {
 import { useKeyboard } from "@opentui/solid";
 import type { InputRenderable, KeyEvent } from "@opentui/core";
 import { THEME } from "../theme/palette";
+import { maskSecret } from "../utils/sanitize";
 
 export type SettingTypeKind =
   | "bool"
@@ -104,11 +105,6 @@ export interface SettingsModalProps {
 }
 
 const SECRET_MASK = "••••••••";
-
-function maskSecret(value: string): string {
-  if (!value) return "";
-  return "•".repeat(Math.min(value.length, 24));
-}
 
 function formatDisplayValue(value: unknown, isSecret: boolean): string {
   if (isSecret) {
@@ -304,6 +300,9 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
       setSelectedTopicIndex(0);
       setEditingField(null);
       setStatusMessage(null);
+    } else {
+      previewReqId += 1;
+      actionReqId += 1;
     }
   });
 
@@ -499,15 +498,16 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
           !event.ctrl &&
           !event.meta &&
           typeof event.sequence === "string" &&
-          event.sequence.length > 0 &&
-          event.sequence >= " " &&
-          event.sequence !== "\x7f"
+          event.sequence.length > 0
         ) {
-          event.preventDefault?.();
-          const currentRaw = pendingUpdates()[activeFieldName];
-          const currentStr = typeof currentRaw === "string" ? currentRaw : "";
-          stageUpdate(activeFieldName, currentStr + event.sequence);
-          return;
+          const clean = event.sequence.replace(/[\x00-\x1f\x7f]/g, "");
+          if (clean.length > 0) {
+            event.preventDefault?.();
+            const currentRaw = pendingUpdates()[activeFieldName];
+            const currentStr = typeof currentRaw === "string" ? currentRaw : "";
+            stageUpdate(activeFieldName, currentStr + clean);
+            return;
+          }
         }
       }
       return;
@@ -919,40 +919,31 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
                               </Show>
 
                               <Show when={isSecret()}>
-                                {(() => {
-                                  const stagedRaw = () => {
-                                    const raw = pendingUpdates()[field.name];
-                                    return typeof raw === "string" ? raw : "";
-                                  };
-                                  const editing = () =>
-                                    isEditingField(field.name);
-                                  return (
-                                    <box
-                                      flexGrow={1}
-                                      backgroundColor={THEME.surfaceAlt}
-                                      paddingX={1}
-                                      onMouseDown={() =>
-                                        setEditingField(field.name)
-                                      }
-                                    >
-                                      <text
-                                        fg={
-                                          editing() || stagedRaw().length > 0
-                                            ? THEME.text
-                                            : THEME.textMuted
-                                        }
-                                      >
-                                        {stagedRaw().length > 0
-                                          ? `${maskSecret(stagedRaw())}${editing() ? " (editing — Enter/Esc done)" : ""}`
-                                          : field.is_set
-                                            ? `${SECRET_MASK}${editing() ? " (type new secret; Enter/Esc done)" : " (click to replace)"}`
-                                            : editing()
-                                              ? "(type secret; Enter/Esc done)"
-                                              : "(unset)"}
-                                      </text>
-                                    </box>
-                                  );
-                                })()}
+                                <box
+                                  flexGrow={1}
+                                  backgroundColor={THEME.surfaceAlt}
+                                  paddingX={1}
+                                  onMouseDown={() => setEditingField(field.name)}
+                                >
+                                  <text
+                                    fg={
+                                      isEditingField(field.name) ||
+                                      (typeof pendingUpdates()[field.name] === "string" &&
+                                        (pendingUpdates()[field.name] as string).length > 0)
+                                        ? THEME.text
+                                        : THEME.textMuted
+                                    }
+                                  >
+                                    {typeof pendingUpdates()[field.name] === "string" &&
+                                    (pendingUpdates()[field.name] as string).length > 0
+                                      ? `${maskSecret(pendingUpdates()[field.name] as string)}${isEditingField(field.name) ? " (editing — Enter/Esc done)" : ""}`
+                                      : field.is_set
+                                        ? `${SECRET_MASK}${isEditingField(field.name) ? " (type new secret; Enter/Esc done)" : " (click to replace)"}`
+                                        : isEditingField(field.name)
+                                          ? "(type secret; Enter/Esc done)"
+                                          : "(unset)"}
+                                  </text>
+                                </box>
                               </Show>
 
                               <Show
@@ -979,10 +970,15 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
                                       isEditingField(field.name)
                                     ) {
                                       const parsed = parseStagedInput(field, raw);
-                                      if (
-                                        JSON.stringify(parsed) !==
-                                        JSON.stringify(field.current_value)
-                                      ) {
+                                      const isEqual =
+                                        field.type_kind === "list" ||
+                                        field.type_kind === "dict"
+                                          ? JSON.stringify(parsed) ===
+                                            JSON.stringify(field.current_value)
+                                          : Object.is(parsed, field.current_value);
+                                      if (isEqual) {
+                                        clearPendingForField(field.name);
+                                      } else {
                                         stageUpdate(field.name, parsed);
                                       }
                                     }
