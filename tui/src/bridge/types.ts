@@ -1,17 +1,40 @@
+export type {
+  DiffScope,
+  DiffFilterTab,
+  DiffViewMode,
+  DiffHunkLine,
+  DiffHunk,
+  DiffFileEntry,
+  GitDiffSnapshot,
+  GitRevertFileResponse,
+} from "../utils/diff_format";
+
 export type ConnectionStatus =
   | "connecting"
   | "connected"
   | "reconnecting"
   | "disconnected";
 
-export type ViewTier = "news_ai" | "dashboard" | "task" | "sub_agent";
+export type ViewTier =
+  | "news_ai"
+  | "dashboard"
+  | "task"
+  | "sub_agent"
+  | "diff"
+  | "monitor";
 
 export type ActiveModal =
   | "none"
   | "model"
   | "settings"
   | "palette"
-  | "sub_agent_picker";
+  | "sub_agent_picker"
+  | "sessions"
+  | "search"
+  | "help"
+  | "theme"
+  | "which-key"
+  | "confirm";
 
 export type LayoutBreakpoint = "compact" | "standard" | "wide";
 
@@ -383,4 +406,63 @@ export interface SelectModelResponse {
   active_provider: string;
   active_model: string;
   persisted: boolean;
+}
+
+export interface MonitoringAgentEntry {
+  id: string;
+  name: string;
+  status: string;
+  task_id: string;
+  updated_at: string | null;
+  pending_gates: Array<Record<string, unknown>>;
+}
+
+export interface MonitoringProcessEntry {
+  pid: number;
+  command: string;
+  status: string;
+  started_at: string | null;
+}
+
+export interface MonitoringContextStats {
+  estimated_tokens: number;
+  limit_tokens: number;
+  utilization_pct: number;
+  turn_count: number;
+  compactable: boolean;
+}
+
+export interface MonitoringCostSummary {
+  currency: string;
+  pricing_known: boolean;
+  estimated_usd: number | null;
+  input_tokens: number;
+  output_tokens: number;
+  reported_samples: number;
+  unreported_samples: number;
+  model: string | null;
+}
+
+export interface MonitoringSummaryResponse {
+  agents: MonitoringAgentEntry[];
+  processes: MonitoringProcessEntry[];
+  context: MonitoringContextStats;
+  cost: MonitoringCostSummary;
+  changed_files_count: number;
+  error_count: number;
+  generated_at: string;
+  budget?: {
+    remaining_steps: number;
+    committed_steps: number;
+    unknown_usage: boolean;
+  };
+}
+
+export interface CompactSessionResponse {
+  compacted: boolean;
+  original_turns: number;
+  remaining_turns: number;
+  saved_estimated_chars: number;
+  summary: string;
+  turns: Array<Record<string, unknown>>;
 }

@@ -17,13 +17,25 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import structlog
 from pydantic import Field
 
 from paa import __version__
+from paa.api.git_diff_bridge import (
+    GitDiffSnapshot,
+    GitRevertFileRequest,
+    GitRevertFileResponse,
+    collect_git_diff,
+    revert_git_file,
+)
 from paa.api.listing import list_open_gates, list_open_tasks
+from paa.api.monitoring_bridge import (
+    CompactSessionRequest,
+    build_monitoring_summary,
+    compact_session_turns,
+)
 from paa.api.providers_bridge import (
     ProviderProbeResponse,
     ProvidersCatalogResponse,
@@ -533,6 +545,7 @@ def create_control_plane_router(
     router = APIRouter()
     auth_deps = [auth_dependency]
     session_locks: dict[str, asyncio.Lock] = {}
+    session_turns_store: dict[str, list[dict[str, Any]]] = {}
 
     def _get_session_lock(session_id: str) -> asyncio.Lock:
         lock = session_locks.get(session_id)
@@ -747,6 +760,16 @@ def create_control_plane_router(
             except PaaError as exc:
                 raise HTTPException(status_code=422, detail=redact(str(exc))) from exc
         duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        turns_bucket = session_turns_store.setdefault(str(sid), [])
+        turns_bucket.append({"role": "user", "content": body.message})
+        turns_bucket.append(
+            {
+                "role": "assistant",
+                "content": result.reply or "",
+                "status": result.status,
+                "error": result.error,
+            }
+        )
         return SendTurnResponse(
             session_id=str(sid),
             turn_id=result.turn_id,
@@ -1059,6 +1082,205 @@ def create_control_plane_router(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         _refresh_runtime_settings(runtime)
         return selected
+
+    # -- git diff & file revert routes ------------------------------------
+
+    @router.get(
+        "/git/diff",
+        response_model=GitDiffSnapshot,
+        dependencies=auth_deps,
+    )
+    async def git_diff(
+        scope: Literal["all", "unstaged", "staged", "last_turn"] = "all",
+        base_branch: str | None = None,
+    ) -> GitDiffSnapshot:
+        runtime = app_state_getter()
+        repo_root = _resolve_repo_root(runtime)
+        try:
+            return await asyncio.to_thread(
+                collect_git_diff,
+                repo_root,
+                scope=scope,
+                base_branch=base_branch,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post(
+        "/git/revert-file",
+        response_model=GitRevertFileResponse,
+        dependencies=auth_deps,
+    )
+    async def git_revert_file(body: GitRevertFileRequest) -> GitRevertFileResponse:
+        runtime = app_state_getter()
+        repo_root = _resolve_repo_root(runtime)
+        try:
+            return await asyncio.to_thread(revert_git_file, repo_root, body.path)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # -- monitoring summary & session compaction -------------------------
+
+    @router.post(
+        "/chat/sessions/{session_id}/compact",
+        dependencies=auth_deps,
+    )
+    async def compact_chat_session(
+        session_id: str,
+        body: CompactSessionRequest | None = None,
+    ) -> dict[str, Any]:
+        runtime = app_state_getter()
+        sid = _parse_session_uuid(session_id)
+        from paa.chat.session import session_record
+
+        if await session_record(runtime.ledger, sid) is None:
+            raise HTTPException(status_code=404, detail="no such chat session")
+
+        keep_recent = body.keep_recent if body is not None else 4
+        key = str(sid)
+        lock = _get_session_lock(key)
+        async with lock:
+            turns = session_turns_store.get(key)
+            if turns is None:
+                events = await runtime.ledger.read_correlation(sid)
+                hydrated: list[dict[str, Any]] = []
+                for ev in events:
+                    ev_type = str(getattr(ev.event_type, "value", ev.event_type))
+                    if ev_type not in (
+                        "CHAT_TURN_PROPOSED",
+                        "CHAT_TURN_COMPLETED",
+                        "CHAT_TURN_FAILED",
+                    ):
+                        continue
+                    payload = dict(ev.payload or {})
+                    default_role = "user" if ev_type == "CHAT_TURN_PROPOSED" else "assistant"
+                    role = str(ev.agent_role or default_role)
+                    content = str(
+                        payload.get("content")
+                        or payload.get("preview")
+                        or payload.get("reason")
+                        or ev_type
+                    )
+                    hydrated.append(
+                        {
+                            "role": role,
+                            "content": content,
+                            "event_type": ev_type,
+                            "recorded_at": ev.recorded_at.isoformat(),
+                        }
+                    )
+                turns = hydrated
+            result = compact_session_turns(turns, keep_recent=keep_recent)
+            session_turns_store[key] = result["turns"]
+        return result
+
+    @router.get(
+        "/monitoring/summary",
+        dependencies=auth_deps,
+    )
+    async def monitoring_summary(
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        runtime = app_state_getter()
+        repo_root = _resolve_repo_root(runtime)
+        _, active_model = _split_model_and_provider(runtime)
+        settings = runtime.settings
+        context_limit = int(
+            getattr(settings.chat, "token_budget", None)
+            or getattr(settings.context, "token_ceiling", 128_000)
+        )
+        cost_cfg = getattr(settings, "cost", None)
+        prompt_price = float(getattr(cost_cfg, "prompt_usd_per_mtok", 0.0) or 0.0)
+        completion_price = float(getattr(cost_cfg, "completion_usd_per_mtok", 0.0) or 0.0)
+
+        agents: list[dict[str, Any]] = []
+        error_count = 0
+        try:
+            items = await list_inbox_items(runtime.ledger, include_terminal=True, limit=50)
+            open_gates = await list_open_gates(runtime.ledger, limit=500)
+            gates_by_task: dict[str, list[dict[str, Any]]] = {}
+            for gate in open_gates:
+                gates_by_task.setdefault(gate.correlation_id, []).append(
+                    {
+                        "role": gate.role,
+                        "question": gate.question,
+                        "asked_at": gate.asked_at.isoformat(),
+                        "age_seconds": gate.age_seconds,
+                    }
+                )
+            for item in items:
+                status_upper = item.status.upper()
+                if "FAIL" in status_upper or "ERROR" in status_upper:
+                    error_count += 1
+                agents.append(
+                    {
+                        "id": item.correlation_id,
+                        "name": item.goal or item.active_role or item.correlation_id,
+                        "status": item.status,
+                        "task_id": item.correlation_id,
+                        "updated_at": item.updated_at,
+                        "pending_gates": gates_by_task.get(item.correlation_id, []),
+                    }
+                )
+        except Exception as exc:
+            log.debug("control_plane.monitoring_agents_failed", error=redact(str(exc)))
+
+        events_after = getattr(runtime.ledger, "events_after", None)
+        if callable(events_after):
+            try:
+                recent_events = await events_after(0)
+                ev_errors = sum(
+                    1
+                    for ev in recent_events
+                    if any(
+                        kw in str(getattr(ev.event_type, "value", ev.event_type)).upper()
+                        for kw in ("FAILED", "ERROR", "DENIED")
+                    )
+                )
+                error_count = max(error_count, ev_errors)
+            except Exception as exc:
+                log.debug("control_plane.monitoring_errors_failed", error=redact(str(exc)))
+
+        sessions_payload: dict[str, Any] = {}
+        from paa.chat.session import list_sessions, session_record
+
+        if session_id is not None:
+            sid = _parse_session_uuid(session_id)
+            key = str(sid)
+            rec = await session_record(runtime.ledger, sid)
+            turns = session_turns_store.get(key, [])
+            if rec is not None or turns:
+                sessions_payload[key] = {
+                    "turns": turns,
+                    "tokens_consumed": rec.tokens_consumed if rec is not None else 0,
+                    "turns_completed": rec.turns_completed if rec is not None else len(turns),
+                }
+        else:
+            for key, turns in session_turns_store.items():
+                sessions_payload[key] = {"turns": turns}
+            try:
+                for rec in await list_sessions(runtime.ledger, limit=50):
+                    key = str(rec.session_id)
+                    existing = sessions_payload.get(key, {})
+                    existing.setdefault("turns", [])
+                    existing["tokens_consumed"] = rec.tokens_consumed
+                    existing["turns_completed"] = rec.turns_completed
+                    sessions_payload[key] = existing
+            except Exception as exc:
+                log.debug("control_plane.monitoring_sessions_failed", error=redact(str(exc)))
+
+        return await asyncio.to_thread(
+            build_monitoring_summary,
+            repo_root,
+            runtime.ledger,
+            sessions_payload,
+            active_model,
+            context_limit,
+            prompt_usd_per_mtok=prompt_price,
+            completion_usd_per_mtok=completion_price,
+            agents_override=agents,
+            error_count_override=error_count,
+        )
 
     # -- websocket control-plane stream -----------------------------------
 

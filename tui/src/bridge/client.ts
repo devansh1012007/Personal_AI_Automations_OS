@@ -3,11 +3,16 @@ import type {
   ChatSessionSummary,
   ChatTurnResponse,
   CliDispatchResponse,
+  CompactSessionResponse,
   ConnectionStatus,
   ControlPlaneStatus,
   ControlPlaneWsFrame,
   DashboardSummaryResponse,
+  DiffScope,
+  GitDiffSnapshot,
+  GitRevertFileResponse,
   LedgerEventView,
+  MonitoringSummaryResponse,
   OpenGateView,
   ProviderProbeResponse,
   ProviderRemoveResponse,
@@ -477,6 +482,43 @@ export class ControlPlaneClient {
 
   getSkillsCatalog(): Promise<Record<string, unknown>> {
     return this.requestJson<Record<string, unknown>>("/skills/catalog");
+  }
+
+  getGitDiff(
+    scope: DiffScope = "all",
+    baseBranch?: string,
+  ): Promise<GitDiffSnapshot> {
+    const query: Record<string, string | undefined> = { scope };
+    if (baseBranch) {
+      query.base_branch = baseBranch;
+    }
+    return this.requestJson<GitDiffSnapshot>("/git/diff", { query });
+  }
+
+  revertGitFile(path: string): Promise<GitRevertFileResponse> {
+    return this.requestJson<GitRevertFileResponse>("/git/revert-file", {
+      method: "POST",
+      body: { path },
+    });
+  }
+
+  getMonitoringSummary(sessionId?: string): Promise<MonitoringSummaryResponse> {
+    return this.requestJson<MonitoringSummaryResponse>("/monitoring/summary", {
+      query: sessionId ? { session_id: sessionId } : undefined,
+    });
+  }
+
+  compactSession(
+    sessionId: string,
+    keepRecent?: number,
+  ): Promise<CompactSessionResponse> {
+    return this.requestJson<CompactSessionResponse>(
+      `/chat/sessions/${encodeURIComponent(sessionId)}/compact`,
+      {
+        method: "POST",
+        body: keepRecent !== undefined ? { keep_recent: keepRecent } : {},
+      },
+    );
   }
 
   connectStream(

@@ -18,7 +18,9 @@ import {
 } from "@opentui/solid";
 import type { ControlPlaneClient } from "./bridge/client";
 import type {
+  ActiveModal,
   DashboardTaskEntry,
+  DiffScope,
   LedgerEventView,
   PlanStepItem,
   ProvidersCatalogResponse,
@@ -31,8 +33,13 @@ import type {
   ViewTier,
 } from "./bridge/types";
 import {
+  expandCustomCommandTemplate,
+  loadCustomSlashCommands,
+} from "./commands/custom_loader";
+import {
   SLASH_COMMANDS,
   parseSlashInput,
+  setCustomCommands as registerCustomCommands,
   type SlashCommandDef,
 } from "./commands/registry";
 import { ComposerEngine, type VimMode } from "./composer/engine";
@@ -41,22 +48,47 @@ import {
   createControlPlaneStore,
   type ControlPlaneState,
 } from "./state/store";
-import { computeBreakpoint, THEME } from "./theme/palette";
+import {
+  computeBreakpoint,
+  listThemes,
+  setActiveTheme,
+  THEME,
+  type ThemeName,
+} from "./theme/palette";
 import { stripTerminalControls } from "./utils/sanitize";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import { ComposerShell, type SkillCatalogEntry } from "./components/ComposerShell";
+import { ConfirmModal } from "./components/ConfirmModal";
 import { HeaderBar } from "./components/HeaderBar";
+import { HelpModal } from "./components/HelpModal";
 import { ModelModal } from "./components/ModelModal";
+import { NotificationCenter } from "./components/NotificationCenter";
 import { ProgressBanner } from "./components/ProgressBanner";
+import { PromptQueueBar } from "./components/PromptQueueBar";
+import { SearchModal } from "./components/SearchModal";
+import {
+  SessionPickerModal,
+  type SessionPickerItem,
+} from "./components/SessionPickerModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { SidebarPane } from "./components/SidebarPane";
 import { StatusFooter } from "./components/StatusFooter";
 import { SubAgentPickerModal } from "./components/SubAgentPickerModal";
+import { ThemePickerModal } from "./components/ThemePickerModal";
 import { copyToClipboardOsc52 } from "./components/TranscriptPane";
+import { WhichKeyOverlay, type WhichKeyId } from "./components/WhichKeyOverlay";
 import { NewsAiView } from "./views/NewsAiView";
 import { DashboardView } from "./views/DashboardView";
 import { TaskPlannerView } from "./views/TaskPlannerView";
 import { SubAgentView } from "./views/SubAgentView";
+import { DiffViewerView } from "./views/DiffViewerView";
+import {
+  AgentMonitorView,
+  type MonitorAgentEntry,
+  type MonitorContextStats,
+  type MonitorEventEntry,
+  type MonitorProcessEntry,
+} from "./views/AgentMonitorView";
 
 export interface AppProps {
   initialState?: Partial<ControlPlaneState>;
@@ -66,6 +98,19 @@ export interface AppProps {
 
 const SHELL_TIMEOUT_MS = 10_000;
 const SHELL_OUTPUT_LIMIT = 4_000;
+
+const SELF_MANAGED_ESC_MODALS: ReadonlySet<ActiveModal> = new Set<ActiveModal>([
+  "model",
+  "settings",
+  "theme",
+  "confirm",
+  "sessions",
+  "search",
+  "help",
+  "which-key",
+  "palette",
+  "sub_agent_picker",
+]);
 
 let idSeq = 0;
 function nextId(prefix: string): string {
@@ -499,6 +544,8 @@ export const App: Component<AppProps> = (props) => {
     createSignal<SettingsSchemaResponse | null>(null);
   const [settingsLoading, setSettingsLoading] = createSignal(false);
   const [settingsError, setSettingsError] = createSignal<string | null>(null);
+  const [sessionsList, setSessionsList] = createSignal<SessionPickerItem[]>([]);
+  const [sessionsLoading, setSessionsLoading] = createSignal(false);
 
   let scrollBoxEl: ScrollBoxRenderable | undefined;
   let textareaEl: TextareaRenderable | undefined;
@@ -508,6 +555,9 @@ export const App: Component<AppProps> = (props) => {
   let providersReqId = 0;
   let settingsReqId = 0;
   let statusReqId = 0;
+  let diffReqId = 0;
+  let sessionsReqId = 0;
+  let diffBaseBranch: string | undefined = undefined;
   let pendingSessionPromise: Promise<string> | null = null;
   let activeTurnAbortController: AbortController | null = null;
   let activeStreamingMsgId: string | null = null;
@@ -559,6 +609,7 @@ export const App: Component<AppProps> = (props) => {
     providersReqId += 1;
     settingsReqId += 1;
     statusReqId += 1;
+    diffReqId += 1;
     if (activeTurnAbortController) {
       activeTurnAbortController.abort();
       activeTurnAbortController = null;
@@ -722,6 +773,242 @@ export const App: Component<AppProps> = (props) => {
     }
   };
 
+  const refreshDiff = async (scope?: DiffScope, baseBranch?: string) => {
+    const targetScope = scope ?? state.diffScope;
+    const targetBaseBranch = baseBranch !== undefined ? baseBranch : diffBaseBranch;
+    if (scope !== undefined) {
+      store.setDiffScope(scope);
+    }
+    if (baseBranch !== undefined) {
+      diffBaseBranch = baseBranch || undefined;
+    }
+    if (!props.client) {
+      store.setDiffError("Offline mode: control plane not connected");
+      return;
+    }
+    const reqId = ++diffReqId;
+    store.setDiffLoading(true);
+    store.setDiffError(null);
+    try {
+      const snap = await props.client.getGitDiff(targetScope, targetBaseBranch);
+      if (reqId !== diffReqId) return;
+      store.setDiffSnapshot(snap);
+    } catch (err) {
+      if (reqId !== diffReqId) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      store.setDiffError(msg);
+      setState("statusMessage", `Failed to load diff: ${msg}`);
+    } finally {
+      if (reqId === diffReqId) {
+        store.setDiffLoading(false);
+      }
+    }
+  };
+
+  const handleRevertDiffFile = async (path: string) => {
+    if (!props.client) {
+      setState("statusMessage", "Offline mode: cannot revert file");
+      throw new Error("Offline mode: cannot revert file");
+    }
+    const res = await props.client.revertGitFile(path);
+    setState(
+      "statusMessage",
+      res.message || (res.reverted ? `Reverted ${path}` : `Could not revert ${path}`),
+    );
+    await refreshDiff();
+  };
+
+  let monitorReqId = 0;
+
+  const isTurnBusy = (): boolean =>
+    activeTurnAbortController !== null ||
+    state.executionState === "connecting" ||
+    state.executionState === "thinking" ||
+    state.executionState === "calling_tool" ||
+    state.executionState === "executing";
+
+  const refreshMonitoring = async () => {
+    if (!props.client) {
+      store.setMonitoringError("Offline mode: control plane not connected");
+      return;
+    }
+    if (typeof props.client.getMonitoringSummary !== "function") {
+      store.setMonitoringError("Monitoring endpoint not available");
+      return;
+    }
+    const reqId = ++monitorReqId;
+    store.setMonitoringLoading(true);
+    store.setMonitoringError(null);
+    try {
+      const summary = await props.client.getMonitoringSummary(
+        state.sessionId ?? undefined,
+      );
+      if (reqId !== monitorReqId) return;
+      store.setMonitoringSummary(summary);
+      if (summary.context) {
+        setState("status", "context_tokens_used", summary.context.estimated_tokens);
+        if (summary.context.limit_tokens > 0) {
+          setState("status", "context_tokens_limit", summary.context.limit_tokens);
+        }
+      }
+    } catch (err) {
+      if (reqId !== monitorReqId) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      store.setMonitoringError(msg);
+      store.pushNotification("error", "Monitor refresh failed", msg);
+      setState("statusMessage", `Monitor error: ${msg}`);
+    } finally {
+      if (reqId === monitorReqId) {
+        store.setMonitoringLoading(false);
+      }
+    }
+  };
+
+  const handleCompactContext = async (keepRecent?: number) => {
+    if (!props.client) {
+      store.pushNotification(
+        "warning",
+        "Cannot compact offline",
+        "Connect to the control plane before compacting session context.",
+      );
+      setState("statusMessage", "Offline mode: cannot compact context");
+      return;
+    }
+    const sid = state.sessionId;
+    if (!sid) {
+      store.pushNotification(
+        "info",
+        "No active session",
+        "Start a conversation before running /compact.",
+      );
+      setState("statusMessage", "No active session to compact");
+      return;
+    }
+    if (typeof props.client.compactSession !== "function") {
+      store.pushNotification("warning", "Compaction unavailable");
+      return;
+    }
+    store.setCompactingContext(true);
+    setState("statusMessage", "Compacting context...");
+    try {
+      const res = await props.client.compactSession(sid, keepRecent);
+      if (res.compacted) {
+        const detail = `Saved ~${res.saved_estimated_chars} chars (${res.original_turns} -> ${res.remaining_turns} turns).`;
+        store.pushNotification("success", "Context compacted", detail);
+        store.appendMessage({
+          id: nextId("compact"),
+          role: "system",
+          author: "COMPACT",
+          content: `Context compacted: ${detail}`,
+          timestamp: nowTimestamp(),
+        });
+        setState("statusMessage", `Compacted: ${detail}`);
+      } else {
+        const detail = `Nothing to compact (${res.remaining_turns} turns remaining).`;
+        store.pushNotification("info", "Context already compact", detail);
+        store.appendMessage({
+          id: nextId("compact"),
+          role: "system",
+          author: "COMPACT",
+          content: detail,
+          timestamp: nowTimestamp(),
+        });
+        setState("statusMessage", detail);
+      }
+      if (state.viewTier === "monitor") {
+        void refreshMonitoring();
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      store.pushNotification("error", "Compaction failed", msg);
+      setState("statusMessage", `Compact error: ${msg}`);
+    } finally {
+      store.setCompactingContext(false);
+    }
+  };
+
+  const monitorAgents = createMemo<MonitorAgentEntry[]>(() => {
+    const summary = state.monitoringSummary;
+    if (summary && summary.agents.length > 0) {
+      return summary.agents.map((a) => ({
+        id: a.id,
+        taskId: a.task_id || a.id,
+        name: a.name,
+        status: a.status,
+        updatedAt: a.updated_at,
+        pendingGatesCount: a.pending_gates.length,
+      }));
+    }
+    if (summary) {
+      return [];
+    }
+    return state.tasks.map((t) => ({
+      id: t.task_id,
+      taskId: t.task_id,
+      name: t.goal,
+      status: t.status,
+      updatedAt: t.updated_at,
+      pendingGatesCount: t.pending_questions.length,
+    }));
+  });
+
+  const monitorProcesses = createMemo<MonitorProcessEntry[]>(() => {
+    const summary = state.monitoringSummary;
+    if (!summary) return [];
+    return summary.processes.map((p) => ({
+      pid: p.pid,
+      command: p.command,
+      status: p.status,
+      started_at: p.started_at ?? "",
+    }));
+  });
+
+  const monitorEvents = createMemo<MonitorEventEntry[]>(() => {
+    const items: MonitorEventEntry[] = [];
+    if (state.monitoringError) {
+      items.push({
+        id: "monitor-error",
+        level: "error",
+        title: "Monitoring error",
+        message: state.monitoringError,
+        timestamp: nowTimestamp(),
+      });
+    }
+    for (let i = state.notifications.length - 1; i >= 0; i--) {
+      const n = state.notifications[i]!;
+      items.push({
+        id: n.id,
+        level: n.level === "success" ? "info" : n.level,
+        title: n.title,
+        message: n.detail ?? n.title,
+        timestamp: n.timestamp,
+      });
+    }
+    return items;
+  });
+
+  const monitorContextStats = createMemo<MonitorContextStats>(() => {
+    const summary = state.monitoringSummary;
+    if (summary) {
+      return {
+        tokensUsed: summary.context.estimated_tokens,
+        tokensLimit: summary.context.limit_tokens,
+        turnsCount: summary.context.turn_count,
+        changedFilesCount: summary.changed_files_count,
+        estimatedUsd: summary.cost.estimated_usd,
+        compacting: state.compactingContext,
+      };
+    }
+    return {
+      tokensUsed: state.status.context_tokens_used,
+      tokensLimit: state.status.context_tokens_limit,
+      turnsCount: state.messages.length,
+      changedFilesCount: 0,
+      estimatedUsd: null,
+      compacting: state.compactingContext,
+    };
+  });
+
   const handleSelectModel = async (
     providerId: string,
     modelId: string,
@@ -884,6 +1171,165 @@ export const App: Component<AppProps> = (props) => {
     }
   };
 
+  const refreshSessions = async () => {
+    if (!props.client) {
+      setSessionsList([]);
+      return;
+    }
+    const reqId = ++sessionsReqId;
+    setSessionsLoading(true);
+    try {
+      const sessions = await props.client.listSessions();
+      if (reqId !== sessionsReqId) return;
+      setSessionsList(
+        sessions.map((s) => ({
+          session_id: s.session_id,
+          title: s.name ?? undefined,
+          updated_at: s.created_at ?? undefined,
+          turn_count: s.turns_completed,
+        })),
+      );
+    } catch (err) {
+      if (reqId !== sessionsReqId) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      setState("statusMessage", `Failed to load sessions: ${msg}`);
+    } finally {
+      if (reqId === sessionsReqId) {
+        setSessionsLoading(false);
+      }
+    }
+  };
+
+  const handleSelectSession = async (sessionId: string) => {
+    store.closeModal();
+    if (!props.client) {
+      setState("sessionId", sessionId);
+      setState("statusMessage", `Selected session ${sessionId.slice(0, 8)}`);
+      return;
+    }
+    try {
+      setState("statusMessage", `Loading session ${sessionId.slice(0, 8)}...`);
+      const detail = await props.client.getSession(sessionId);
+      const mapped: TranscriptMessage[] = (detail.events ?? []).map((ev, idx) => {
+        const payload = ev.payload ?? {};
+        const rawText =
+          typeof payload.message === "string"
+            ? payload.message
+            : typeof payload.reply === "string"
+              ? payload.reply
+              : typeof payload.content === "string"
+                ? payload.content
+                : typeof payload.summary === "string"
+                  ? payload.summary
+                  : JSON.stringify(payload);
+        const roleLower = (ev.role ?? "").toLowerCase();
+        const role: TranscriptMessage["role"] =
+          roleLower === "user"
+            ? "user"
+            : roleLower === "assistant"
+              ? "assistant"
+              : roleLower === "news_ai"
+                ? "news_ai"
+                : "system";
+        return {
+          id: `sess-${sessionId}-${ev.sequence_id ?? idx}`,
+          role,
+          author: stripTerminalControls(ev.role ?? (role === "user" ? "YOU" : "PAA")),
+          content: stripTerminalControls(rawText),
+          timestamp: ev.recorded_at,
+        };
+      });
+      setState("sessionId", detail.session.session_id);
+      setState("sessionTitle", detail.session.name || detail.session.session_id.slice(0, 12));
+      setState("messages", mapped);
+      store.clearAttachments();
+      store.setLastFailedPrompt(null);
+      store.setViewTier("news_ai");
+      setState("statusMessage", `Resumed session: ${detail.session.name || sessionId.slice(0, 8)}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setState("statusMessage", `Failed to load session: ${msg}`);
+    }
+  };
+
+  const handleNewSession = () => {
+    store.closeModal();
+    setState("sessionId", null);
+    setState("sessionTitle", "News AI");
+    setState("messages", []);
+    store.clearAttachments();
+    store.setLastFailedPrompt(null);
+    store.setSearchHighlightMessageId(null);
+    store.setExecutionState("ready");
+    store.setViewTier("news_ai");
+    setState("statusMessage", "Started new session");
+  };
+
+  const handleWhichKeyTrigger = (key: WhichKeyId) => {
+    // Replace which-key on the stack so the trailing onClose doesn't pop the newly opened modal.
+    if (state.activeModal === "which-key") {
+      store.closeModal();
+    }
+    switch (key) {
+      case "s":
+        store.openModal("sessions");
+        setState("statusMessage", "Sessions picker opened");
+        break;
+      case "d":
+        store.openDiffView();
+        setState("statusMessage", "Opened Diff Review");
+        void refreshDiff();
+        break;
+      case "a":
+        store.openMonitorView();
+        setState("statusMessage", "Opened Agent Monitor");
+        void refreshMonitoring();
+        break;
+      case "m":
+        store.openModal("model");
+        setState("statusMessage", "Model selector opened");
+        break;
+      case "p":
+        store.openModal("settings");
+        setState("statusMessage", "Settings opened");
+        break;
+      case "t":
+        store.openModal("theme");
+        setState("statusMessage", "Theme picker opened");
+        break;
+      case "f":
+        store.openModal("search");
+        setState("statusMessage", "Search opened");
+        break;
+      case "c":
+        store.openModal("palette");
+        setState("statusMessage", "Command palette open");
+        break;
+      case "n":
+        handleSelectTier("news_ai");
+        break;
+      case "?":
+        store.openModal("help");
+        setState("statusMessage", "Help opened");
+        break;
+    }
+  };
+
+  const loadWorkspaceCustomCommands = (repoRoot: string) => {
+    try {
+      const cmds = loadCustomSlashCommands(repoRoot);
+      store.setCustomCommands(cmds);
+      registerCustomCommands(cmds);
+    } catch {
+      // Safe non-throwing fallback when command directories are missing/unreadable.
+    }
+  };
+
+  createEffect(() => {
+    const repoRoot = state.status.repo_root;
+    loadWorkspaceCustomCommands(repoRoot || process.cwd());
+  });
+
   createEffect(() => {
     const modal = state.activeModal;
     if (modal === "model") {
@@ -893,6 +1339,10 @@ export const App: Component<AppProps> = (props) => {
     } else if (modal === "settings") {
       if (untrack(() => settingsSchema() === null && !settingsLoading())) {
         void refreshSettings();
+      }
+    } else if (modal === "sessions") {
+      if (untrack(() => !sessionsLoading())) {
+        void refreshSessions();
       }
     }
   });
@@ -922,9 +1372,11 @@ export const App: Component<AppProps> = (props) => {
       }
     }
 
+    const keyName =
+      key.sequence === "?" && !key.ctrl && !key.meta ? "?" : key.name;
     const action = resolveKeyAction(
       {
-        name: key.name,
+        name: keyName,
         ctrl: key.ctrl,
         shift: key.shift,
         meta: key.meta,
@@ -933,6 +1385,7 @@ export const App: Component<AppProps> = (props) => {
       {
         activeModal: state.activeModal,
         focusedPane: state.focusedPane,
+        composerEmpty: composerValue().trim().length === 0,
       },
     );
 
@@ -972,20 +1425,36 @@ export const App: Component<AppProps> = (props) => {
         setState("statusMessage", "Switched to News AI");
         break;
       case "open_palette":
-        store.setActiveModal("palette");
+        store.openModal("palette");
         setState("statusMessage", "Command palette open");
         break;
+      case "open_sessions":
+        store.openModal("sessions");
+        setState("statusMessage", "Sessions picker opened");
+        break;
+      case "open_search":
+        store.openModal("search");
+        setState("statusMessage", "Search opened");
+        break;
+      case "open_help":
+        store.openModal("help");
+        setState("statusMessage", "Help opened");
+        break;
+      case "open_which_key":
+        store.openModal("which-key");
+        setState("statusMessage", "Leader menu (Ctrl+X)");
+        break;
       case "open_model":
-        store.setActiveModal("model");
+        store.openModal("model");
         setState("statusMessage", "Model selector requested");
         break;
       case "open_settings":
-        store.setActiveModal("settings");
+        store.openModal("settings");
         setState("statusMessage", "Settings requested");
         break;
       case "close_modal":
-        if (state.activeModal !== "model" && state.activeModal !== "settings") {
-          store.setActiveModal("none");
+        if (!SELF_MANAGED_ESC_MODALS.has(state.activeModal)) {
+          store.closeModal();
         }
         break;
     }
@@ -1157,39 +1626,158 @@ export const App: Component<AppProps> = (props) => {
         setState("sessionTitle", "News AI");
         setState("statusMessage", "Switched to News AI");
         return;
+      case "/diff": {
+        const validScopes: readonly DiffScope[] = [
+          "all",
+          "unstaged",
+          "staged",
+          "last_turn",
+        ];
+        const rawFirst = args[0]?.trim() ?? "";
+        const rawFirstLower = rawFirst.toLowerCase();
+        let scope: DiffScope | undefined;
+        let baseBranch: string | undefined;
+        if (validScopes.includes(rawFirstLower as DiffScope)) {
+          scope = rawFirstLower as DiffScope;
+          baseBranch = args[1]?.trim() || undefined;
+        } else if (rawFirst) {
+          scope = "all";
+          baseBranch = rawFirst;
+        }
+        store.openDiffView();
+        setState("statusMessage", "Opened Diff Review");
+        void refreshDiff(scope, baseBranch);
+        return;
+      }
+      case "/monitor":
+        store.openMonitorView();
+        setState("statusMessage", "Opened Agent Monitor");
+        void refreshMonitoring();
+        return;
+      case "/compact": {
+        const rawKeep = args[0]?.trim();
+        const parsedKeep = rawKeep ? Number.parseInt(rawKeep, 10) : undefined;
+        const keepRecent =
+          parsedKeep !== undefined && Number.isFinite(parsedKeep) && parsedKeep >= 0
+            ? parsedKeep
+            : undefined;
+        await handleCompactContext(keepRecent);
+        return;
+      }
+      case "/queue": {
+        const sub = (args[0] ?? "").trim().toLowerCase();
+        if (sub === "clear") {
+          const count = state.promptQueue.length;
+          store.clearPromptQueue();
+          store.pushNotification(
+            "info",
+            "Prompt queue cleared",
+            `Removed ${count} queued prompt${count === 1 ? "" : "s"}.`,
+          );
+          store.appendMessage({
+            id: nextId("queue-clear"),
+            role: "system",
+            author: "QUEUE",
+            content:
+              count > 0
+                ? `Cleared ${count} queued prompt${count === 1 ? "" : "s"}.`
+                : "Prompt queue is already empty.",
+            timestamp: nowTimestamp(),
+          });
+          setState("statusMessage", "Prompt queue cleared");
+          return;
+        }
+        if (state.promptQueue.length === 0) {
+          store.appendMessage({
+            id: nextId("queue-list"),
+            role: "system",
+            author: "QUEUE",
+            content: "Prompt queue is empty.",
+            timestamp: nowTimestamp(),
+          });
+          setState("statusMessage", "Prompt queue is empty");
+          return;
+        }
+        const lines = state.promptQueue.map(
+          (item, idx) => `#${idx + 1}: ${item.text}`,
+        );
+        store.appendMessage({
+          id: nextId("queue-list"),
+          role: "system",
+          author: "QUEUE",
+          content: `Queued prompts (${state.promptQueue.length}):\n${lines.join("\n")}`,
+          timestamp: nowTimestamp(),
+        });
+        setState("statusMessage", `${state.promptQueue.length} prompt(s) queued`);
+        return;
+      }
       case "/model":
-        store.setActiveModal("model");
+        store.openModal("model");
         setState("statusMessage", "Model selector opened");
         return;
       case "/settings":
-        store.setActiveModal("settings");
+        store.openModal("settings");
         setState("statusMessage", "Settings opened");
         return;
+      case "/sessions":
+        store.openModal("sessions");
+        setState("statusMessage", "Sessions picker opened");
+        return;
+      case "/search":
+        store.openModal("search");
+        setState("statusMessage", "Search opened");
+        return;
+      case "/theme": {
+        const rawTheme = args[0]?.trim().toLowerCase() ?? "";
+        if (rawTheme) {
+          const matched = listThemes().find((t) => t.name === rawTheme);
+          if (matched) {
+            store.setTheme(matched.name as ThemeName);
+            setState("statusMessage", `Theme: ${matched.name}`);
+            return;
+          }
+          setState(
+            "statusMessage",
+            `Unknown theme "${rawTheme}". Available: ${listThemes().map((t) => t.name).join(", ")}`,
+          );
+        }
+        store.openModal("theme");
+        setState("statusMessage", "Theme picker opened");
+        return;
+      }
       case "/sub_agent":
         if (activeSubAgents().length > 0 || state.activeTaskId || state.tasks.some((t) => t.sub_agent_count > 0)) {
-          store.setActiveModal("sub_agent_picker");
+          store.openModal("sub_agent_picker");
           setState("statusMessage", "Sub-agent picker opened");
         } else {
           setState("statusMessage", "No active task with sub-agents. Select a task first.");
         }
         return;
       case "/clear":
-        setState("messages", []);
-        setState("statusMessage", "Transcript cleared");
+        if (state.messages.length === 0) {
+          setState("statusMessage", "Transcript is already empty");
+          return;
+        }
+        store.openConfirm({
+          title: "Clear transcript?",
+          message: `Remove ${state.messages.length} message${state.messages.length === 1 ? "" : "s"} from the current session view?`,
+          confirmLabel: "Clear",
+          cancelLabel: "Cancel",
+          danger: true,
+          onConfirm: () => {
+            setState("messages", []);
+            store.setSearchHighlightMessageId(null);
+            setState("statusMessage", "Transcript cleared");
+          },
+        });
         return;
       case "/quit":
         props.client?.disconnect();
         props.onExit?.();
         return;
       case "/help":
-        store.appendMessage({
-          id: nextId("help"),
-          role: "system",
-          author: "HELP",
-          content: formatHelpMessage(),
-          timestamp: nowTimestamp(),
-        });
-        setState("statusMessage", "Help displayed");
+        store.openModal("help");
+        setState("statusMessage", "Help opened");
         return;
       case "/vim": {
         const arg = (args[0] ?? "").toLowerCase();
@@ -1291,6 +1879,12 @@ export const App: Component<AppProps> = (props) => {
         }
         return;
       default:
+        if (cmd.actionType === "custom_template" && cmd.customCommand) {
+          const expanded = expandCustomCommandTemplate(cmd.customCommand, args);
+          setState("statusMessage", `Running custom command ${cmd.name}`);
+          await handleSubmitTurn(expanded, { isExpandedCustom: true });
+          return;
+        }
         if (cmd.actionType === "cli_dispatch") {
           await dispatchCliCommand(cmd, args);
           return;
@@ -1365,21 +1959,39 @@ export const App: Component<AppProps> = (props) => {
     }
   };
 
-  const handleSubmitTurn = async (text: string) => {
+  const handleSteerQueuedPrompt = (id: string) => {
+    const item = state.promptQueue.find((q) => q.id === id);
+    if (!item) return;
+    store.removeQueuedPrompt(id);
+    if (isTurnBusy()) {
+      abortActiveTurn();
+    }
+    store.pushNotification(
+      "info",
+      "Steering queued prompt",
+      item.text.slice(0, 80),
+    );
+    void handleSubmitTurn(item.text, { bypassQueue: true });
+  };
+
+  const handleSubmitTurn = async (
+    text: string,
+    options?: { isExpandedCustom?: boolean; bypassQueue?: boolean },
+  ) => {
     const trimmed = text.trim();
     if (!trimmed) return;
 
     setComposerValue("");
 
     // Shell trigger mode: !<command>
-    if (trimmed.startsWith("!")) {
+    if (!options?.isExpandedCustom && trimmed.startsWith("!")) {
       await handleShellCommand(trimmed.slice(1));
       return;
     }
 
     // Slash command & dynamic /<task_name> routing
-    if (trimmed.startsWith("/")) {
-      const parsed = parseSlashInput(trimmed);
+    if (!options?.isExpandedCustom && trimmed.startsWith("/")) {
+      const parsed = parseSlashInput(trimmed, state.customCommands);
       if (parsed.matchedDef) {
         await executeSlashCommand(parsed.matchedDef, parsed.args);
         return;
@@ -1400,6 +2012,15 @@ export const App: Component<AppProps> = (props) => {
         });
         return;
       }
+    }
+
+    // Queue normal prompts instead of dropping/blocking when a turn is already active.
+    if (!options?.bypassQueue && isTurnBusy()) {
+      store.enqueuePrompt(trimmed);
+      const pos = state.promptQueue.length;
+      store.pushNotification("info", `Queued prompt (#${pos})`, trimmed.slice(0, 80));
+      setState("statusMessage", `Queued prompt (#${pos})`);
+      return;
     }
 
     store.appendMessage({
@@ -1445,6 +2066,8 @@ export const App: Component<AppProps> = (props) => {
         setState("statusMessage", "Instruction recorded");
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        setComposerValue(trimmed);
+        store.setLastFailedPrompt(trimmed);
         setState("statusMessage", `Correction error: ${msg}`);
       }
       return;
@@ -1459,6 +2082,7 @@ export const App: Component<AppProps> = (props) => {
     const startedAt = Date.now();
 
     store.setExecutionState("connecting", "Connecting to session...");
+    let shouldDequeueNext = false;
 
     try {
       let sid = state.sessionId;
@@ -1549,6 +2173,7 @@ export const App: Component<AppProps> = (props) => {
       );
       if (res.status === "failed" || (res.error && !res.reply)) {
         store.setLastFailedPrompt(trimmed);
+        setComposerValue(trimmed);
         store.finalizeStreamingMessage(streamingMsgId, {
           id: `assistant-${res.turn_id}`,
           content: finalContent,
@@ -1561,6 +2186,8 @@ export const App: Component<AppProps> = (props) => {
         setState("statusMessage", `Turn failed: ${res.error ?? "error"}`);
       } else {
         store.setLastFailedPrompt(null);
+        // Clear attachments only once the turn succeeds so they aren't lost on retry or re-sent later.
+        store.clearAttachments();
         store.finalizeStreamingMessage(streamingMsgId, {
           id: `assistant-${res.turn_id}`,
           content: finalContent,
@@ -1584,12 +2211,14 @@ export const App: Component<AppProps> = (props) => {
       if (res.token_ceiling > 0) {
         setState("status", "context_tokens_limit", res.token_ceiling);
       }
+      shouldDequeueNext = true;
     } catch (err) {
       const isAbort =
         abortController.signal.aborted ||
         (err instanceof Error && err.name === "AbortError");
       if (isAbort) {
         store.setLastFailedPrompt(trimmed);
+        setComposerValue(trimmed);
         if (activeStreamingMsgId === streamingMsgId) {
           store.finalizeStreamingMessage(streamingMsgId, {
             content: "Turn cancelled by user.",
@@ -1603,6 +2232,7 @@ export const App: Component<AppProps> = (props) => {
       } else {
         const msg = err instanceof Error ? err.message : String(err);
         store.setLastFailedPrompt(trimmed);
+        setComposerValue(trimmed);
         const existingStreaming = state.messages.some((m) => m.id === streamingMsgId);
         if (existingStreaming) {
           store.finalizeStreamingMessage(streamingMsgId, {
@@ -1636,13 +2266,22 @@ export const App: Component<AppProps> = (props) => {
       if (activeTurnPrompt === trimmed) {
         activeTurnPrompt = null;
       }
+      if (shouldDequeueNext && state.promptQueue.length > 0 && activeTurnAbortController === null) {
+        const next = store.popNextQueuedPrompt();
+        if (next) {
+          void handleSubmitTurn(next.text, { bypassQueue: true });
+        }
+      }
     }
   };
 
   const handlePaletteExecute = (cmd: SlashCommandDef, rawQuery: string) => {
-    store.setActiveModal("none");
+    store.closeModal();
     const trimmed = rawQuery.trimStart();
-    const parsed = parseSlashInput(trimmed.startsWith("/") ? trimmed : `/${trimmed}`);
+    const parsed = parseSlashInput(
+      trimmed.startsWith("/") ? trimmed : `/${trimmed}`,
+      state.customCommands,
+    );
     const args = parsed.matchedDef?.name === cmd.name ? parsed.args : [];
     void executeSlashCommand(cmd, args);
   };
@@ -1733,7 +2372,7 @@ export const App: Component<AppProps> = (props) => {
                 subAgents={activeSubAgents()}
                 messages={activeTaskMessages()}
                 onOpenSubAgentPicker={() => {
-                  store.setActiveModal("sub_agent_picker");
+                  store.openModal("sub_agent_picker");
                   setState("statusMessage", "Sub-agent picker opened");
                 }}
                 onSelectSubAgent={(subAgentId) => {
@@ -1764,13 +2403,69 @@ export const App: Component<AppProps> = (props) => {
                   setState("statusMessage", "Returned to Task Planner");
                 }}
                 onSwitchSubAgent={() => {
-                  store.setActiveModal("sub_agent_picker");
+                  store.openModal("sub_agent_picker");
                   setState("statusMessage", "Sub-agent picker opened");
                 }}
                 focused={
                   state.focusedPane === "transcript" &&
                   state.activeModal === "none"
                 }
+                scrollBoxRef={(el) => {
+                  scrollBoxEl = el;
+                }}
+              />
+            </Match>
+            <Match when={state.viewTier === "diff"}>
+              <DiffViewerView
+                snapshot={state.diffSnapshot}
+                loading={state.diffLoading}
+                error={state.diffError}
+                activeScope={state.diffScope}
+                reviewedPaths={new Set(state.reviewedDiffPaths)}
+                width={dimensions().width - (showSidebar() ? sidebarWidth() : 0)}
+                onChangeScope={(scope) => {
+                  store.setDiffScope(scope);
+                  void refreshDiff(scope);
+                }}
+                onRefresh={() => void refreshDiff()}
+                onToggleReviewed={(path) => store.toggleReviewedDiffPath(path)}
+                onRevertFile={handleRevertDiffFile}
+                onCopyText={(text, label) => {
+                  copyToClipboardOsc52(text);
+                  setState("statusMessage", `Copied ${label} (OSC-52)`);
+                }}
+                onBack={() => {
+                  store.setViewTier("news_ai");
+                  setState("status", "active_agent", "News AI");
+                  setState("sessionTitle", "News AI");
+                  setState("statusMessage", "Switched to News AI");
+                }}
+              />
+            </Match>
+            <Match when={state.viewTier === "monitor"}>
+              <AgentMonitorView
+                agents={monitorAgents()}
+                processes={monitorProcesses()}
+                events={monitorEvents()}
+                contextStats={monitorContextStats()}
+                width={dimensions().width - (showSidebar() ? sidebarWidth() : 0)}
+                focused={
+                  state.focusedPane === "transcript" &&
+                  state.activeModal === "none"
+                }
+                onRefresh={() => void refreshMonitoring()}
+                onCompactContext={() => void handleCompactContext()}
+                onOpenTask={(taskId) => void openTask(taskId)}
+                onCopyEvent={(text) => {
+                  copyToClipboardOsc52(text);
+                  setState("statusMessage", "Copied event (OSC-52)");
+                }}
+                onBack={() => {
+                  store.setViewTier("news_ai");
+                  setState("status", "active_agent", "News AI");
+                  setState("sessionTitle", "News AI");
+                  setState("statusMessage", "Switched to News AI");
+                }}
                 scrollBoxRef={(el) => {
                   scrollBoxEl = el;
                 }}
@@ -1792,6 +2487,16 @@ export const App: Component<AppProps> = (props) => {
         </Show>
       </box>
 
+      {/* Non-blocking inline notifications */}
+      <Show when={state.notifications.some((n) => !n.read)}>
+        <NotificationCenter
+          notifications={state.notifications}
+          mode="inline"
+          onDismiss={(id) => store.dismissNotification(id)}
+          onClearAll={() => store.clearNotifications()}
+        />
+      </Show>
+
       {/* Element 10: Execution Progress Strip */}
       <ProgressBanner
         running={state.activeProgress !== null}
@@ -1800,6 +2505,19 @@ export const App: Component<AppProps> = (props) => {
         percent={state.activeProgress?.percent}
       />
 
+      {/* Queued follow-up prompts bar */}
+      <Show when={state.promptQueue.length > 0}>
+        <PromptQueueBar
+          queue={state.promptQueue}
+          busy={isTurnBusy()}
+          onMoveUp={(id) => store.moveQueuedPrompt(id, "up")}
+          onMoveDown={(id) => store.moveQueuedPrompt(id, "down")}
+          onRemove={(id) => store.removeQueuedPrompt(id)}
+          onSteerNow={handleSteerQueuedPrompt}
+          onClearQueue={() => store.clearPromptQueue()}
+        />
+      </Show>
+
       {/* Elements 11–13: Full ComposerShell */}
       <ComposerShell
         value={composerValue()}
@@ -1807,6 +2525,7 @@ export const App: Component<AppProps> = (props) => {
         focused={state.focusedPane === "composer" && state.activeModal === "none"}
         workspaceFiles={workspaceFiles()}
         skillsCatalog={skillsCatalog()}
+        customCommands={state.customCommands}
         engine={composerEngine}
         vimMode={vimMode()}
         onVimModeChange={setVimMode}
@@ -1843,7 +2562,7 @@ export const App: Component<AppProps> = (props) => {
       <CommandPaletteModal
         visible={state.activeModal === "palette"}
         onExecute={handlePaletteExecute}
-        onClose={() => store.setActiveModal("none")}
+        onClose={() => store.closeModal()}
       />
 
       {/* /sub_agent Interactive Sub-Agent Picker */}
@@ -1852,11 +2571,11 @@ export const App: Component<AppProps> = (props) => {
         taskLabel={activeTask()?.goal ?? state.sessionTitle}
         subAgents={activeSubAgents()}
         onSelect={(subAgent) => {
-          store.setActiveModal("none");
+          store.closeModal();
           store.selectSubAgent(subAgent.id);
           setState("statusMessage", `Switched to sub-agent ${subAgent.role}`);
         }}
-        onClose={() => store.setActiveModal("none")}
+        onClose={() => store.closeModal()}
       />
 
       {/* /model (Ctrl+M) Model Selector & Provider Management Modal */}
@@ -1872,7 +2591,7 @@ export const App: Component<AppProps> = (props) => {
         onRemoveProvider={handleRemoveProvider}
         onProbeProvider={handleProbeProvider}
         onRefresh={() => refreshProviders(true)}
-        onClose={() => store.setActiveModal("none")}
+        onClose={() => store.closeModal()}
       />
 
       {/* /settings (Ctrl+,) Settings Studio Modal */}
@@ -1885,7 +2604,83 @@ export const App: Component<AppProps> = (props) => {
         onApply={handleApplySettings}
         onResetField={handleResetSetting}
         onRefresh={() => refreshSettings()}
-        onClose={() => store.setActiveModal("none")}
+        onClose={() => store.closeModal()}
+      />
+
+      {/* /sessions (Ctrl+O) Session Picker Modal */}
+      <SessionPickerModal
+        visible={state.activeModal === "sessions"}
+        sessions={sessionsList()}
+        activeSessionId={state.sessionId}
+        loading={sessionsLoading()}
+        onSelectSession={(id) => void handleSelectSession(id)}
+        onNewSession={handleNewSession}
+        onClose={() => store.closeModal()}
+      />
+
+      {/* /search (Ctrl+F) Transcript Search Modal */}
+      <SearchModal
+        visible={state.activeModal === "search"}
+        messages={state.messages}
+        onSelectMessage={(msgId) => {
+          store.setSearchHighlightMessageId(msgId);
+          store.closeModal();
+          setState("statusMessage", `Highlighted message ${msgId}`);
+        }}
+        onClose={() => store.closeModal()}
+      />
+
+      {/* /help (F1 / ?) Help & Keyboard Shortcuts Modal */}
+      <HelpModal
+        visible={state.activeModal === "help"}
+        onClose={() => store.closeModal()}
+      />
+
+      {/* /theme Theme Picker Modal */}
+      <ThemePickerModal
+        visible={state.activeModal === "theme"}
+        currentTheme={state.activeTheme}
+        onPreviewTheme={(themeId) => setActiveTheme(themeId)}
+        onSelectTheme={(themeId) => {
+          store.setTheme(themeId);
+          store.closeModal();
+          setState("statusMessage", `Theme: ${themeId}`);
+        }}
+        onClose={() => {
+          setActiveTheme(state.activeTheme);
+          store.closeModal();
+        }}
+      />
+
+      {/* Ctrl+X Leader Key Overlay */}
+      <WhichKeyOverlay
+        visible={state.activeModal === "which-key"}
+        onTrigger={handleWhichKeyTrigger}
+        onClose={() => {
+          if (state.activeModal === "which-key") {
+            store.closeModal();
+          }
+        }}
+      />
+
+      {/* Reusable Confirm Dialog Modal (safe default focus on Cancel) */}
+      <ConfirmModal
+        visible={state.activeModal === "confirm" && state.confirmDialog !== null}
+        title={state.confirmDialog?.title ?? "Confirm"}
+        description={state.confirmDialog?.message ?? ""}
+        confirmLabel={state.confirmDialog?.confirmLabel}
+        cancelLabel={state.confirmDialog?.cancelLabel}
+        destructive={state.confirmDialog?.danger ?? true}
+        onConfirm={() => {
+          const cb = state.confirmDialog?.onConfirm;
+          store.closeModal();
+          cb?.();
+        }}
+        onCancel={() => {
+          const cb = state.confirmDialog?.onCancel;
+          store.closeModal();
+          cb?.();
+        }}
       />
     </box>
   );

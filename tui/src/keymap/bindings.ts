@@ -6,6 +6,10 @@ export type ControlPlaneKeyAction =
   | "open_palette"
   | "open_model"
   | "open_settings"
+  | "open_sessions"
+  | "open_search"
+  | "open_help"
+  | "open_which_key"
   | "view_dashboard"
   | "view_news_ai"
   | "cycle_focus"
@@ -17,6 +21,7 @@ export type ControlPlaneKeyAction =
 export interface KeyActionContext {
   activeModal?: ActiveModal;
   focusedPane?: "transcript" | "composer" | "sidebar";
+  composerEmpty?: boolean;
 }
 
 export interface KeymapTarget {
@@ -32,12 +37,14 @@ export interface ControlPlaneKeyEvent extends KeymapEvent {
 
 export const COMMAND_HINTS: ReadonlyArray<{ keys: string; label: string }> = [
   { keys: "Ctrl+K", label: "Palette" },
+  { keys: "Ctrl+O", label: "Sessions" },
+  { keys: "Ctrl+F", label: "Search" },
+  { keys: "Ctrl+X", label: "Leader" },
   { keys: "Ctrl+M", label: "Model" },
   { keys: "Ctrl+,", label: "Settings" },
   { keys: "Ctrl+D", label: "Dashboard" },
-  { keys: "Ctrl+N", label: "News AI" },
   { keys: "Tab", label: "Focus" },
-  { keys: "Ctrl+L", label: "Sidebar" },
+  { keys: "F1/?", label: "Help" },
   { keys: "Esc", label: "Close" },
 ];
 
@@ -47,6 +54,10 @@ const BINDINGS: ReadonlyArray<{
   desc: string;
 }> = [
   { key: "ctrl+k", action: "open_palette", desc: "Open command palette" },
+  { key: "ctrl+o", action: "open_sessions", desc: "Open session picker" },
+  { key: "ctrl+f", action: "open_search", desc: "Open transcript search" },
+  { key: "f1", action: "open_help", desc: "Open help modal" },
+  { key: "ctrl+x", action: "open_which_key", desc: "Open leader key menu" },
   { key: "ctrl+m", action: "open_model", desc: "Open model selector" },
   { key: "ctrl+,", action: "open_settings", desc: "Open settings studio" },
   { key: "ctrl+d", action: "view_dashboard", desc: "Open dashboard view" },
@@ -204,7 +215,19 @@ export function createControlPlaneKeymap(
     resolve(event, context) {
       lastResolved = null;
       activeContext = context ?? { activeModal: "none" };
-      press(normalizeEvent(event));
+      const normalized = normalizeEvent(event);
+      if (
+        (normalized.name === "?" || normalized.name === "question") &&
+        !normalized.ctrl &&
+        !normalized.meta &&
+        (!activeContext.activeModal || activeContext.activeModal === "none") &&
+        activeContext.composerEmpty === true
+      ) {
+        lastResolved = "open_help";
+        onAction?.("open_help");
+        return lastResolved;
+      }
+      press(normalized);
       return lastResolved;
     },
     dispose() {
