@@ -52,6 +52,14 @@ export const SLASH_COMMANDS: ReadonlyArray<SlashCommandDef> = [
     actionType: "view",
   },
   {
+    name: "/diff",
+    aliases: ["/changes"],
+    category: "control_plane",
+    description: "Open interactive Git diff viewer and code review interface",
+    usage: "/diff [all|unstaged|staged|last_turn] [base_branch]",
+    actionType: "view",
+  },
+  {
     name: "/model",
     aliases: ["/models"],
     category: "control_plane",
