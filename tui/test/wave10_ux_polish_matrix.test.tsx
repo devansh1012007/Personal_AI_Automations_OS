@@ -187,12 +187,15 @@ describe("Wave 10D UX Polish Matrix", () => {
   describe("7 Terminal Dimensions Matrix", () => {
     const DIMENSIONS: ReadonlyArray<[number, number]> = [
       [50, 15],
+      [60, 20],
       [80, 24],
       [100, 30],
+      [120, 18],
       [120, 36],
+      [120, 40],
+      [160, 45],
       [160, 48],
       [200, 60],
-      [120, 18],
     ];
 
     for (const [width, height] of DIMENSIONS) {
@@ -207,10 +210,12 @@ describe("Wave 10D UX Polish Matrix", () => {
           expect(frame.length).toBeGreaterThan(0);
           expect(frame).toContain("PAA");
           expect(frame).toContain("News AI");
+          // Even at compact heights (50x15, 60x20, 120x18), composer prompt must remain visible.
+          expect(frame).toContain("❯");
           if (width >= 80) {
             expect(frame).toContain("Wave 10");
           }
-          if (width >= 120 && height >= 24) {
+          if (width >= 120 && height >= 18) {
             expect(frame).toContain("Summary");
           }
         } finally {
