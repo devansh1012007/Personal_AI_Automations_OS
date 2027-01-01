@@ -7,6 +7,7 @@ import {
   onMount,
   Show,
   Switch,
+  untrack,
   type Component,
 } from "solid-js";
 import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core";
@@ -20,6 +21,9 @@ import type {
   DashboardTaskEntry,
   LedgerEventView,
   PlanStepItem,
+  ProvidersCatalogResponse,
+  ProviderUpsertRequest,
+  SettingsSchemaResponse,
   SubAgentSummary,
   TranscriptMessage,
   ViewTier,
@@ -39,7 +43,9 @@ import { computeBreakpoint, THEME } from "./theme/palette";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import { ComposerShell, type SkillCatalogEntry } from "./components/ComposerShell";
 import { HeaderBar } from "./components/HeaderBar";
+import { ModelModal } from "./components/ModelModal";
 import { ProgressBanner } from "./components/ProgressBanner";
+import { SettingsModal } from "./components/SettingsModal";
 import { SidebarPane } from "./components/SidebarPane";
 import { StatusFooter } from "./components/StatusFooter";
 import { SubAgentPickerModal } from "./components/SubAgentPickerModal";
@@ -481,11 +487,29 @@ export const App: Component<AppProps> = (props) => {
   const [vimMode, setVimMode] = createSignal<VimMode>(composerEngine.vimMode);
   const [workspaceFiles, setWorkspaceFiles] = createSignal<string[]>([]);
   const [skillsCatalog, setSkillsCatalog] = createSignal<SkillCatalogEntry[]>([]);
+  const [providersCatalog, setProvidersCatalog] =
+    createSignal<ProvidersCatalogResponse | null>(null);
+  const [providersLoading, setProvidersLoading] = createSignal(false);
+  const [providersError, setProvidersError] = createSignal<string | null>(null);
+  const [settingsSchema, setSettingsSchema] =
+    createSignal<SettingsSchemaResponse | null>(null);
+  const [settingsLoading, setSettingsLoading] = createSignal(false);
+  const [settingsError, setSettingsError] = createSignal<string | null>(null);
 
   let scrollBoxEl: ScrollBoxRenderable | undefined;
   let textareaEl: TextareaRenderable | undefined;
 
+  let dashboardReqId = 0;
+  let taskLedgerReqId = 0;
+  let providersReqId = 0;
+  let settingsReqId = 0;
+  let statusReqId = 0;
+  let pendingSessionPromise: Promise<string> | null = null;
+
   onCleanup(() => {
+    providersReqId += 1;
+    settingsReqId += 1;
+    statusReqId += 1;
     for (const proc of activeShellProcs) {
       try {
         proc.kill("SIGKILL");
@@ -500,10 +524,6 @@ export const App: Component<AppProps> = (props) => {
     () => breakpoint() !== "compact" && state.sidebarVisible,
   );
   const sidebarWidth = createMemo(() => (breakpoint() === "wide" ? 36 : 28));
-
-  let dashboardReqId = 0;
-  let taskLedgerReqId = 0;
-  let pendingSessionPromise: Promise<string> | null = null;
 
   const activeTask = createMemo<DashboardTaskEntry | null>(
     () => state.tasks.find((t) => t.task_id === state.activeTaskId) ?? null,
@@ -608,6 +628,220 @@ export const App: Component<AppProps> = (props) => {
     }
   };
 
+  const refreshProviders = async (probeLocal = false) => {
+    if (!props.client) {
+      setProvidersError("Offline mode: control plane not connected");
+      return;
+    }
+    const reqId = ++providersReqId;
+    setProvidersLoading(true);
+    setProvidersError(null);
+    try {
+      const catalog = await props.client.getProviders(probeLocal);
+      if (reqId !== providersReqId) return;
+      setProvidersCatalog(catalog);
+    } catch (err) {
+      if (reqId !== providersReqId) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      setProvidersError(msg);
+      setState("statusMessage", `Failed to load providers: ${msg}`);
+    } finally {
+      if (reqId === providersReqId) {
+        setProvidersLoading(false);
+      }
+    }
+  };
+
+  const refreshSettings = async () => {
+    if (!props.client) {
+      setSettingsError("Offline mode: control plane not connected");
+      return;
+    }
+    const reqId = ++settingsReqId;
+    setSettingsLoading(true);
+    setSettingsError(null);
+    try {
+      const schema = await props.client.getSettingsSchema();
+      if (reqId !== settingsReqId) return;
+      setSettingsSchema(schema);
+    } catch (err) {
+      if (reqId !== settingsReqId) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      setSettingsError(msg);
+      setState("statusMessage", `Failed to load settings: ${msg}`);
+    } finally {
+      if (reqId === settingsReqId) {
+        setSettingsLoading(false);
+      }
+    }
+  };
+
+  const handleSelectModel = async (
+    providerId: string,
+    modelId: string,
+    persist = true,
+  ) => {
+    if (!props.client) {
+      setState("statusMessage", "Offline mode: cannot select model");
+      throw new Error("Offline mode: cannot select model");
+    }
+    try {
+      const res = await props.client.selectModel(providerId, modelId, persist);
+      setState("status", "active_provider", res.active_provider);
+      setState("status", "active_model", res.active_model);
+      setState(
+        "statusMessage",
+        `Active model: ${res.active_provider}/${res.active_model}${res.persisted ? " (saved)" : ""}`,
+      );
+      await refreshProviders(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setState("statusMessage", `Model select error: ${msg}`);
+      throw err;
+    }
+  };
+
+  const handleUpsertProvider = async (payload: ProviderUpsertRequest) => {
+    if (!props.client) {
+      setState("statusMessage", "Offline mode: cannot save provider");
+      throw new Error("Offline mode: cannot save provider");
+    }
+    try {
+      const summary = await props.client.upsertProvider(payload);
+      setState("statusMessage", `Saved provider ${summary.id}`);
+      await refreshProviders(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setState("statusMessage", `Provider save error: ${msg}`);
+      throw err;
+    }
+  };
+
+  const handleRemoveProvider = async (providerId: string) => {
+    if (!props.client) {
+      setState("statusMessage", "Offline mode: cannot remove provider");
+      throw new Error("Offline mode: cannot remove provider");
+    }
+    try {
+      await props.client.removeProvider(providerId);
+      setState("statusMessage", `Removed provider ${providerId}`);
+      await refreshProviders(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setState("statusMessage", `Provider remove error: ${msg}`);
+      throw err;
+    }
+  };
+
+  const handleProbeProvider = async (providerId: string) => {
+    if (!props.client) {
+      setState("statusMessage", "Offline mode: cannot probe provider");
+      throw new Error("Offline mode: cannot probe provider");
+    }
+    try {
+      const res = await props.client.probeProvider(providerId);
+      setState(
+        "statusMessage",
+        res.reachable
+          ? `Probe OK: ${providerId} (${res.models.length} models, ${Math.round(res.latency_ms)}ms)`
+          : `Probe failed: ${providerId}${res.error ? ` (${res.error})` : ""}`,
+      );
+      return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setState("statusMessage", `Probe error: ${msg}`);
+      throw err;
+    }
+  };
+
+  const handlePreviewSettings = async (updates: Record<string, unknown>) => {
+    if (!props.client) {
+      setState("statusMessage", "Offline mode: cannot preview settings");
+      throw new Error("Offline mode: cannot preview settings");
+    }
+    try {
+      return await props.client.previewSettings(updates);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setState("statusMessage", `Settings preview error: ${msg}`);
+      throw err;
+    }
+  };
+
+  const handleApplySettings = async (
+    updates: Record<string, unknown>,
+    persist: boolean,
+  ) => {
+    if (!props.client) {
+      setState("statusMessage", "Offline mode: cannot apply settings");
+      throw new Error("Offline mode: cannot apply settings");
+    }
+    try {
+      const res = await props.client.applySettings(updates, persist);
+      if (Object.keys(res.errors).length === 0) {
+        const restartNote =
+          res.requires_restart.length > 0
+            ? ` (restart required: ${res.requires_restart.join(", ")})`
+            : "";
+        setState(
+          "statusMessage",
+          `Applied ${res.applied.length} setting(s)${res.persisted ? " (saved)" : ""}${restartNote}`,
+        );
+        const statusId = ++statusReqId;
+        await Promise.all([
+          refreshSettings(),
+          props.client
+            .getStatus()
+            .then((status) => {
+              if (statusId === statusReqId) {
+                setState("status", status);
+              }
+            })
+            .catch(() => {}),
+        ]);
+      } else {
+        setState(
+          "statusMessage",
+          `Settings validation failed (${Object.keys(res.errors).length} error(s))`,
+        );
+      }
+      return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setState("statusMessage", `Settings apply error: ${msg}`);
+      throw err;
+    }
+  };
+
+  const handleResetSetting = async (fieldName: string) => {
+    if (!props.client) {
+      setState("statusMessage", "Offline mode: cannot reset setting");
+      throw new Error("Offline mode: cannot reset setting");
+    }
+    try {
+      await props.client.resetSetting(fieldName);
+      setState("statusMessage", `Reset setting ${fieldName}`);
+      await refreshSettings();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setState("statusMessage", `Settings reset error: ${msg}`);
+      throw err;
+    }
+  };
+
+  createEffect(() => {
+    const modal = state.activeModal;
+    if (modal === "model") {
+      if (untrack(() => providersCatalog() === null && !providersLoading())) {
+        void refreshProviders(false);
+      }
+    } else if (modal === "settings") {
+      if (untrack(() => settingsSchema() === null && !settingsLoading())) {
+        void refreshSettings();
+      }
+    }
+  });
+
   // Sync terminal selection to clipboard via OSC-52.
   useSelectionHandler((selection) => {
     const text = selection.getSelectedText();
@@ -685,7 +919,9 @@ export const App: Component<AppProps> = (props) => {
         setState("statusMessage", "Settings requested");
         break;
       case "close_modal":
-        store.setActiveModal("none");
+        if (state.activeModal !== "model" && state.activeModal !== "settings") {
+          store.setActiveModal("none");
+        }
         break;
     }
   });
@@ -1346,6 +1582,35 @@ export const App: Component<AppProps> = (props) => {
           store.selectSubAgent(subAgent.id);
           setState("statusMessage", `Switched to sub-agent ${subAgent.role}`);
         }}
+        onClose={() => store.setActiveModal("none")}
+      />
+
+      {/* /model (Ctrl+M) Model Selector & Provider Management Modal */}
+      <ModelModal
+        visible={state.activeModal === "model"}
+        loading={providersLoading()}
+        error={providersError()}
+        activeProvider={state.status.active_provider}
+        activeModel={state.status.active_model}
+        catalog={providersCatalog()}
+        onSelectModel={handleSelectModel}
+        onUpsertProvider={handleUpsertProvider}
+        onRemoveProvider={handleRemoveProvider}
+        onProbeProvider={handleProbeProvider}
+        onRefresh={() => refreshProviders(true)}
+        onClose={() => store.setActiveModal("none")}
+      />
+
+      {/* /settings (Ctrl+,) Settings Studio Modal */}
+      <SettingsModal
+        visible={state.activeModal === "settings"}
+        loading={settingsLoading()}
+        error={settingsError()}
+        schema={settingsSchema()}
+        onPreview={handlePreviewSettings}
+        onApply={handleApplySettings}
+        onResetField={handleResetSetting}
+        onRefresh={() => refreshSettings()}
         onClose={() => store.setActiveModal("none")}
       />
     </box>

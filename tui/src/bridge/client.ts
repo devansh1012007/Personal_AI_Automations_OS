@@ -9,6 +9,16 @@ import type {
   DashboardSummaryResponse,
   LedgerEventView,
   OpenGateView,
+  ProviderProbeResponse,
+  ProviderRemoveResponse,
+  ProvidersCatalogResponse,
+  ProviderSummary,
+  ProviderUpsertRequest,
+  SelectModelResponse,
+  SettingsPatchApplyResponse,
+  SettingsPatchPreviewResponse,
+  SettingsResetResponse,
+  SettingsSchemaResponse,
   TaskStatusResponse,
 } from "./types.ts";
 
@@ -237,14 +247,14 @@ export class ControlPlaneClient {
     );
   }
 
-  getSettingsSchema(): Promise<Record<string, unknown>> {
-    return this.requestJson<Record<string, unknown>>("/settings/schema");
+  getSettingsSchema(): Promise<SettingsSchemaResponse> {
+    return this.requestJson<SettingsSchemaResponse>("/settings/schema");
   }
 
   previewSettings(
     updates: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    return this.requestJson<Record<string, unknown>>("/settings/preview", {
+  ): Promise<SettingsPatchPreviewResponse> {
+    return this.requestJson<SettingsPatchPreviewResponse>("/settings/preview", {
       method: "POST",
       body: { updates, persist: false },
     });
@@ -253,25 +263,59 @@ export class ControlPlaneClient {
   applySettings(
     updates: Record<string, unknown>,
     persist: boolean,
-  ): Promise<Record<string, unknown>> {
-    return this.requestJson<Record<string, unknown>>("/settings", {
+  ): Promise<SettingsPatchApplyResponse> {
+    return this.requestJson<SettingsPatchApplyResponse>("/settings", {
       method: "PATCH",
       body: { updates, persist },
     });
   }
 
-  getProviders(probeLocal?: boolean): Promise<Record<string, unknown>> {
-    return this.requestJson<Record<string, unknown>>("/providers", {
+  resetSetting(fieldName: string): Promise<SettingsResetResponse> {
+    return this.requestJson<SettingsResetResponse>(
+      `/settings/${encodeURIComponent(fieldName)}`,
+      {
+        method: "DELETE",
+      },
+    );
+  }
+
+  getProviders(probeLocal?: boolean): Promise<ProvidersCatalogResponse> {
+    return this.requestJson<ProvidersCatalogResponse>("/providers", {
       query: probeLocal !== undefined ? { probe_local: probeLocal } : undefined,
     });
+  }
+
+  upsertProvider(payload: ProviderUpsertRequest): Promise<ProviderSummary> {
+    return this.requestJson<ProviderSummary>("/providers", {
+      method: "POST",
+      body: payload,
+    });
+  }
+
+  removeProvider(providerId: string): Promise<ProviderRemoveResponse> {
+    return this.requestJson<ProviderRemoveResponse>(
+      `/providers/${encodeURIComponent(providerId)}`,
+      {
+        method: "DELETE",
+      },
+    );
+  }
+
+  probeProvider(providerId: string): Promise<ProviderProbeResponse> {
+    return this.requestJson<ProviderProbeResponse>(
+      `/providers/${encodeURIComponent(providerId)}/probe`,
+      {
+        method: "POST",
+      },
+    );
   }
 
   selectModel(
     providerId: string,
     modelId: string,
     persist = true,
-  ): Promise<Record<string, unknown>> {
-    return this.requestJson<Record<string, unknown>>("/providers/select-model", {
+  ): Promise<SelectModelResponse> {
+    return this.requestJson<SelectModelResponse>("/providers/select-model", {
       method: "POST",
       body: {
         provider_id: providerId,

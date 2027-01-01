@@ -192,3 +192,144 @@ export interface PlanStepItem {
   agentRole?: string;
 }
 
+export type SettingFieldTypeKind =
+  | "bool"
+  | "int"
+  | "float"
+  | "str"
+  | "enum"
+  | "list"
+  | "dict"
+  | "secret"
+  | "path";
+
+export type SettingValueSource = "env" | "dotenv" | "default";
+
+export interface SettingFieldDescriptor {
+  name: string;
+  env_var: string;
+  topic: string;
+  topic_label: string;
+  type_kind: SettingFieldTypeKind;
+  choices: string[];
+  default_value: unknown;
+  current_value: unknown;
+  is_secret: boolean;
+  is_set: boolean;
+  description: string;
+  deprecated: boolean;
+  hot_reloadable: boolean;
+  source: SettingValueSource;
+  constraints: Record<string, unknown>;
+}
+
+export interface SettingsTopicSummary {
+  id: string;
+  label: string;
+  count: number;
+  modified_count: number;
+}
+
+export interface SettingsSchemaResponse {
+  topics: SettingsTopicSummary[];
+  fields: SettingFieldDescriptor[];
+  total_count: number;
+  env_file: string;
+}
+
+export interface SettingDiffItem {
+  name: string;
+  env_var: string;
+  old_value: unknown;
+  new_value: unknown;
+  hot_reloadable: boolean;
+  valid: boolean;
+  error: string | null;
+}
+
+export interface SettingsPatchPreviewResponse {
+  valid: boolean;
+  diffs: SettingDiffItem[];
+  errors: Record<string, string>;
+  requires_restart: string[];
+}
+
+export interface SettingsPatchApplyResponse {
+  applied: string[];
+  persisted: boolean;
+  requires_restart: string[];
+  errors: Record<string, string>;
+}
+
+export interface SettingsResetResponse {
+  field_name: string;
+  reset: boolean;
+}
+
+export type ProviderUpsertKind =
+  | "openai_compat"
+  | "anthropic"
+  | "google"
+  | "ollama"
+  | "builtin";
+
+export interface ProviderModelOption {
+  provider_id: string;
+  model_id: string;
+  display_name: string;
+  active: boolean;
+  local: boolean;
+}
+
+export interface ProviderSummary {
+  id: string;
+  name: string;
+  kind: string;
+  configured: boolean;
+  has_key: boolean;
+  env_var: string | null;
+  base_url: string | null;
+  is_custom: boolean;
+  reachable: boolean | null;
+  models: string[];
+  default_model: string | null;
+}
+
+export interface ProvidersCatalogResponse {
+  providers: ProviderSummary[];
+  available_models: ProviderModelOption[];
+  active_provider: string | null;
+  active_model: string | null;
+}
+
+export interface ProviderUpsertRequest {
+  id: string;
+  name?: string | null;
+  kind?: ProviderUpsertKind;
+  api_key?: string | null;
+  env_var?: string | null;
+  base_url?: string | null;
+  default_model?: string | null;
+  models?: string[];
+}
+
+export interface ProviderRemoveResponse {
+  provider_id: string;
+  removed: boolean;
+}
+
+export interface ProviderProbeResponse {
+  provider_id: string;
+  reachable: boolean;
+  latency_ms: number;
+  models: string[];
+  error: string | null;
+}
+
+export interface SelectModelResponse {
+  active_provider: string;
+  active_model: string;
+  persisted: boolean;
+}
+
+
