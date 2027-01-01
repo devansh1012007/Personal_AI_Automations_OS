@@ -184,6 +184,8 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
   const [selectedTopicIndex, setSelectedTopicIndex] = createSignal(0);
   const [pendingUpdates, setPendingUpdates] = createSignal<Record<string, unknown>>({});
   const [editingField, setEditingField] = createSignal<string | null>(null);
+  const [focusedPane, setFocusedPane] = createSignal<"topics" | "fields">("topics");
+  const [selectedFieldIdx, setSelectedFieldIdx] = createSignal(0);
   const [previewResult, setPreviewResult] = createSignal<SettingsPreviewResult | null>(
     null,
   );
@@ -287,6 +289,14 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
     return fieldsByTopic().get(topic.id) ?? [];
   });
 
+  const clampedFieldIdx = createMemo(() => {
+    const len = visibleFields().length;
+    if (len === 0) return 0;
+    return Math.min(Math.max(selectedFieldIdx(), 0), len - 1);
+  });
+
+  const isFieldFocused = createSelector(clampedFieldIdx);
+
   const pendingCount = createMemo(() => Object.keys(pendingUpdates()).length);
 
   const totalFieldsCount = createMemo(() => {
@@ -298,6 +308,8 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
   createEffect(() => {
     if (props.visible) {
       setSelectedTopicIndex(0);
+      setSelectedFieldIdx(0);
+      setFocusedPane("topics");
       setEditingField(null);
       setStatusMessage(null);
     } else {
@@ -458,7 +470,14 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
     const len = topics().length;
     if (len === 0) return;
     setSelectedTopicIndex((prev) => (prev + delta + len) % len);
+    setSelectedFieldIdx(0);
     setEditingField(null);
+  };
+
+  const moveField = (delta: number) => {
+    const len = visibleFields().length;
+    if (len === 0) return;
+    setSelectedFieldIdx((prev) => (prev + delta + len) % len);
   };
 
   const handleKeyDown = (event: KeyEvent) => {
@@ -467,6 +486,7 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
       event.preventDefault?.();
       if (editingField() !== null) {
         setEditingField(null);
+        setFocusedPane("fields");
       } else {
         props.onClose();
       }
@@ -492,6 +512,7 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
         if (event.name === "return" || event.name === "enter") {
           event.preventDefault?.();
           setEditingField(null);
+          setFocusedPane("fields");
           return;
         }
         if (
@@ -509,6 +530,74 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
             return;
           }
         }
+      } else if (event.name === "return" || event.name === "enter") {
+        event.preventDefault?.();
+        setEditingField(null);
+        setFocusedPane("fields");
+        return;
+      }
+      return;
+    }
+    if (event.name === "tab") {
+      event.preventDefault?.();
+      setFocusedPane((prev) => {
+        const next = prev === "topics" ? "fields" : "topics";
+        if (next === "fields") {
+          const len = visibleFields().length;
+          setSelectedFieldIdx((idx) =>
+            len === 0 ? 0 : Math.min(Math.max(idx, 0), len - 1),
+          );
+        }
+        return next;
+      });
+      return;
+    }
+    if (focusedPane() === "fields") {
+      if (event.name === "down") {
+        event.preventDefault?.();
+        moveField(1);
+        return;
+      }
+      if (event.name === "up") {
+        event.preventDefault?.();
+        moveField(-1);
+        return;
+      }
+      if (
+        event.name === "return" ||
+        event.name === "enter" ||
+        event.name === "space"
+      ) {
+        const field = visibleFields()[clampedFieldIdx()];
+        if (field) {
+          event.preventDefault?.();
+          if (field.type_kind === "bool") {
+            stageUpdate(field.name, !Boolean(effectiveValue(field)));
+          } else if (field.type_kind === "enum" || field.choices.length > 0) {
+            if (field.choices.length > 0) {
+              const current = String(effectiveValue(field) ?? "");
+              const idx = field.choices.indexOf(current);
+              const next = field.choices[(idx + 1) % field.choices.length]!;
+              stageUpdate(field.name, next);
+            }
+          } else {
+            setEditingField(field.name);
+          }
+        }
+        return;
+      }
+      if (
+        event.name === "r" &&
+        !event.ctrl &&
+        !event.meta &&
+        !event.shift
+      ) {
+        const field = visibleFields()[clampedFieldIdx()];
+        if (field && (field.source !== "default" || isFieldPending(field.name))) {
+          event.preventDefault?.();
+          void handleResetField(field.name);
+        }
+        return;
       }
       return;
     }
@@ -635,13 +724,18 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
               focusedBackgroundColor={THEME.surfaceAlt}
               focusedTextColor={THEME.text}
               placeholderColor={THEME.textMuted}
-              focused={props.visible && editingField() === null}
+              focused={
+                props.visible &&
+                editingField() === null &&
+                focusedPane() === "topics"
+              }
               onInput={(val) => {
                 const text =
                   typeof val === "string"
                     ? val
                     : (searchInputRef?.value ?? searchQuery());
                 setSearchQuery(text);
+                setSelectedFieldIdx(0);
               }}
             />
             <Show when={normalizedQuery().length > 0}>
@@ -661,11 +755,17 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
               flexShrink={0}
               border={["right"]}
               borderStyle="single"
-              borderColor={THEME.border}
+              borderColor={
+                focusedPane() === "topics" ? THEME.borderFocus : THEME.border
+              }
               paddingRight={1}
             >
               <box height={1} flexShrink={0}>
-                <text fg={THEME.textMuted}>
+                <text
+                  fg={
+                    focusedPane() === "topics" ? THEME.accent : THEME.textMuted
+                  }
+                >
                   <strong>Topics ({topics().length})</strong>
                 </text>
               </box>
@@ -690,6 +790,8 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
                           onMouseDown={() => {
                             setSearchQuery("");
                             setSelectedTopicIndex(index());
+                            setSelectedFieldIdx(0);
+                            setFocusedPane("topics");
                             setEditingField(null);
                           }}
                         >
@@ -778,8 +880,10 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
                 >
                   <box flexDirection="column" width="100%" gap={0}>
                     <For each={visibleFields()}>
-                      {(field) => {
+                      {(field, index) => {
                         const isPending = () => isFieldPending(field.name);
+                        const isFocusedRow = () =>
+                          focusedPane() === "fields" && isFieldFocused(index());
                         const val = () => effectiveValue(field);
                         const err = () => fieldError(field.name);
                         const hasChoices = () =>
@@ -807,9 +911,13 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
                             width="100%"
                             border={["bottom"]}
                             borderStyle="single"
-                            borderColor={THEME.border}
+                            borderColor={
+                              isFocusedRow() ? THEME.borderFocus : THEME.border
+                            }
                             backgroundColor={
-                              isPending() ? THEME.surfaceAlt : THEME.surface
+                              isPending() || isFocusedRow()
+                                ? THEME.surfaceAlt
+                                : THEME.surface
                             }
                             paddingX={1}
                             paddingY={0}
@@ -824,10 +932,15 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
                             >
                               <box flexDirection="row" gap={1} flexGrow={1}>
                                 <text
-                                  fg={isPending() ? THEME.accent : THEME.text}
+                                  fg={
+                                    isPending() || isFocusedRow()
+                                      ? THEME.accent
+                                      : THEME.text
+                                  }
                                   wrapMode="none"
                                 >
                                   <strong>
+                                    {isFocusedRow() ? "▸ " : ""}
                                     {isPending() ? "* " : ""}
                                     {field.name}
                                   </strong>
@@ -923,7 +1036,11 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
                                   flexGrow={1}
                                   backgroundColor={THEME.surfaceAlt}
                                   paddingX={1}
-                                  onMouseDown={() => setEditingField(field.name)}
+                                  onMouseDown={() => {
+                                    setFocusedPane("fields");
+                                    setSelectedFieldIdx(index());
+                                    setEditingField(field.name);
+                                  }}
                                 >
                                   <text
                                     fg={
@@ -963,7 +1080,11 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
                                   focusedTextColor={THEME.text}
                                   placeholderColor={THEME.textMuted}
                                   focused={isEditingField(field.name)}
-                                  onMouseDown={() => setEditingField(field.name)}
+                                  onMouseDown={() => {
+                                    setFocusedPane("fields");
+                                    setSelectedFieldIdx(index());
+                                    setEditingField(field.name);
+                                  }}
                                   onInput={(raw) => {
                                     if (
                                       typeof raw === "string" &&
@@ -1066,28 +1187,30 @@ export const SettingsModal: Component<SettingsModalProps> = (props) => {
               width="100%"
               height={1}
             >
-              <box flexDirection="row" gap={2} alignItems="center">
-                <box onMouseDown={() => void handlePreview()}>
-                  <text fg={busy() ? THEME.textMuted : THEME.accent}>
+              <box flexDirection="row" gap={2} alignItems="center" flexShrink={0}>
+                <box onMouseDown={() => void handlePreview()} flexShrink={0}>
+                  <text fg={busy() ? THEME.textMuted : THEME.accent} wrapMode="none">
                     [Preview Diff]
                   </text>
                 </box>
-                <box onMouseDown={() => void handleApply(false)}>
-                  <text fg={busy() ? THEME.textMuted : THEME.success}>
+                <box onMouseDown={() => void handleApply(false)} flexShrink={0}>
+                  <text fg={busy() ? THEME.textMuted : THEME.success} wrapMode="none">
                     [Apply (Session Only)]
                   </text>
                 </box>
-                <box onMouseDown={() => void handleApply(true)}>
-                  <text fg={busy() ? THEME.textMuted : THEME.warning}>
+                <box onMouseDown={() => void handleApply(true)} flexShrink={0}>
+                  <text fg={busy() ? THEME.textMuted : THEME.warning} wrapMode="none">
                     [Save to .env]
                   </text>
                 </box>
-                <box onMouseDown={handleDiscard}>
-                  <text fg={THEME.textMuted}>[Discard Changes]</text>
+                <box onMouseDown={handleDiscard} flexShrink={0}>
+                  <text fg={THEME.textMuted} wrapMode="none">[Discard Changes]</text>
                 </box>
               </box>
               <text fg={THEME.textMuted} wrapMode="none">
-                ↑/↓ Topics · Esc Close
+                {focusedPane() === "fields"
+                  ? "Tab · ↑/↓ · ↵/␣ · r · Esc"
+                  : "Tab · ↑/↓ · Esc"}
               </text>
             </box>
           </box>

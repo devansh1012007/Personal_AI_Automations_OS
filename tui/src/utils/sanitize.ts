@@ -1,3 +1,5 @@
+import { stringDisplayWidth, truncateByWidth } from "./unicode";
+
 // Matches ANSI CSI sequences (e.g. colors, cursor movement), OSC sequences
 // (BEL or ST terminated), and remaining 2-byte ESC sequences.
 const ANSI_CSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
@@ -33,14 +35,32 @@ export function stripSingleLineControls(text: string): string {
 }
 
 /**
- * Collapses text into a single sanitized line, truncating with `"…"` if longer
- * than `maxLen`.
+ * Truncates text to at most `maxLen` terminal display columns with `"…"`,
+ * preserving surrogate pairs and accounting for wide CJK/emoji characters.
+ */
+export function truncateText(text: string, maxLen: number): string {
+  return truncateByWidth(text, maxLen, "…");
+}
+
+/**
+ * Truncates multi-line command/tool output by terminal display width so
+ * wide CJK/emoji characters do not overflow fixed-width panes.
+ */
+export function truncateOutput(text: string, limit = 8_000): string {
+  const totalWidth = stringDisplayWidth(text);
+  if (totalWidth <= limit && text.length <= limit) return text;
+  const truncated = truncateByWidth(text, limit, "");
+  const omittedChars = Math.max(0, text.length - truncated.length);
+  return `${truncated}\n... [truncated ${omittedChars} chars]`;
+}
+
+/**
+ * Collapses text into a single sanitized line, truncating with `"…"` if its
+ * terminal display width exceeds `maxLen`.
  */
 export function collapseToSingleLine(text: string, maxLen = 72): string {
   const clean = stripSingleLineControls(text);
-  if (clean.length <= maxLen) return clean;
-  if (maxLen <= 1) return "…";
-  return `${clean.slice(0, maxLen - 1)}…`;
+  return truncateByWidth(clean, maxLen, "…");
 }
 
 /**

@@ -161,6 +161,7 @@ export const ModelModal: Component<ModelModalProps> = (props) => {
   const [actionError, setActionError] = createSignal<string | null>(null);
   const [busyAction, setBusyAction] = createSignal(false);
   let probeSeq = 0;
+  let submitSeq = 0;
 
   // Inline Add/Edit Provider form state
   const [formOpen, setFormOpen] = createSignal(false);
@@ -183,8 +184,10 @@ export const ModelModal: Component<ModelModalProps> = (props) => {
   let defaultModelInputRef: InputRenderable | undefined;
 
   createEffect(() => {
+    submitSeq += 1;
     setFormOpen(false);
     setFormApiKey("");
+    setBusyAction(false);
     if (props.visible) {
       setActionError(null);
       setModelIndex(0);
@@ -260,6 +263,8 @@ export const ModelModal: Component<ModelModalProps> = (props) => {
   const isEditingBuiltin = () => formMode() === "edit" && !formIsCustom();
 
   const resetFormToAdd = () => {
+    submitSeq += 1;
+    setBusyAction(false);
     setFormMode("add");
     setFormIsCustom(true);
     setFormId("");
@@ -275,6 +280,8 @@ export const ModelModal: Component<ModelModalProps> = (props) => {
   };
 
   const openEditForm = (provider: ProviderSummary) => {
+    submitSeq += 1;
+    setBusyAction(false);
     setFormMode("edit");
     setFormIsCustom(provider.is_custom);
     setFormId(provider.id);
@@ -290,6 +297,8 @@ export const ModelModal: Component<ModelModalProps> = (props) => {
   };
 
   const closeForm = () => {
+    submitSeq += 1;
+    setBusyAction(false);
     setFormOpen(false);
     setFormApiKey("");
     setActionError(null);
@@ -315,6 +324,8 @@ export const ModelModal: Component<ModelModalProps> = (props) => {
   };
 
   const switchTab = (tab: ModalTabId) => {
+    submitSeq += 1;
+    setBusyAction(false);
     setActiveTab(tab);
     setFormOpen(false);
     setActionError(null);
@@ -417,16 +428,21 @@ export const ModelModal: Component<ModelModalProps> = (props) => {
       payload.api_key = apiKey;
     }
 
+    const seq = ++submitSeq;
     setBusyAction(true);
     setActionError(null);
     try {
       await props.onUpsertProvider(payload);
+      if (seq !== submitSeq) return;
       setFormOpen(false);
       setFormApiKey("");
     } catch (err) {
+      if (seq !== submitSeq) return;
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusyAction(false);
+      if (seq === submitSeq) {
+        setBusyAction(false);
+      }
     }
   };
 
