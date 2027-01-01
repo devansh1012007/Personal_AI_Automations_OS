@@ -9,6 +9,7 @@ export interface ContextCostPanelProps {
   estimatedUsd?: number | null;
   compacting?: boolean;
   compact?: boolean;
+  compactChrome?: boolean;
   width?: number;
   onCompact?: () => void;
 }
@@ -53,8 +54,7 @@ function formatCostReadout(estimatedUsd: number | null | undefined): string {
 
 /**
  * Displays context window utilization, turn/file counts, honest cost readout,
- * and a [Compact Context] action trigger. Falls back cleanly to a single-column
- * layout on narrow terminals.
+ * and a [Compact Context] action trigger. Collapses cleanly on narrow or short terminals.
  */
 export const ContextCostPanel: Component<ContextCostPanelProps> = (props) => {
   const limit = createMemo(() =>
@@ -71,11 +71,16 @@ export const ContextCostPanel: Component<ContextCostPanelProps> = (props) => {
   const percent = createMemo(() =>
     Math.max(0, Math.min(100, Math.round(ratio() * 100))),
   );
-  const bar = createMemo(() => buildUsageBar(ratio(), 10));
+  const bar = createMemo(() => buildUsageBar(ratio(), props.compactChrome ? 6 : 10));
   const barColor = createMemo(() => {
     if (percent() >= 90) return THEME.error;
     if (percent() >= 70) return THEME.warning;
     return THEME.accent;
+  });
+  const thresholdTag = createMemo(() => {
+    if (percent() >= 90) return "CRIT";
+    if (percent() >= 70) return "HIGH";
+    return "";
   });
   const tokenSummary = createMemo(() => {
     if (limit() <= 0) {
@@ -101,38 +106,131 @@ export const ContextCostPanel: Component<ContextCostPanelProps> = (props) => {
   };
 
   return (
-    <box
-      flexDirection="column"
-      width="100%"
-      minWidth={0}
-      backgroundColor={THEME.surface}
-      border={true}
-      borderStyle="rounded"
-      borderColor={THEME.border}
-      paddingX={1}
-      gap={0}
-    >
-      <Show
-        when={!isNarrow()}
-        fallback={
-          <box flexDirection="column" width="100%" minWidth={0} gap={0}>
-            <box flexDirection="row" justifyContent="space-between" width="100%" minWidth={0} gap={1}>
-              <text fg={THEME.text} wrapMode="none">
-                <strong>Context</strong>
-              </text>
+    <Show
+      when={!props.compactChrome}
+      fallback={
+        <box
+          flexDirection="row"
+          justifyContent="space-between"
+          alignItems="center"
+          width="100%"
+          minWidth={0}
+          height={1}
+          backgroundColor={THEME.surface}
+          paddingX={1}
+          gap={1}
+          flexShrink={0}
+        >
+          <box flexDirection="row" alignItems="center" gap={1} flexShrink={1} minWidth={0}>
+            <text fg={barColor()} wrapMode="none">
+              {bar()} {percent()}%
+            </text>
+            <Show when={thresholdTag().length > 0}>
               <text fg={barColor()} wrapMode="none">
-                {bar()} {percent()}%
+                [{thresholdTag()}]
               </text>
-            </box>
+            </Show>
             <text fg={THEME.textMuted} wrapMode="none">
               {tokenSummary()}
             </text>
-            <box flexDirection="row" justifyContent="space-between" width="100%" minWidth={0} gap={1}>
+          </box>
+          <box flexDirection="row" alignItems="center" gap={1} flexShrink={0}>
+            <text fg={costAvailable() ? THEME.text : THEME.textMuted} wrapMode="none">
+              {costLabel()}
+            </text>
+            <Show when={props.onCompact}>
+              <box onMouseDown={handleCompact}>
+                <text fg={props.compacting ? THEME.textMuted : THEME.accent} wrapMode="none">
+                  {props.compacting ? "[Compacting…]" : "[Compact]"}
+                </text>
+              </box>
+            </Show>
+          </box>
+        </box>
+      }
+    >
+      <box
+        flexDirection="column"
+        width="100%"
+        minWidth={0}
+        backgroundColor={THEME.surface}
+        border={true}
+        borderStyle="rounded"
+        borderColor={THEME.border}
+        paddingX={1}
+        gap={0}
+      >
+        <Show
+          when={!isNarrow()}
+          fallback={
+            <box flexDirection="column" width="100%" minWidth={0} gap={0}>
+              <box flexDirection="row" justifyContent="space-between" width="100%" minWidth={0} gap={1}>
+                <text fg={THEME.text} wrapMode="none">
+                  <strong>Context</strong>
+                </text>
+                <text fg={barColor()} wrapMode="none">
+                  {bar()} {percent()}%{thresholdTag() ? ` [${thresholdTag()}]` : ""}
+                </text>
+              </box>
               <text fg={THEME.textMuted} wrapMode="none">
-                Turns: {props.turnsCount ?? 0} · Files: {props.changedFilesCount ?? 0}
+                {tokenSummary()}
+              </text>
+              <box flexDirection="row" justifyContent="space-between" width="100%" minWidth={0} gap={1}>
+                <text fg={THEME.textMuted} wrapMode="none">
+                  Turns: {props.turnsCount ?? 0} · Files: {props.changedFilesCount ?? 0}
+                </text>
+              </box>
+              <box flexDirection="row" justifyContent="space-between" alignItems="center" width="100%" minWidth={0} gap={1}>
+                <text fg={costAvailable() ? THEME.text : THEME.textMuted} wrapMode="none">
+                  {costLabel()}
+                </text>
+                <Show when={props.onCompact}>
+                  <box
+                    backgroundColor={props.compacting ? THEME.surfaceAlt : THEME.accentSoft}
+                    paddingX={1}
+                    flexShrink={0}
+                    onMouseDown={handleCompact}
+                  >
+                    <text fg={props.compacting ? THEME.textMuted : THEME.accent} wrapMode="none">
+                      {props.compacting ? "[Compacting…]" : "[Compact Context]"}
+                    </text>
+                  </box>
+                </Show>
+              </box>
+            </box>
+          }
+        >
+          <box
+            flexDirection="row"
+            justifyContent="space-between"
+            alignItems="center"
+            width="100%"
+            minWidth={0}
+            gap={2}
+          >
+            <box flexDirection="row" alignItems="center" gap={1} flexShrink={1} minWidth={0}>
+              <text fg={barColor()} wrapMode="none">
+                {bar()}
+              </text>
+              <text fg={THEME.text} wrapMode="none">
+                <strong>{percent()}%</strong>
+              </text>
+              <Show when={thresholdTag().length > 0}>
+                <text fg={barColor()} wrapMode="none">
+                  [{thresholdTag()}]
+                </text>
+              </Show>
+              <text fg={THEME.textMuted} wrapMode="none">
+                · {tokenSummary()}
               </text>
             </box>
-            <box flexDirection="row" justifyContent="space-between" alignItems="center" width="100%" minWidth={0} gap={1}>
+            <box flexDirection="row" alignItems="center" gap={2} flexShrink={0}>
+              <text fg={THEME.textMuted} wrapMode="none">
+                Turns: {props.turnsCount ?? 0}
+              </text>
+              <text fg={THEME.textMuted} wrapMode="none">
+                Files: {props.changedFilesCount ?? 0}
+              </text>
               <text fg={costAvailable() ? THEME.text : THEME.textMuted} wrapMode="none">
                 {costLabel()}
               </text>
@@ -150,52 +248,8 @@ export const ContextCostPanel: Component<ContextCostPanelProps> = (props) => {
               </Show>
             </box>
           </box>
-        }
-      >
-        <box
-          flexDirection="row"
-          justifyContent="space-between"
-          alignItems="center"
-          width="100%"
-          minWidth={0}
-          gap={2}
-        >
-          <box flexDirection="row" alignItems="center" gap={1} flexShrink={1} minWidth={0}>
-            <text fg={barColor()} wrapMode="none">
-              {bar()}
-            </text>
-            <text fg={THEME.text} wrapMode="none">
-              <strong>{percent()}%</strong>
-            </text>
-            <text fg={THEME.textMuted} wrapMode="none">
-              · {tokenSummary()}
-            </text>
-          </box>
-          <box flexDirection="row" alignItems="center" gap={2} flexShrink={0}>
-            <text fg={THEME.textMuted} wrapMode="none">
-              Turns: {props.turnsCount ?? 0}
-            </text>
-            <text fg={THEME.textMuted} wrapMode="none">
-              Files: {props.changedFilesCount ?? 0}
-            </text>
-            <text fg={costAvailable() ? THEME.text : THEME.textMuted} wrapMode="none">
-              {costLabel()}
-            </text>
-            <Show when={props.onCompact}>
-              <box
-                backgroundColor={props.compacting ? THEME.surfaceAlt : THEME.accentSoft}
-                paddingX={1}
-                flexShrink={0}
-                onMouseDown={handleCompact}
-              >
-                <text fg={props.compacting ? THEME.textMuted : THEME.accent} wrapMode="none">
-                  {props.compacting ? "[Compacting…]" : "[Compact Context]"}
-                </text>
-              </box>
-            </Show>
-          </box>
-        </box>
-      </Show>
-    </box>
+        </Show>
+      </box>
+    </Show>
   );
 };
