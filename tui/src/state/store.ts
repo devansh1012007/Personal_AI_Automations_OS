@@ -5,9 +5,11 @@ import type {
   ConnectionStatus,
   ControlPlaneStatus,
   DashboardTaskEntry,
+  ExecutionState,
   LedgerEventFrame,
   LedgerEventView,
   TranscriptMessage,
+  TranscriptVerbosity,
   ViewTier,
 } from "../bridge/types.ts";
 import { stripTerminalControls } from "../utils/sanitize";
@@ -38,6 +40,10 @@ export interface ControlPlaneState {
   autoFollow: boolean;
   lastSeq: number;
   statusMessage: string;
+  transcriptVerbosity: TranscriptVerbosity;
+  executionState: ExecutionState;
+  executionDetail: string;
+  lastFailedPrompt: string | null;
 }
 
 const DEFAULT_STATUS: ControlPlaneStatus = {
@@ -86,6 +92,10 @@ function createDefaultState(): ControlPlaneState {
     autoFollow: true,
     lastSeq: 0,
     statusMessage: "",
+    transcriptVerbosity: "normal",
+    executionState: "ready",
+    executionDetail: "",
+    lastFailedPrompt: null,
   };
 }
 
@@ -369,6 +379,70 @@ export function createControlPlaneStore(
     }
   }
 
+  const VERBOSITY_ORDER: readonly TranscriptVerbosity[] = [
+    "compact",
+    "normal",
+    "detailed",
+    "debug",
+  ];
+
+  function setTranscriptVerbosity(level: TranscriptVerbosity): void {
+    setState("transcriptVerbosity", level);
+  }
+
+  function cycleTranscriptVerbosity(): TranscriptVerbosity {
+    const idx = VERBOSITY_ORDER.indexOf(state.transcriptVerbosity);
+    const next = VERBOSITY_ORDER[(idx + 1) % VERBOSITY_ORDER.length] ?? "normal";
+    setState("transcriptVerbosity", next);
+    return next;
+  }
+
+  function setExecutionState(execState: ExecutionState, detail?: string): void {
+    setState("executionState", execState);
+    if (detail !== undefined) {
+      setState("executionDetail", detail);
+    } else if (execState === "ready") {
+      setState("executionDetail", "");
+    }
+  }
+
+  function setLastFailedPrompt(prompt: string | null): void {
+    setState("lastFailedPrompt", prompt);
+  }
+
+  function appendMessageDelta(id: string, delta: string): void {
+    setState("messages", (prev) => {
+      const idx = prev.findIndex((m) => m.id === id);
+      if (idx === -1) return prev;
+      const next = prev.slice();
+      const target = next[idx]!;
+      next[idx] = {
+        ...target,
+        content: target.content + delta,
+        streaming: true,
+      };
+      return next;
+    });
+  }
+
+  function finalizeStreamingMessage(
+    id: string,
+    patch: Partial<TranscriptMessage>,
+  ): void {
+    setState("messages", (prev) => {
+      const idx = prev.findIndex((m) => m.id === id);
+      if (idx === -1) return prev;
+      const next = prev.slice();
+      const target = next[idx]!;
+      next[idx] = {
+        ...target,
+        ...patch,
+        streaming: false,
+      };
+      return next;
+    });
+  }
+
   return {
     state,
     setState,
@@ -383,5 +457,11 @@ export function createControlPlaneStore(
     setTaskLedger,
     cycleFocus,
     toggleSidebar,
+    setTranscriptVerbosity,
+    cycleTranscriptVerbosity,
+    setExecutionState,
+    setLastFailedPrompt,
+    appendMessageDelta,
+    finalizeStreamingMessage,
   };
 }

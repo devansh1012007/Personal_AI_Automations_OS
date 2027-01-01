@@ -152,6 +152,21 @@ export const SLASH_COMMANDS: ReadonlyArray<SlashCommandDef> = [
     usage: "/attach <path>",
     actionType: "composer",
   },
+  {
+    name: "/verbosity",
+    aliases: ["/v"],
+    category: "control_plane",
+    description: "Set or cycle transcript verbosity (compact, normal, detailed, debug)",
+    usage: "/verbosity [compact|normal|detailed|debug]",
+    actionType: "composer",
+  },
+  {
+    name: "/retry",
+    category: "control_plane",
+    description: "Retry the last failed or cancelled prompt",
+    usage: "/retry",
+    actionType: "composer",
+  },
 
   // --- CLI Quick Commands: Tasks ---
   {

@@ -23,9 +23,11 @@ import type {
   PlanStepItem,
   ProvidersCatalogResponse,
   ProviderUpsertRequest,
+  SendTurnResponse,
   SettingsSchemaResponse,
   SubAgentSummary,
   TranscriptMessage,
+  TranscriptVerbosity,
   ViewTier,
 } from "./bridge/types";
 import {
@@ -507,11 +509,11 @@ export const App: Component<AppProps> = (props) => {
   let settingsReqId = 0;
   let statusReqId = 0;
   let pendingSessionPromise: Promise<string> | null = null;
+  let activeTurnAbortController: AbortController | null = null;
+  let activeStreamingMsgId: string | null = null;
+  let activeTurnPrompt: string | null = null;
 
-  onCleanup(() => {
-    providersReqId += 1;
-    settingsReqId += 1;
-    statusReqId += 1;
+  const killActiveShellProcs = () => {
     for (const proc of activeShellProcs) {
       try {
         proc.kill("SIGKILL");
@@ -520,6 +522,48 @@ export const App: Component<AppProps> = (props) => {
       }
     }
     activeShellProcs.clear();
+  };
+
+  const abortActiveTurn = () => {
+    let didAbort = false;
+    if (activeTurnAbortController) {
+      const controller = activeTurnAbortController;
+      activeTurnAbortController = null;
+      controller.abort(new DOMException("Cancelled by user", "AbortError"));
+      didAbort = true;
+    }
+    if (activeShellProcs.size > 0) {
+      killActiveShellProcs();
+      didAbort = true;
+    }
+    if (didAbort) {
+      if (activeTurnPrompt) {
+        store.setLastFailedPrompt(activeTurnPrompt);
+      }
+      if (activeStreamingMsgId) {
+        const msgId = activeStreamingMsgId;
+        activeStreamingMsgId = null;
+        store.finalizeStreamingMessage(msgId, {
+          content: "Turn cancelled by user.",
+          failed: true,
+          severity: "warning",
+          retryPrompt: activeTurnPrompt ?? undefined,
+        });
+      }
+      store.setExecutionState("cancelled", "Stopped by user");
+      setState("statusMessage", "Cancelled");
+    }
+  };
+
+  onCleanup(() => {
+    providersReqId += 1;
+    settingsReqId += 1;
+    statusReqId += 1;
+    if (activeTurnAbortController) {
+      activeTurnAbortController.abort();
+      activeTurnAbortController = null;
+    }
+    killActiveShellProcs();
   });
 
   const showSidebar = createMemo(
@@ -871,6 +915,13 @@ export const App: Component<AppProps> = (props) => {
       return;
     }
 
+    if (key.name === "escape" && state.activeModal === "none") {
+      if (activeTurnAbortController !== null || activeShellProcs.size > 0) {
+        abortActiveTurn();
+        return;
+      }
+    }
+
     const action = resolveKeyAction(
       {
         name: key.name,
@@ -1198,6 +1249,38 @@ export const App: Component<AppProps> = (props) => {
           setState("statusMessage", "Usage: /attach <path>");
         }
         return;
+      case "/verbosity": {
+        const raw = (args[0] ?? "").toLowerCase();
+        const valid: readonly TranscriptVerbosity[] = [
+          "compact",
+          "normal",
+          "detailed",
+          "debug",
+        ];
+        if (!raw) {
+          const next = store.cycleTranscriptVerbosity();
+          setState("statusMessage", `Verbosity: ${next}`);
+        } else if (valid.includes(raw as TranscriptVerbosity)) {
+          store.setTranscriptVerbosity(raw as TranscriptVerbosity);
+          setState("statusMessage", `Verbosity: ${raw}`);
+        } else {
+          setState(
+            "statusMessage",
+            "Usage: /verbosity [compact|normal|detailed|debug]",
+          );
+        }
+        return;
+      }
+      case "/retry": {
+        const prompt = state.lastFailedPrompt;
+        if (!prompt) {
+          setState("statusMessage", "Nothing to retry");
+          return;
+        }
+        store.setExecutionState("retrying", "Retrying last prompt...");
+        await handleSubmitTurn(prompt);
+        return;
+      }
       case "/task":
         if (args[0]) {
           const matched = matchTaskByRoute(state.tasks, args[0]);
@@ -1367,6 +1450,16 @@ export const App: Component<AppProps> = (props) => {
       return;
     }
 
+    const attachments = state.attachments.map((a) => a.path);
+    const abortController = new AbortController();
+    activeTurnAbortController = abortController;
+    activeTurnPrompt = trimmed;
+    const streamingMsgId = nextId("assistant-stream");
+    activeStreamingMsgId = streamingMsgId;
+    const startedAt = Date.now();
+
+    store.setExecutionState("connecting", "Connecting to session...");
+
     try {
       let sid = state.sessionId;
       if (!sid) {
@@ -1385,23 +1478,164 @@ export const App: Component<AppProps> = (props) => {
         }
         sid = await pendingSessionPromise;
       }
-      setState("statusMessage", "Sending turn...");
-      const res = await props.client.sendTurn(sid, trimmed);
+
+      if (abortController.signal.aborted) {
+        return;
+      }
+
       store.appendMessage({
-        id: `assistant-${res.turn_id}`,
+        id: streamingMsgId,
         role: "assistant",
         author: state.status.active_agent || "PAA",
-        content: stripTerminalControls(res.reply || res.error || "(empty response)"),
+        content: "",
         timestamp: nowTimestamp(),
+        streaming: true,
       });
+      store.setExecutionState("thinking", "Waiting for response...");
+      setState("statusMessage", "Sending turn...");
+
+      let res: SendTurnResponse;
+      if (typeof props.client.sendTurnStream === "function") {
+        res = await props.client.sendTurnStream(sid, trimmed, {
+          attachments: attachments.length > 0 ? attachments : undefined,
+          signal: abortController.signal,
+          onEvent: (ev) => {
+            if (abortController.signal.aborted) return;
+            switch (ev.type) {
+              case "turn.started":
+                store.setExecutionState("thinking", "Model thinking...");
+                if (ev.attachment_warnings && ev.attachment_warnings.length > 0) {
+                  store.appendMessage({
+                    id: nextId("att-warn"),
+                    role: "system",
+                    author: "ATTACHMENTS",
+                    content: ev.attachment_warnings.join("\n"),
+                    timestamp: nowTimestamp(),
+                    severity: "warning",
+                  });
+                }
+                break;
+              case "turn.state":
+                store.setExecutionState(ev.state, ev.detail);
+                break;
+              case "turn.delta":
+                store.setExecutionState("executing", "Streaming response...");
+                store.appendMessageDelta(streamingMsgId, stripTerminalControls(ev.delta));
+                break;
+              case "turn.completed":
+                break;
+              case "turn.error":
+                store.setExecutionState("failed", ev.error);
+                break;
+            }
+          },
+        });
+      } else {
+        res = await props.client.sendTurn(
+          sid,
+          trimmed,
+          attachments.length > 0 ? attachments : undefined,
+          abortController.signal,
+        );
+      }
+
+      if (abortController.signal.aborted) {
+        return;
+      }
+
+      const elapsedMs = res.duration_ms ?? Date.now() - startedAt;
+      const finalContent = stripTerminalControls(
+        res.reply || res.error || "(empty response)",
+      );
+      if (res.status === "failed" || (res.error && !res.reply)) {
+        store.setLastFailedPrompt(trimmed);
+        store.finalizeStreamingMessage(streamingMsgId, {
+          id: `assistant-${res.turn_id}`,
+          content: finalContent,
+          duration_ms: elapsedMs,
+          failed: true,
+          severity: "error",
+          retryPrompt: trimmed,
+        });
+        store.setExecutionState("failed", res.error ?? "Turn failed");
+        setState("statusMessage", `Turn failed: ${res.error ?? "error"}`);
+      } else {
+        store.setLastFailedPrompt(null);
+        store.finalizeStreamingMessage(streamingMsgId, {
+          id: `assistant-${res.turn_id}`,
+          content: finalContent,
+          duration_ms: elapsedMs,
+        });
+        if (res.attachment_warnings && res.attachment_warnings.length > 0) {
+          store.appendMessage({
+            id: nextId("att-warn"),
+            role: "system",
+            author: "ATTACHMENTS",
+            content: res.attachment_warnings.join("\n"),
+            timestamp: nowTimestamp(),
+            severity: "warning",
+          });
+        }
+        store.setExecutionState("ready");
+        setState("statusMessage", "Ready");
+      }
+
       setState("status", "context_tokens_used", res.bundle_tokens);
       if (res.token_ceiling > 0) {
         setState("status", "context_tokens_limit", res.token_ceiling);
       }
-      setState("statusMessage", "Ready");
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setState("statusMessage", `Turn error: ${msg}`);
+      const isAbort =
+        abortController.signal.aborted ||
+        (err instanceof Error && err.name === "AbortError");
+      if (isAbort) {
+        store.setLastFailedPrompt(trimmed);
+        if (activeStreamingMsgId === streamingMsgId) {
+          store.finalizeStreamingMessage(streamingMsgId, {
+            content: "Turn cancelled by user.",
+            failed: true,
+            severity: "warning",
+            retryPrompt: trimmed,
+          });
+        }
+        store.setExecutionState("cancelled", "Stopped by user");
+        setState("statusMessage", "Cancelled");
+      } else {
+        const msg = err instanceof Error ? err.message : String(err);
+        store.setLastFailedPrompt(trimmed);
+        const existingStreaming = state.messages.some((m) => m.id === streamingMsgId);
+        if (existingStreaming) {
+          store.finalizeStreamingMessage(streamingMsgId, {
+            content: msg,
+            failed: true,
+            severity: "error",
+            retryPrompt: trimmed,
+          });
+        } else {
+          store.appendMessage({
+            id: nextId("turn-err"),
+            role: "system",
+            author: "ERROR",
+            content: msg,
+            timestamp: nowTimestamp(),
+            failed: true,
+            severity: "error",
+            retryPrompt: trimmed,
+          });
+        }
+        store.setExecutionState("failed", msg);
+        setState("statusMessage", `Turn error: ${msg}`);
+      }
+    } finally {
+      if (activeTurnAbortController === abortController) {
+        activeTurnAbortController = null;
+      }
+      if (activeStreamingMsgId === streamingMsgId) {
+        activeStreamingMsgId = null;
+      }
+      if (activeTurnPrompt === trimmed) {
+        activeTurnPrompt = null;
+      }
     }
   };
 
@@ -1464,6 +1698,11 @@ export const App: Component<AppProps> = (props) => {
                   state.activeModal === "none"
                 }
                 autoFollow={state.autoFollow}
+                verbosity={state.transcriptVerbosity}
+                onRetryPrompt={(prompt) => {
+                  store.setExecutionState("retrying", "Retrying prompt...");
+                  void handleSubmitTurn(prompt);
+                }}
                 onCopyMessage={() => setState("statusMessage", "Copied message (OSC-52)")}
                 scrollBoxRef={(el) => {
                   scrollBoxEl = el;
@@ -1590,6 +1829,14 @@ export const App: Component<AppProps> = (props) => {
         activeTasksCount={state.status.active_tasks_count}
         statusMessage={state.statusMessage}
         runtimeLabel="opentui/solid"
+        executionState={state.executionState}
+        executionDetail={state.executionDetail}
+        verbosity={state.transcriptVerbosity}
+        onStop={abortActiveTurn}
+        onCycleVerbosity={() => {
+          const next = store.cycleTranscriptVerbosity();
+          setState("statusMessage", `Verbosity: ${next}`);
+        }}
       />
 
       {/* Ctrl+K Interactive Command Palette */}

@@ -1,8 +1,13 @@
-import { createMemo, createSignal, For, Show, type Component } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show, type Component } from "solid-js";
 import type { ScrollBoxRenderable } from "@opentui/core";
-import type { ToolExecutionCard, TranscriptMessage } from "../bridge/types";
+import type {
+  ToolExecutionCard,
+  TranscriptMessage,
+  TranscriptVerbosity,
+} from "../bridge/types";
 import { THEME } from "../theme/palette";
 import { stripTerminalControls } from "../utils/sanitize";
+import { ErrorPanel, WarningPanel } from "./ErrorWarningPanel";
 
 /**
  * Copy text to the terminal clipboard via the OSC-52 escape sequence.
@@ -34,6 +39,36 @@ export interface TranscriptPaneProps {
   onCopyText?: (text: string) => void;
   focused?: boolean;
   scrollBoxRef?: (el: ScrollBoxRenderable) => void;
+  verbosity?: TranscriptVerbosity;
+  onRetryPrompt?: (prompt: string) => void;
+}
+
+export function shouldShowMessage(
+  msg: TranscriptMessage,
+  verbosity: TranscriptVerbosity,
+): boolean {
+  if (verbosity !== "compact") return true;
+  if (msg.failed || msg.severity === "error" || msg.severity === "warning") {
+    return true;
+  }
+  if (msg.role === "system") return false;
+  return true;
+}
+
+export function filterToolCardsForVerbosity(
+  cards: ToolExecutionCard[] | undefined,
+  verbosity: TranscriptVerbosity,
+): ToolExecutionCard[] {
+  if (!cards || cards.length === 0) return [];
+  if (verbosity === "compact") {
+    return cards.filter((c) => c.status === "error");
+  }
+  return cards;
+}
+
+export function formatDebugMetadata(msg: TranscriptMessage): string {
+  const seq = msg.sequence_id !== undefined ? msg.sequence_id : "-";
+  return `[seq:${seq} id:${msg.id} role:${msg.role}]`;
 }
 
 function toolStatusBadge(status: ToolExecutionCard["status"]): {
@@ -72,8 +107,18 @@ function roleStyle(role: TranscriptMessage["role"]): { color: string } {
  * ToolCardView renders Chrome Element (9):
  * Expandable/collapsible tool execution card inside assistant/agent turns.
  */
-export const ToolCardView: Component<{ card: ToolExecutionCard }> = (props) => {
-  const [expanded, setExpanded] = createSignal(!(props.card.collapsed ?? true));
+export const ToolCardView: Component<{
+  card: ToolExecutionCard;
+  defaultExpanded?: boolean;
+}> = (props) => {
+  const [expanded, setExpanded] = createSignal(
+    props.defaultExpanded ?? !(props.card.collapsed ?? true),
+  );
+  createEffect(() => {
+    if (props.defaultExpanded !== undefined) {
+      setExpanded(props.defaultExpanded);
+    }
+  });
   const badge = createMemo(() => toolStatusBadge(props.card.status));
   const durationLabel = createMemo(() =>
     props.card.duration_ms !== undefined ? `${props.card.duration_ms}ms` : "",
@@ -88,7 +133,7 @@ export const ToolCardView: Component<{ card: ToolExecutionCard }> = (props) => {
       backgroundColor={THEME.surfaceAlt}
       border={true}
       borderStyle="rounded"
-      borderColor={THEME.border}
+      borderColor={props.card.status === "error" ? THEME.error : THEME.border}
       paddingX={1}
       width="100%"
       onMouseDown={() => setExpanded((prev) => !prev)}
@@ -133,6 +178,16 @@ export const TranscriptPane: Component<TranscriptPaneProps> = (props) => {
   const [internalSticky, setInternalSticky] = createSignal(true);
   const sticky = () => props.stickyFollow ?? internalSticky();
   const [copiedId, setCopiedId] = createSignal<string | null>(null);
+  const verbosity = () => props.verbosity ?? "normal";
+
+  const visibleMessages = createMemo(() => {
+    const level = verbosity();
+    return props.messages.filter((msg) => shouldShowMessage(msg, level));
+  });
+
+  const expandToolCards = createMemo(
+    () => verbosity() === "detailed" || verbosity() === "debug",
+  );
 
   const toggleSticky = () => {
     if (props.onToggleStickyFollow) {
@@ -167,7 +222,7 @@ export const TranscriptPane: Component<TranscriptPaneProps> = (props) => {
         paddingX={1}
         flexShrink={0}
       >
-        <text fg={THEME.textMuted}>Transcript ({props.messages.length})</text>
+        <text fg={THEME.textMuted}>Transcript ({visibleMessages().length})</text>
         <box flexDirection="row" gap={1}>
           <box onMouseDown={toggleSticky}>
             <text fg={sticky() ? THEME.success : THEME.textMuted}>
@@ -190,7 +245,7 @@ export const TranscriptPane: Component<TranscriptPaneProps> = (props) => {
         paddingX={1}
       >
         <Show
-          when={props.messages.length > 0}
+          when={visibleMessages().length > 0}
           fallback={
             <box flexDirection="column" paddingY={1}>
               <text fg={THEME.textMuted}>
@@ -200,48 +255,110 @@ export const TranscriptPane: Component<TranscriptPaneProps> = (props) => {
           }
         >
           <box flexDirection="column" gap={1} width="100%">
-            <For each={props.messages}>
+            <For each={visibleMessages()}>
               {(msg) => {
                 const role = () => roleStyle(msg.role);
                 const safeAuthor = () =>
                   stripTerminalControls(msg.author || msg.role.toUpperCase());
                 const safeContent = () => stripTerminalControls(msg.content);
+                const isError = () => msg.failed === true || msg.severity === "error";
+                const isWarning = () => !isError() && msg.severity === "warning";
+                const visibleCards = () =>
+                  filterToolCardsForVerbosity(msg.tool_cards, verbosity());
+                const retryHandler = () => {
+                  const prompt = msg.retryPrompt;
+                  if (prompt && props.onRetryPrompt) {
+                    return () => props.onRetryPrompt!(prompt);
+                  }
+                  return undefined;
+                };
                 return (
-                  <box
-                    flexDirection="column"
-                    width="100%"
-                    backgroundColor={msg.role === "user" ? THEME.surface : THEME.bg}
-                    paddingX={1}
-                    gap={0}
+                  <Show
+                    when={!isError() && !isWarning()}
+                    fallback={
+                      <Show
+                        when={isError()}
+                        fallback={
+                          <WarningPanel
+                            title={safeAuthor()}
+                            message={safeContent()}
+                            timestamp={msg.timestamp}
+                            onCopy={(t) => handleCopy(msg.id, t)}
+                          />
+                        }
+                      >
+                        <ErrorPanel
+                          title={safeAuthor()}
+                          message={safeContent()}
+                          timestamp={msg.timestamp}
+                          onRetry={retryHandler()}
+                          onCopy={(t) => handleCopy(msg.id, t)}
+                        />
+                      </Show>
+                    }
                   >
-                    <box flexDirection="row" justifyContent="space-between" width="100%">
-                      <box flexDirection="row" gap={1}>
-                        <text fg={role().color}>
-                          <strong>{safeAuthor()}</strong>
-                        </text>
-                        <Show when={msg.timestamp}>
-                          <text fg={THEME.textMuted}>{msg.timestamp}</text>
-                        </Show>
+                    <box
+                      flexDirection="column"
+                      width="100%"
+                      backgroundColor={msg.role === "user" ? THEME.surface : THEME.bg}
+                      paddingX={1}
+                      gap={0}
+                    >
+                      <box flexDirection="row" justifyContent="space-between" width="100%">
+                        <box flexDirection="row" gap={1}>
+                          <text fg={role().color}>
+                            <strong>{safeAuthor()}</strong>
+                          </text>
+                          <Show when={msg.streaming}>
+                            <text fg={THEME.warning}>
+                              <strong>
+                                {safeContent().length > 0
+                                  ? "● STREAMING..."
+                                  : "THINKING..."}
+                              </strong>
+                            </text>
+                          </Show>
+                          <Show when={!msg.streaming && msg.duration_ms !== undefined}>
+                            <text fg={THEME.textMuted}>{msg.duration_ms}ms</text>
+                          </Show>
+                          <Show when={msg.timestamp}>
+                            <text fg={THEME.textMuted}>{msg.timestamp}</text>
+                          </Show>
+                          <Show when={verbosity() === "debug"}>
+                            <text fg={THEME.textMuted}>
+                              {formatDebugMetadata(msg)}
+                            </text>
+                          </Show>
+                        </box>
+                        <box onMouseDown={() => handleCopy(msg.id, safeContent())}>
+                          <text fg={copiedId() === msg.id ? THEME.success : THEME.textMuted}>
+                            {copiedId() === msg.id ? "[copied]" : "[copy]"}
+                          </text>
+                        </box>
                       </box>
-                      <box onMouseDown={() => handleCopy(msg.id, safeContent())}>
-                        <text fg={copiedId() === msg.id ? THEME.success : THEME.textMuted}>
-                          {copiedId() === msg.id ? "[copied]" : "[copy]"}
+
+                      <Show when={safeContent().length > 0}>
+                        <text fg={THEME.text} wrapMode="word" selectable={true}>
+                          {safeContent()}
                         </text>
-                      </box>
+                      </Show>
+
+                      <Show when={visibleCards().length > 0}>
+                        <box flexDirection="column" gap={0} width="100%">
+                          <For each={visibleCards()}>
+                            {(card) => (
+                              <ToolCardView
+                                card={card}
+                                defaultExpanded={
+                                  expandToolCards() ? true : undefined
+                                }
+                              />
+                            )}
+                          </For>
+                        </box>
+                      </Show>
                     </box>
-
-                    <text fg={THEME.text} wrapMode="word" selectable={true}>
-                      {safeContent()}
-                    </text>
-
-                    <Show when={msg.tool_cards && msg.tool_cards.length > 0}>
-                      <box flexDirection="column" gap={0} width="100%">
-                        <For each={msg.tool_cards}>
-                          {(card) => <ToolCardView card={card} />}
-                        </For>
-                      </box>
-                    </Show>
-                  </box>
+                  </Show>
                 );
               }}
             </For>

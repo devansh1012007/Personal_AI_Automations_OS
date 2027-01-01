@@ -583,3 +583,194 @@ class TestSettingsAndProvidersEndpoints:
         assert _split_model_and_provider(_StubRuntime()) == ("ollama", "qwen3:8b")
 
 
+class TestChatTurnAttachmentsAndStreaming:
+    def test_stream_endpoint_requires_bearer_token(self, runtime: Runtime) -> None:
+        sid = str(uuid.uuid4())
+        with _unauth_client(runtime) as client:
+            resp = client.post(f"/chat/sessions/{sid}/turns/stream", json={"message": "hi"})
+            assert resp.status_code == 401
+
+    def test_send_turn_with_valid_attachment_and_duration(
+        self,
+        client: TestClient,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        ws_root = tmp_path / "ws_att"
+        ws_root.mkdir()
+        note = ws_root / "notes.txt"
+        note.write_text("attachment-sentinel-content", encoding="utf-8")
+        monkeypatch.setenv("PAA_WORKSPACE", str(ws_root))
+
+        created = client.post("/chat/sessions", json={"scope": "personal", "name": "Attach test"})
+        assert created.status_code == 201
+        sid = created.json()["session_id"]
+
+        captured_prompts: list[str] = []
+        from paa.chat.service import ChatService
+
+        orig_send = ChatService.send
+
+        async def _spy_send(
+            self: ChatService,
+            session_id: uuid.UUID,
+            message: str,
+            *args: Any,
+            **kwargs: Any,
+        ) -> Any:
+            captured_prompts.append(message)
+            return await orig_send(self, session_id, message, *args, **kwargs)
+
+        monkeypatch.setattr(ChatService, "send", _spy_send)
+
+        turn = client.post(
+            f"/chat/sessions/{sid}/turns",
+            json={"message": "summarize this", "attachments": ["notes.txt"]},
+        )
+        assert turn.status_code == 200
+        data = turn.json()
+        assert data["status"] == "completed"
+        assert data["attachments_applied"] == ["notes.txt"]
+        assert data["attachment_warnings"] == []
+        assert isinstance(data["duration_ms"], float)
+        assert data["duration_ms"] >= 0.0
+        assert len(captured_prompts) == 1
+        assert "attachment-sentinel-content" in captured_prompts[0]
+        assert captured_prompts[0].endswith("summarize this")
+
+    def test_send_turn_rejects_traversal_and_missing_files_without_failing(
+        self,
+        client: TestClient,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        ws_root = tmp_path / "ws_safe"
+        ws_root.mkdir()
+        outside = tmp_path / "outside.txt"
+        outside.write_text("secret outside", encoding="utf-8")
+        (ws_root / "subdir").mkdir()
+        (ws_root / "bin.dat").write_bytes(b"\x00\x01\x02")
+        (ws_root / "ok.txt").write_text("valid file", encoding="utf-8")
+        monkeypatch.setenv("PAA_WORKSPACE", str(ws_root))
+
+        created = client.post("/chat/sessions", json={"scope": "personal", "name": "Warn test"})
+        assert created.status_code == 201
+        sid = created.json()["session_id"]
+
+        turn = client.post(
+            f"/chat/sessions/{sid}/turns",
+            json={
+                "message": "proceed anyway",
+                "attachments": [
+                    "../outside.txt",
+                    str(outside),
+                    "missing.txt",
+                    "subdir",
+                    "bin.dat",
+                    "ok.txt",
+                ],
+            },
+        )
+        assert turn.status_code == 200
+        data = turn.json()
+        assert data["status"] == "completed"
+        assert data["attachments_applied"] == ["ok.txt"]
+        assert len(data["attachment_warnings"]) == 5
+        assert any("outside workspace" in w for w in data["attachment_warnings"])
+        assert any("missing" in w for w in data["attachment_warnings"])
+        assert any("not a regular file" in w for w in data["attachment_warnings"])
+        assert any("binary" in w for w in data["attachment_warnings"])
+
+    def test_resolve_turn_attachments_truncates_per_file_and_total(self, tmp_path: Path) -> None:
+        from paa.api.control_plane import _resolve_turn_attachments
+
+        big = "a" * (20 * 1024)
+        for idx in range(4):
+            (tmp_path / f"f{idx}.txt").write_text(big, encoding="utf-8")
+
+        prefix, applied, warnings = _resolve_turn_attachments(
+            tmp_path,
+            ["f0.txt", "f1.txt", "f2.txt", "f3.txt"],
+        )
+        assert applied == ["f0.txt", "f1.txt", "f2.txt"]
+        assert "[truncated]" in prefix
+        assert len(warnings) == 4
+        assert any("16 KB" in w for w in warnings)
+        assert any("48 KB" in w for w in warnings)
+
+    def test_stream_turn_ndjson_sequence(
+        self,
+        client: TestClient,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        ws_root = tmp_path / "ws_stream"
+        ws_root.mkdir()
+        (ws_root / "ctx.txt").write_text("stream-context-123", encoding="utf-8")
+        monkeypatch.setenv("PAA_WORKSPACE", str(ws_root))
+
+        created = client.post("/chat/sessions", json={"scope": "personal", "name": "Stream test"})
+        assert created.status_code == 201
+        sid = created.json()["session_id"]
+
+        with client.stream(
+            "POST",
+            f"/chat/sessions/{sid}/turns/stream",
+            json={"message": "hello stream", "attachments": ["ctx.txt", "nope.txt"]},
+        ) as resp:
+            assert resp.status_code == 200
+            assert "application/x-ndjson" in resp.headers.get("content-type", "")
+            frames = [json.loads(line) for line in resp.iter_lines() if line.strip()]
+
+        assert frames[0]["type"] == "turn.started"
+        assert frames[0]["session_id"] == sid
+        assert frames[0]["attachments_applied"] == ["ctx.txt"]
+        assert any("nope.txt" in w for w in frames[0]["attachment_warnings"])
+
+        assert frames[1]["type"] == "turn.state"
+        assert frames[1]["state"] == "thinking"
+
+        deltas = [f for f in frames if f["type"] == "turn.delta"]
+        assert len(deltas) >= 1
+        assert frames[-1]["type"] == "turn.completed"
+        assert frames[-1]["session_id"] == sid
+        assert "".join(d["delta"] for d in deltas) == frames[-1]["reply"]
+        assert isinstance(frames[-1]["duration_ms"], float)
+        assert frames[-1]["duration_ms"] >= 0.0
+
+    def test_stream_turn_error_frame_redacts_secrets(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        created = client.post("/chat/sessions", json={"scope": "personal", "name": "Err test"})
+        assert created.status_code == 201
+        sid = created.json()["session_id"]
+
+        from paa.chat.service import ChatService
+
+        secret = "sk-proj-supersecretvalue1234567890"
+
+        async def _boom(
+            self: ChatService,
+            session_id: uuid.UUID,
+            message: str,
+            *args: Any,
+            **kwargs: Any,
+        ) -> Any:
+            raise RuntimeError(f"upstream auth failed with api_key={secret}")
+
+        monkeypatch.setattr(ChatService, "send", _boom)
+
+        with client.stream(
+            "POST",
+            f"/chat/sessions/{sid}/turns/stream",
+            json={"message": "trigger failure"},
+        ) as resp:
+            assert resp.status_code == 200
+            frames = [json.loads(line) for line in resp.iter_lines() if line.strip()]
+
+        assert [f["type"] for f in frames] == ["turn.started", "turn.state", "turn.error"]
+        assert secret not in frames[-1]["error"]
+        assert isinstance(frames[-1]["duration_ms"], float)
+        assert frames[-1]["duration_ms"] >= 0.0

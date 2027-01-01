@@ -2916,3 +2916,8 @@ def inbox(
             await rt.close()
 
     _run(_do())
+
+
+from paa.cli.exec_cmd import exec_app as _exec_app  # noqa: E402
+
+app.add_typer(_exec_app, name="exec")

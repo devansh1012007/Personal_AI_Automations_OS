@@ -15,6 +15,19 @@ export type ActiveModal =
 
 export type LayoutBreakpoint = "compact" | "standard" | "wide";
 
+export type TranscriptVerbosity = "compact" | "normal" | "detailed" | "debug";
+
+export type ExecutionState =
+  | "ready"
+  | "connecting"
+  | "thinking"
+  | "calling_tool"
+  | "executing"
+  | "waiting_approval"
+  | "retrying"
+  | "failed"
+  | "cancelled";
+
 export interface ControlPlaneStatus {
   app_name: string;
   version: string;
@@ -48,6 +61,12 @@ export interface TranscriptMessage {
   content: string;
   timestamp: string;
   tool_cards?: ToolExecutionCard[];
+  duration_ms?: number;
+  streaming?: boolean;
+  failed?: boolean;
+  retryPrompt?: string;
+  severity?: "error" | "warning";
+  sequence_id?: number;
 }
 
 export interface AttachmentItem {
@@ -131,7 +150,41 @@ export interface ChatTurnResponse {
   bundle_tokens: number;
   token_ceiling: number;
   session_name: string | null;
+  duration_ms?: number | null;
+  attachments_applied?: string[];
+  attachment_warnings?: string[];
 }
+
+export type SendTurnResponse = ChatTurnResponse;
+
+export type TurnStreamEvent =
+  | {
+      type: "turn.started";
+      session_id: string;
+      turn_id: string;
+      attachments_applied?: string[];
+      attachment_warnings?: string[];
+    }
+  | {
+      type: "turn.state";
+      state: ExecutionState;
+      detail?: string;
+    }
+  | {
+      type: "turn.delta";
+      turn_id?: string;
+      delta: string;
+    }
+  | {
+      type: "turn.completed";
+      response: SendTurnResponse;
+    }
+  | {
+      type: "turn.error";
+      turn_id?: string;
+      error: string;
+      code?: string;
+    };
 
 export interface CliDispatchResponse {
   argv: string[];

@@ -20,6 +20,7 @@ import type {
   SettingsResetResponse,
   SettingsSchemaResponse,
   TaskStatusResponse,
+  TurnStreamEvent,
 } from "./types.ts";
 
 export interface ControlPlaneClientOptions {
@@ -237,14 +238,141 @@ export class ControlPlaneClient {
     );
   }
 
-  sendTurn(sessionId: string, message: string): Promise<ChatTurnResponse> {
+  sendTurn(
+    sessionId: string,
+    message: string,
+    attachments?: string[],
+    signal?: AbortSignal,
+  ): Promise<ChatTurnResponse> {
+    const body =
+      attachments && attachments.length > 0
+        ? { message, attachments }
+        : { message };
     return this.requestJson<ChatTurnResponse>(
       `/chat/sessions/${encodeURIComponent(sessionId)}/turns`,
       {
         method: "POST",
-        body: { message },
+        body,
+        signal,
       },
     );
+  }
+
+  async sendTurnStream(
+    sessionId: string,
+    message: string,
+    opts: {
+      attachments?: string[];
+      signal?: AbortSignal;
+      onEvent: (ev: TurnStreamEvent) => void;
+    },
+  ): Promise<ChatTurnResponse> {
+    const url = new URL(
+      `${this.baseUrl}/chat/sessions/${encodeURIComponent(sessionId)}/turns/stream`,
+    );
+    const headers = this.getAuthHeaders({
+      "Content-Type": "application/json",
+      Accept: "application/x-ndjson, application/json",
+    });
+
+    const body =
+      opts.attachments && opts.attachments.length > 0
+        ? { message, attachments: opts.attachments }
+        : { message };
+
+    const sessionSignal = this.sessionAbortController.signal;
+    let signal: AbortSignal = sessionSignal;
+    let cleanup: (() => void) | undefined;
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        signal = opts.signal;
+      } else if (sessionSignal.aborted) {
+        signal = sessionSignal;
+      } else {
+        const combined = new AbortController();
+        const abortFromInit = () => combined.abort(opts.signal?.reason);
+        const abortFromSession = () => combined.abort(sessionSignal.reason);
+        opts.signal.addEventListener("abort", abortFromInit, { once: true });
+        sessionSignal.addEventListener("abort", abortFromSession, { once: true });
+        cleanup = () => {
+          opts.signal?.removeEventListener("abort", abortFromInit);
+          sessionSignal.removeEventListener("abort", abortFromSession);
+        };
+        signal = combined.signal;
+      }
+    }
+
+    try {
+      const response = await this.fetchImpl(url.toString(), {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal,
+      });
+
+      if (!response.ok) {
+        const text = await response.text().catch(() => "");
+        throw new ControlPlaneApiError(response.status, response.statusText, text);
+      }
+
+      if (!response.body) {
+        const fallback = (await response.json()) as ChatTurnResponse;
+        opts.onEvent({ type: "turn.completed", response: fallback });
+        return fallback;
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let completed: ChatTurnResponse | null = null;
+      let streamError: string | null = null;
+
+      const handleLine = (rawLine: string) => {
+        const line = rawLine.trim();
+        if (!line) return;
+        let parsed: TurnStreamEvent;
+        try {
+          parsed = JSON.parse(line) as TurnStreamEvent;
+        } catch {
+          return;
+        }
+        if (!parsed || typeof parsed !== "object" || typeof parsed.type !== "string") {
+          return;
+        }
+        opts.onEvent(parsed);
+        if (parsed.type === "turn.completed") {
+          completed = parsed.response;
+        } else if (parsed.type === "turn.error") {
+          streamError = parsed.error;
+        }
+      };
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let newlineIdx = buffer.indexOf("\n");
+        while (newlineIdx !== -1) {
+          handleLine(buffer.slice(0, newlineIdx));
+          buffer = buffer.slice(newlineIdx + 1);
+          newlineIdx = buffer.indexOf("\n");
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        handleLine(buffer);
+      }
+
+      if (streamError) {
+        throw new Error(streamError);
+      }
+      if (!completed) {
+        throw new Error("Turn stream ended without turn.completed event");
+      }
+      return completed;
+    } finally {
+      cleanup?.();
+    }
   }
 
   getSettingsSchema(): Promise<SettingsSchemaResponse> {

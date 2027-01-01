@@ -15,11 +15,12 @@ import shutil
 import sys
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
 import structlog
+from pydantic import Field
 
 from paa import __version__
 from paa.api.listing import list_open_gates, list_open_tasks
@@ -74,7 +75,7 @@ from paa.ledger.inbox import list_inbox_items
 from paa.ledger.replay import project as project_task
 from paa.models.base import redact
 
-__all__ = ["create_control_plane_router"]
+__all__ = ["SendTurnRequest", "SendTurnResponse", "create_control_plane_router"]
 
 log = structlog.get_logger(__name__)
 
@@ -83,6 +84,23 @@ _CLI_BLOCKED_FLAGS: frozenset[str] = frozenset({"--interactive", "--help-interac
 _CLI_MAX_OUTPUT_BYTES = 65_536
 _WS_QUEUE_MAXSIZE = 256
 _WS_UNAUTHORIZED_CODE = 4401
+_ATTACHMENT_MAX_FILE_BYTES = 16 * 1024
+_ATTACHMENT_MAX_TOTAL_BYTES = 48 * 1024
+_STREAM_CHUNK_CHARS = 64
+
+
+class SendTurnRequest(ChatTurnRequest):
+    """Chat turn request supporting bounded workspace file attachments."""
+
+    attachments: list[str] = Field(default_factory=list, max_length=16)
+
+
+class SendTurnResponse(ChatTurnResponse):
+    """Chat turn response enriched with timing and attachment diagnostics."""
+
+    duration_ms: float | None = None
+    attachments_applied: list[str] = Field(default_factory=list)
+    attachment_warnings: list[str] = Field(default_factory=list)
 
 _SKIP_DIRS: frozenset[str] = frozenset(
     {
@@ -187,6 +205,129 @@ def _decode_bounded(raw: bytes, limit: int = _CLI_MAX_OUTPUT_BYTES) -> tuple[str
     truncated = len(raw) > limit
     sliced = raw[:limit] if truncated else raw
     return sliced.decode("utf-8", errors="replace"), truncated
+
+
+def _ndjson_line(payload: dict[str, Any]) -> str:
+    """Serialize one JSON object as a newline-delimited JSON line."""
+    return json.dumps(payload, ensure_ascii=False) + "\n"
+
+
+def _resolve_turn_attachments(
+    repo_root: Path,
+    attachments: list[str],
+) -> tuple[str, list[str], list[str]]:
+    """Read and bound workspace-relative UTF-8 attachments for a chat turn.
+
+    Returns ``(context_prefix, applied_paths, warnings)``. Paths outside
+    ``repo_root``, missing paths, non-regular files, unreadable files, and
+    binary/non-UTF-8 files are skipped with a warning instead of failing.
+    """
+    if not attachments:
+        return "", [], []
+
+    resolved_root = repo_root.resolve()
+    applied: list[str] = []
+    warnings: list[str] = []
+    blocks: list[str] = []
+    total_bytes = 0
+
+    for raw_path in attachments:
+        cleaned = raw_path.strip()
+        if not cleaned:
+            continue
+        candidate = Path(cleaned)
+        try:
+            target = (
+                candidate.resolve()
+                if candidate.is_absolute()
+                else (resolved_root / candidate).resolve()
+            )
+        except (OSError, ValueError) as exc:
+            warnings.append(f"invalid attachment path {cleaned!r}: {redact(str(exc))}")
+            continue
+
+        if not target.is_relative_to(resolved_root):
+            warnings.append(f"attachment rejected (outside workspace): {cleaned}")
+            continue
+
+        rel_posix = target.relative_to(resolved_root).as_posix()
+        if not target.exists():
+            warnings.append(f"attachment missing: {rel_posix}")
+            continue
+        if not target.is_file():
+            warnings.append(f"attachment is not a regular file: {rel_posix}")
+            continue
+
+        remaining = _ATTACHMENT_MAX_TOTAL_BYTES - total_bytes
+        if remaining <= 0:
+            total_kb = _ATTACHMENT_MAX_TOTAL_BYTES // 1024
+            warnings.append(
+                f"attachment skipped (total {total_kb} KB limit reached): {rel_posix}"
+            )
+            continue
+
+        try:
+            with target.open("rb") as fh:
+                raw = fh.read(_ATTACHMENT_MAX_FILE_BYTES + 1)
+        except OSError as exc:
+            warnings.append(f"attachment unreadable ({rel_posix}): {redact(str(exc))}")
+            continue
+
+        file_truncated = len(raw) > _ATTACHMENT_MAX_FILE_BYTES
+        payload = raw[:_ATTACHMENT_MAX_FILE_BYTES] if file_truncated else raw
+        total_truncated = False
+        if len(payload) > remaining:
+            payload = payload[:remaining]
+            total_truncated = True
+
+        if b"\x00" in payload:
+            warnings.append(f"attachment skipped (binary/non-UTF-8): {rel_posix}")
+            continue
+
+        truncated = file_truncated or total_truncated
+        text: str | None = None
+        if truncated:
+            for trim in range(4):
+                trimmed = payload[: len(payload) - trim] if trim else payload
+                try:
+                    text = trimmed.decode("utf-8")
+                    payload = trimmed
+                    break
+                except UnicodeDecodeError:
+                    continue
+        else:
+            try:
+                text = payload.decode("utf-8")
+            except UnicodeDecodeError:
+                text = None
+
+        if text is None:
+            warnings.append(f"attachment skipped (binary/non-UTF-8): {rel_posix}")
+            continue
+
+        total_bytes += len(payload)
+        notes: list[str] = []
+        if file_truncated:
+            notes.append(f"truncated to {_ATTACHMENT_MAX_FILE_BYTES // 1024} KB")
+            warnings.append(
+                f"attachment truncated to {_ATTACHMENT_MAX_FILE_BYTES // 1024} KB: {rel_posix}"
+            )
+        elif total_truncated:
+            total_kb = _ATTACHMENT_MAX_TOTAL_BYTES // 1024
+            notes.append(f"truncated at {total_kb} KB total limit")
+            warnings.append(
+                f"attachment truncated at {total_kb} KB total limit: {rel_posix}"
+            )
+
+        header = f"--- Attachment: {rel_posix} ---"
+        if notes:
+            header = f"--- Attachment: {rel_posix} [{', '.join(notes)}] ---"
+            text = f"{text}\n[truncated]"
+        blocks.append(f"{header}\n{text}")
+        applied.append(rel_posix)
+
+    context_prefix = ("\n\n".join(blocks) + "\n\n") if blocks else ""
+    return context_prefix, applied, warnings
 
 
 def _session_summary(record: ChatSessionRecord) -> ChatSessionSummary:
@@ -387,6 +528,7 @@ def create_control_plane_router(
     object enforcing bearer auth on REST routes.
     """
     from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
+    from fastapi.responses import StreamingResponse
 
     router = APIRouter()
     auth_deps = [auth_dependency]
@@ -579,10 +721,10 @@ def create_control_plane_router(
 
     @router.post(
         "/chat/sessions/{session_id}/turns",
-        response_model=ChatTurnResponse,
+        response_model=SendTurnResponse,
         dependencies=auth_deps,
     )
-    async def run_chat_turn(session_id: str, body: ChatTurnRequest) -> ChatTurnResponse:
+    async def run_chat_turn(session_id: str, body: SendTurnRequest) -> SendTurnResponse:
         runtime = app_state_getter()
         sid = _parse_session_uuid(session_id)
         from paa.chat.session import session_record
@@ -590,15 +732,22 @@ def create_control_plane_router(
         if await session_record(runtime.ledger, sid) is None:
             raise HTTPException(status_code=404, detail="no such chat session")
         svc = _build_chat_service(runtime)
+        repo_root = _resolve_repo_root(runtime)
+        context_prefix, applied, warnings = await asyncio.to_thread(
+            _resolve_turn_attachments, repo_root, body.attachments
+        )
+        prompt = f"{context_prefix}{body.message}" if context_prefix else body.message
         lock = _get_session_lock(str(sid))
+        started = time.perf_counter()
         async with lock:
             try:
-                result = await svc.send(sid, body.message)
+                result = await svc.send(sid, prompt)
             except SessionNotFoundError as exc:
                 raise HTTPException(status_code=404, detail="no such chat session") from exc
             except PaaError as exc:
                 raise HTTPException(status_code=422, detail=redact(str(exc))) from exc
-        return ChatTurnResponse(
+        duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        return SendTurnResponse(
             session_id=str(sid),
             turn_id=result.turn_id,
             status=result.status,
@@ -608,7 +757,82 @@ def create_control_plane_router(
             bundle_tokens=result.bundle_tokens,
             token_ceiling=result.token_ceiling,
             session_name=result.session_name,
+            duration_ms=duration_ms,
+            attachments_applied=applied,
+            attachment_warnings=warnings,
         )
+
+    @router.post(
+        "/chat/sessions/{session_id}/turns/stream",
+        dependencies=auth_deps,
+    )
+    async def stream_chat_turn(session_id: str, body: SendTurnRequest) -> StreamingResponse:
+        runtime = app_state_getter()
+        sid = _parse_session_uuid(session_id)
+        from paa.chat.session import session_record
+
+        if await session_record(runtime.ledger, sid) is None:
+            raise HTTPException(status_code=404, detail="no such chat session")
+        svc = _build_chat_service(runtime)
+        repo_root = _resolve_repo_root(runtime)
+        lock = _get_session_lock(str(sid))
+
+        async def _event_stream() -> AsyncIterator[str]:
+            started = time.perf_counter()
+            context_prefix, applied, warnings = await asyncio.to_thread(
+                _resolve_turn_attachments, repo_root, body.attachments
+            )
+            prompt = f"{context_prefix}{body.message}" if context_prefix else body.message
+            yield _ndjson_line(
+                {
+                    "type": "turn.started",
+                    "session_id": str(sid),
+                    "attachments_applied": applied,
+                    "attachment_warnings": warnings,
+                }
+            )
+            yield _ndjson_line(
+                {
+                    "type": "turn.state",
+                    "state": "thinking",
+                    "detail": "Processing turn...",
+                }
+            )
+            async with lock:
+                try:
+                    result = await svc.send(sid, prompt)
+                except Exception as exc:
+                    duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
+                    yield _ndjson_line(
+                        {
+                            "type": "turn.error",
+                            "error": redact(str(exc)),
+                            "duration_ms": duration_ms,
+                        }
+                    )
+                    return
+
+            reply = result.reply or ""
+            for idx in range(0, len(reply), _STREAM_CHUNK_CHARS):
+                yield _ndjson_line(
+                    {
+                        "type": "turn.delta",
+                        "delta": reply[idx : idx + _STREAM_CHUNK_CHARS],
+                    }
+                )
+            duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
+            yield _ndjson_line(
+                {
+                    "type": "turn.completed",
+                    "session_id": str(sid),
+                    "reply": reply,
+                    "duration_ms": duration_ms,
+                    "attachments_applied": applied,
+                    "attachment_warnings": warnings,
+                }
+            )
+
+        return StreamingResponse(_event_stream(), media_type="application/x-ndjson")
 
     # -- cli dispatch -----------------------------------------------------
 

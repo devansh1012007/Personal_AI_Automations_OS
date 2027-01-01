@@ -8,8 +8,19 @@ import {
   type Component,
 } from "solid-js";
 import type { ScrollBoxRenderable } from "@opentui/core";
-import type { DashboardTaskEntry, TranscriptMessage } from "../bridge/types";
-import { copyToClipboardOsc52, ToolCardView } from "../components/TranscriptPane";
+import type {
+  DashboardTaskEntry,
+  TranscriptMessage,
+  TranscriptVerbosity,
+} from "../bridge/types";
+import { ErrorPanel, WarningPanel } from "../components/ErrorWarningPanel";
+import {
+  copyToClipboardOsc52,
+  filterToolCardsForVerbosity,
+  formatDebugMetadata,
+  shouldShowMessage,
+  ToolCardView,
+} from "../components/TranscriptPane";
 import { THEME } from "../theme/palette";
 import {
   collapseToSingleLine,
@@ -26,6 +37,8 @@ export interface NewsAiViewProps {
   autoFollow?: boolean;
   onCopyMessage?: (msg: TranscriptMessage) => void;
   scrollBoxRef?: (el: ScrollBoxRenderable) => void;
+  verbosity?: TranscriptVerbosity;
+  onRetryPrompt?: (prompt: string) => void;
 }
 
 type FeedFilterTab = "all" | "gates" | "tasks" | "chat";
@@ -124,9 +137,17 @@ export const NewsAiView: Component<NewsAiViewProps> = (props) => {
     if (copyResetTimer) clearTimeout(copyResetTimer);
   });
 
-  const classifiedMessages = createMemo<ClassifiedMessage[]>(() =>
-    props.messages.map(classifyMessage),
+  const verbosity = () => props.verbosity ?? "normal";
+  const expandToolCards = createMemo(
+    () => verbosity() === "detailed" || verbosity() === "debug",
   );
+
+  const classifiedMessages = createMemo<ClassifiedMessage[]>(() => {
+    const level = verbosity();
+    return props.messages
+      .filter((msg) => shouldShowMessage(msg, level))
+      .map(classifyMessage);
+  });
 
   const filteredMessages = createMemo(() => {
     const tab = activeTab();
@@ -331,66 +352,127 @@ export const NewsAiView: Component<NewsAiViewProps> = (props) => {
                 const badge = entry.badge;
                 const accent = roleAccent(msg.role);
                 const copied = () => isCopied(msg.id);
+                const safeAuthor = () =>
+                  stripTerminalControls(msg.author || msg.role.toUpperCase());
+                const safeContent = () => stripTerminalControls(msg.content);
+                const isError = () => msg.failed === true || msg.severity === "error";
+                const isWarning = () => !isError() && msg.severity === "warning";
+                const visibleCards = () =>
+                  filterToolCardsForVerbosity(msg.tool_cards, verbosity());
+                const retryHandler = () => {
+                  const prompt = msg.retryPrompt;
+                  if (prompt && props.onRetryPrompt) {
+                    return () => props.onRetryPrompt!(prompt);
+                  }
+                  return undefined;
+                };
                 return (
-                  <box
-                    flexDirection="column"
-                    width="100%"
-                    backgroundColor={
-                      msg.role === "user" ? THEME.surface : THEME.surfaceAlt
+                  <Show
+                    when={!isError() && !isWarning()}
+                    fallback={
+                      <Show
+                        when={isError()}
+                        fallback={
+                          <WarningPanel
+                            title={safeAuthor()}
+                            message={safeContent()}
+                            timestamp={msg.timestamp}
+                            onCopy={() => handleCopy(msg)}
+                          />
+                        }
+                      >
+                        <ErrorPanel
+                          title={safeAuthor()}
+                          message={safeContent()}
+                          timestamp={msg.timestamp}
+                          onRetry={retryHandler()}
+                          onCopy={() => handleCopy(msg)}
+                        />
+                      </Show>
                     }
-                    border={true}
-                    borderStyle="rounded"
-                    borderColor={
-                      badge && badge.color === THEME.error
-                        ? THEME.error
-                        : THEME.border
-                    }
-                    paddingX={1}
-                    gap={0}
                   >
                     <box
-                      flexDirection="row"
-                      justifyContent="space-between"
+                      flexDirection="column"
                       width="100%"
-                      gap={1}
+                      backgroundColor={
+                        msg.role === "user" ? THEME.surface : THEME.surfaceAlt
+                      }
+                      border={true}
+                      borderStyle="rounded"
+                      borderColor={
+                        badge && badge.color === THEME.error
+                          ? THEME.error
+                          : THEME.border
+                      }
+                      paddingX={1}
+                      gap={0}
                     >
-                      <box flexDirection="row" gap={1} alignItems="center">
-                        <Show when={badge}>
-                          {(b) => (
-                            <text fg={b().color}>
-                              <strong>[{b().label}]</strong>
-                            </text>
-                          )}
-                        </Show>
-                        <text fg={accent}>
-                          <strong>
-                            {stripTerminalControls(
-                              msg.author || msg.role.toUpperCase(),
+                      <box
+                        flexDirection="row"
+                        justifyContent="space-between"
+                        width="100%"
+                        gap={1}
+                      >
+                        <box flexDirection="row" gap={1} alignItems="center">
+                          <Show when={badge}>
+                            {(b) => (
+                              <text fg={b().color}>
+                                <strong>[{b().label}]</strong>
+                              </text>
                             )}
-                          </strong>
-                        </text>
-                        <Show when={msg.timestamp}>
-                          <text fg={THEME.textMuted}>{msg.timestamp}</text>
-                        </Show>
+                          </Show>
+                          <text fg={accent}>
+                            <strong>{safeAuthor()}</strong>
+                          </text>
+                          <Show when={msg.streaming}>
+                            <text fg={THEME.warning}>
+                              <strong>
+                                {safeContent().length > 0
+                                  ? "● STREAMING..."
+                                  : "THINKING..."}
+                              </strong>
+                            </text>
+                          </Show>
+                          <Show when={!msg.streaming && msg.duration_ms !== undefined}>
+                            <text fg={THEME.textMuted}>{msg.duration_ms}ms</text>
+                          </Show>
+                          <Show when={msg.timestamp}>
+                            <text fg={THEME.textMuted}>{msg.timestamp}</text>
+                          </Show>
+                          <Show when={verbosity() === "debug"}>
+                            <text fg={THEME.textMuted}>
+                              {formatDebugMetadata(msg)}
+                            </text>
+                          </Show>
+                        </box>
+                        <box onMouseDown={() => handleCopy(msg)}>
+                          <text fg={copied() ? THEME.success : THEME.textMuted}>
+                            {copied() ? "[Copied]" : "[Copy]"}
+                          </text>
+                        </box>
                       </box>
-                      <box onMouseDown={() => handleCopy(msg)}>
-                        <text fg={copied() ? THEME.success : THEME.textMuted}>
-                          {copied() ? "[Copied]" : "[Copy]"}
-                        </text>
-                      </box>
-                    </box>
 
-                    <text fg={THEME.text} wrapMode="word" selectable={true}>
-                      {stripTerminalControls(msg.content)}
-                    </text>
-                    <Show when={msg.tool_cards && msg.tool_cards.length > 0}>
-                      <box flexDirection="column" gap={0} width="100%">
-                        <For each={msg.tool_cards}>
-                          {(card) => <ToolCardView card={card} />}
-                        </For>
-                      </box>
-                    </Show>
-                  </box>
+                      <Show when={safeContent().length > 0}>
+                        <text fg={THEME.text} wrapMode="word" selectable={true}>
+                          {safeContent()}
+                        </text>
+                      </Show>
+                      <Show when={visibleCards().length > 0}>
+                        <box flexDirection="column" gap={0} width="100%">
+                          <For each={visibleCards()}>
+                            {(card) => (
+                              <ToolCardView
+                                card={card}
+                                defaultExpanded={
+                                  expandToolCards() ? true : undefined
+                                }
+                              />
+                            )}
+                          </For>
+                        </box>
+                      </Show>
+                    </box>
+                  </Show>
                 );
               }}
             </For>
