@@ -1,11 +1,13 @@
 import { For, Show, createMemo, type Component } from "solid-js";
 import { THEME } from "../theme/palette";
 import { collapseToSingleLine } from "../utils/sanitize";
+import type { AttachmentItem } from "../bridge/types";
 
 export interface QueuedPromptItem {
   id: string;
   text: string;
   createdAt: string;
+  attachments?: AttachmentItem[];
 }
 
 export interface PromptQueueBarProps {

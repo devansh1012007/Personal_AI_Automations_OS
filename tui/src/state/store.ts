@@ -1,20 +1,22 @@
-import { createStore } from "solid-js/store";
-import type {
-  ActiveModal,
-  AttachmentItem,
-  ConnectionStatus,
-  ControlPlaneStatus,
-  DashboardTaskEntry,
-  DiffScope,
-  ExecutionState,
-  GitDiffSnapshot,
-  LedgerEventFrame,
-  LedgerEventView,
-  MonitoringSummaryResponse,
-  TranscriptMessage,
-  TranscriptVerbosity,
-  ViewTier,
-} from "../bridge/types.ts";
+import { createStore, reconcile } from "solid-js/store";
+import {
+  isBusyExecutionState,
+  type ActiveModal,
+  type AttachmentItem,
+  type ConnectionStatus,
+  type ControlPlaneStatus,
+  type DashboardTaskEntry,
+  type DiffScope,
+  type ExecutionState,
+  type GitDiffSnapshot,
+  type LedgerEventFrame,
+  type LedgerEventView,
+  type MonitoringSummaryResponse,
+  type SidebarTab,
+  type TranscriptMessage,
+  type TranscriptVerbosity,
+  type ViewTier,
+} from "../bridge/types";
 import { stripTerminalControls } from "../utils/sanitize";
 import type { CustomSlashCommand } from "../commands/custom_loader";
 import type {
@@ -27,8 +29,12 @@ import {
   setActiveTheme,
   type ThemeName,
 } from "../theme/palette";
+import {
+  detectTerminalCapabilities,
+  type TerminalCapabilities,
+} from "../utils/terminal_caps";
 
-export type { NotificationItem, NotificationLevel, QueuedPromptItem };
+export type { NotificationItem, NotificationLevel, QueuedPromptItem, SidebarTab };
 
 export type FocusedPane = "transcript" | "composer" | "sidebar";
 
@@ -42,18 +48,22 @@ export interface ConfirmDialogState {
   onCancel?: () => void;
 }
 
+export interface ActiveProgressState {
+  taskId: string;
+  label: string;
+  phase: string;
+  percent: number;
+  completedSteps?: number;
+  totalSteps?: number;
+}
+
 export interface ControlPlaneState {
   status: ControlPlaneStatus;
   connectionStatus: ConnectionStatus;
   sessionId: string | null;
   sessionTitle: string;
   messages: TranscriptMessage[];
-  activeProgress: {
-    taskId: string;
-    label: string;
-    phase: string;
-    percent: number;
-  } | null;
+  activeProgress: ActiveProgressState | null;
   attachments: AttachmentItem[];
   tasks: DashboardTaskEntry[];
   activeTaskId: string | null;
@@ -62,30 +72,40 @@ export interface ControlPlaneState {
   viewTier: ViewTier;
   activeModal: ActiveModal;
   modalStack: ActiveModal[];
+  modalFocusReturn: FocusedPane | null;
   confirmDialog: ConfirmDialogState | null;
   activeTheme: ThemeName;
   customCommands: CustomSlashCommand[];
   searchHighlightMessageId: string | null;
   focusedPane: FocusedPane;
   sidebarVisible: boolean;
+  sidebarUserCollapsed: boolean | null;
+  sidebarActiveTab: SidebarTab;
+  compactMode: boolean;
+  terminalCaps: TerminalCapabilities;
   autoFollow: boolean;
   lastSeq: number;
   statusMessage: string;
   transcriptVerbosity: TranscriptVerbosity;
   executionState: ExecutionState;
   executionDetail: string;
+  executionStartedAt: number | null;
   lastFailedPrompt: string | null;
   diffSnapshot: GitDiffSnapshot | null;
   diffScope: DiffScope;
   diffLoading: boolean;
   diffError: string | null;
+  diffStale: boolean;
   reviewedDiffPaths: string[];
   monitoringSummary: MonitoringSummaryResponse | null;
   monitoringLoading: boolean;
   monitoringError: string | null;
   compactingContext: boolean;
   notifications: NotificationItem[];
+  errorNotificationHistory: NotificationItem[];
   promptQueue: QueuedPromptItem[];
+  fileContentionMap: Record<string, string[]>;
+  bookmarkedMessageIds: string[];
 }
 
 const DEFAULT_STATUS: ControlPlaneStatus = {
@@ -105,9 +125,17 @@ const DEFAULT_STATUS: ControlPlaneStatus = {
   active_tasks_count: 0,
 };
 
-const MAX_MESSAGES = 500;
-const MAX_CACHED_TASK_LEDGERS = 20;
-const MAX_NOTIFICATIONS = 50;
+export const MAX_MESSAGES = 500;
+export const MAX_CACHED_TASK_LEDGERS = 20;
+export const MAX_EVENTS_PER_TASK_LEDGER = 500;
+export const MAX_NOTIFICATIONS = 50;
+export const MAX_ERROR_HISTORY = 25;
+export const MAX_ATTACHMENTS = 50;
+export const MAX_MODAL_STACK = 10;
+export const MAX_TASKS = 200;
+export const MAX_REVIEWED_DIFF_PATHS = 500;
+export const MAX_PROMPT_QUEUE = 50;
+export const MAX_BOOKMARKS = 100;
 
 const FOCUS_ORDER: readonly FocusedPane[] = [
   "composer",
@@ -131,31 +159,59 @@ function createDefaultState(): ControlPlaneState {
     viewTier: "news_ai",
     activeModal: "none",
     modalStack: [],
+    modalFocusReturn: null,
     confirmDialog: null,
     activeTheme: detectInitialTheme(),
     customCommands: [],
     searchHighlightMessageId: null,
     focusedPane: "composer",
     sidebarVisible: true,
+    sidebarUserCollapsed: null,
+    sidebarActiveTab: "overview",
+    compactMode: false,
+    terminalCaps: detectTerminalCapabilities(),
     autoFollow: true,
     lastSeq: 0,
     statusMessage: "",
     transcriptVerbosity: "normal",
     executionState: "ready",
     executionDetail: "",
+    executionStartedAt: null,
     lastFailedPrompt: null,
     diffSnapshot: null,
     diffScope: "all",
     diffLoading: false,
     diffError: null,
+    diffStale: false,
     reviewedDiffPaths: [],
     monitoringSummary: null,
     monitoringLoading: false,
     monitoringError: null,
     compactingContext: false,
     notifications: [],
+    errorNotificationHistory: [],
     promptQueue: [],
+    fileContentionMap: {},
+    bookmarkedMessageIds: [],
   };
+}
+
+function extractFilePathsFromPayload(payload: Record<string, unknown>): string[] {
+  const paths: string[] = [];
+  if (typeof payload.path === "string" && payload.path.trim()) {
+    paths.push(stripTerminalControls(payload.path.trim()));
+  }
+  if (typeof payload.file === "string" && payload.file.trim()) {
+    paths.push(stripTerminalControls(payload.file.trim()));
+  }
+  if (Array.isArray(payload.files)) {
+    for (const f of payload.files) {
+      if (typeof f === "string" && f.trim()) {
+        paths.push(stripTerminalControls(f.trim()));
+      }
+    }
+  }
+  return paths;
 }
 
 export function createControlPlaneStore(
@@ -185,12 +241,23 @@ export function createControlPlaneStore(
     });
   }
 
+  function setMessages(messages: TranscriptMessage[]): void {
+    const bounded =
+      messages.length > MAX_MESSAGES
+        ? messages.slice(messages.length - MAX_MESSAGES)
+        : messages;
+    setState("messages", bounded);
+  }
+
   function addAttachment(item: AttachmentItem): void {
     setState("attachments", (prev) => {
       if (prev.some((existing) => existing.id === item.id || existing.path === item.path)) {
         return prev;
       }
-      return [...prev, item];
+      const next = [...prev, item];
+      return next.length > MAX_ATTACHMENTS
+        ? next.slice(next.length - MAX_ATTACHMENTS)
+        : next;
     });
   }
 
@@ -211,9 +278,18 @@ export function createControlPlaneStore(
   }
 
   function clearModals(): void {
+    const restoreFocus = state.modalFocusReturn;
     setState("activeModal", "none");
     setState("modalStack", []);
     setState("confirmDialog", null);
+    setState("modalFocusReturn", null);
+    if (restoreFocus) {
+      if (restoreFocus === "sidebar" && !state.sidebarVisible) {
+        setState("focusedPane", "composer");
+      } else {
+        setState("focusedPane", restoreFocus);
+      }
+    }
   }
 
   function openModal(modal: ActiveModal): void {
@@ -222,8 +298,15 @@ export function createControlPlaneStore(
       return;
     }
     const current = state.activeModal;
-    if (current !== "none" && current !== modal) {
-      setState("modalStack", (prev) => [...prev, current]);
+    if (current === "none") {
+      setState("modalFocusReturn", state.focusedPane);
+    } else if (current !== modal) {
+      setState("modalStack", (prev) => {
+        const next = [...prev, current];
+        return next.length > MAX_MODAL_STACK
+          ? next.slice(next.length - MAX_MODAL_STACK)
+          : next;
+      });
     }
     setState("activeModal", modal);
   }
@@ -238,7 +321,7 @@ export function createControlPlaneStore(
       setState("modalStack", stack.slice(0, -1));
       setState("activeModal", prev);
     } else {
-      setState("activeModal", "none");
+      clearModals();
     }
   }
 
@@ -258,6 +341,34 @@ export function createControlPlaneStore(
 
   function setSearchHighlightMessageId(id: string | null): void {
     setState("searchHighlightMessageId", id);
+  }
+
+  function toggleBookmarkMessage(id: string): void {
+    setState("bookmarkedMessageIds", (prev) => {
+      if (prev.includes(id)) {
+        return prev.filter((item) => item !== id);
+      }
+      const next = [...prev, id];
+      return next.length > MAX_BOOKMARKS
+        ? next.slice(next.length - MAX_BOOKMARKS)
+        : next;
+    });
+    const idx = state.messages.findIndex((m) => m.id === id);
+    if (idx !== -1) {
+      setState("messages", idx, "bookmarked", (prev) => !prev);
+    }
+  }
+
+  function setCompactMode(enabled: boolean): void {
+    setState("compactMode", enabled);
+  }
+
+  function setSidebarActiveTab(tab: SidebarTab): void {
+    setState("sidebarActiveTab", tab);
+  }
+
+  function setDiffStale(stale: boolean): void {
+    setState("diffStale", stale);
   }
 
   function selectTask(taskId: string | null): void {
@@ -280,21 +391,36 @@ export function createControlPlaneStore(
   }
 
   function setTaskLedger(taskId: string, events: LedgerEventView[]): void {
+    const bounded =
+      events.length > MAX_EVENTS_PER_TASK_LEDGER
+        ? events.slice(events.length - MAX_EVENTS_PER_TASK_LEDGER)
+        : events;
     const existingKeys = Object.keys(state.taskLedgers);
     const isNew = !(taskId in state.taskLedgers);
     const nextSize = existingKeys.length + (isNew ? 1 : 0);
-    setState("taskLedgers", taskId, events);
-    if (nextSize > MAX_CACHED_TASK_LEDGERS) {
-      const overflow = nextSize - MAX_CACHED_TASK_LEDGERS;
-      let evicted = 0;
-      for (let i = 0; i < existingKeys.length && evicted < overflow; i++) {
-        const evictKey = existingKeys[i];
-        if (evictKey && evictKey !== taskId) {
-          setState("taskLedgers", evictKey, undefined as unknown as LedgerEventView[]);
-          evicted += 1;
-        }
+
+    if (nextSize <= MAX_CACHED_TASK_LEDGERS) {
+      setState("taskLedgers", taskId, bounded);
+      return;
+    }
+
+    // Rebuild without evicted keys so Object.keys() never leaks undefined slots
+    const overflow = nextSize - MAX_CACHED_TASK_LEDGERS;
+    const evictedKeys = new Set<string>();
+    for (let i = 0; i < existingKeys.length && evictedKeys.size < overflow; i++) {
+      const k = existingKeys[i];
+      if (k && k !== taskId) {
+        evictedKeys.add(k);
       }
     }
+    const nextRecord: Record<string, LedgerEventView[]> = {};
+    for (const k of existingKeys) {
+      if (!evictedKeys.has(k) && state.taskLedgers[k] !== undefined) {
+        nextRecord[k] = state.taskLedgers[k]!;
+      }
+    }
+    nextRecord[taskId] = bounded;
+    setState("taskLedgers", reconcile(nextRecord));
   }
 
   function cycleFocus(): void {
@@ -306,9 +432,12 @@ export function createControlPlaneStore(
     setState("focusedPane", nextPane);
   }
 
-  function toggleSidebar(): void {
+  function toggleSidebar(userInitiated = true): void {
     const next = !state.sidebarVisible;
     setState("sidebarVisible", next);
+    if (userInitiated) {
+      setState("sidebarUserCollapsed", !next);
+    }
     if (!next && state.focusedPane === "sidebar") {
       setState("focusedPane", "composer");
     }
@@ -317,6 +446,29 @@ export function createControlPlaneStore(
   function isActiveTaskStatus(status: string): boolean {
     const s = status.toLowerCase();
     return s === "active" || s === "running" || s === "in_progress";
+  }
+
+  function recordFileContention(filePath: string, actor: string): void {
+    const existing = state.fileContentionMap[filePath] ?? [];
+    if (!existing.includes(actor)) {
+      setState("fileContentionMap", filePath, [...existing, actor]);
+    }
+  }
+
+  function clearTaskContention(actor: string): void {
+    const keys = Object.keys(state.fileContentionMap);
+    for (const filePath of keys) {
+      const actors = state.fileContentionMap[filePath];
+      if (!actors || !actors.includes(actor)) continue;
+      const remaining = actors.filter((a) => a !== actor);
+      if (remaining.length === 0) {
+        const nextMap = { ...state.fileContentionMap };
+        delete nextMap[filePath];
+        setState("fileContentionMap", reconcile(nextMap));
+      } else {
+        setState("fileContentionMap", filePath, remaining);
+      }
+    }
   }
 
   function applyLedgerEvent(frame: LedgerEventFrame): void {
@@ -330,6 +482,40 @@ export function createControlPlaneStore(
     const payload = frame.payload ?? {};
     const eventType = frame.event_type;
     const taskIdx = state.tasks.findIndex((t) => t.task_id === frame.correlation_id);
+
+    // Append live frame to cached task ledger if present or currently active
+    if (
+      frame.correlation_id &&
+      (frame.correlation_id in state.taskLedgers ||
+        state.activeTaskId === frame.correlation_id)
+    ) {
+      const existingLedger = state.taskLedgers[frame.correlation_id] ?? [];
+      const alreadyRecorded =
+        frame.sequence_id !== null &&
+        existingLedger.some((e) => e.sequence_id === frame.sequence_id);
+      if (!alreadyRecorded) {
+        const nextEvent: LedgerEventView = {
+          sequence_id: frame.sequence_id,
+          state_version: frame.state_version,
+          event_type: frame.event_type,
+          agent_role: frame.agent_role,
+          recorded_at: frame.recorded_at,
+          payload: frame.payload ?? {},
+        };
+        setTaskLedger(frame.correlation_id, [...existingLedger, nextEvent]);
+      }
+    }
+
+    // Track file contention when an agent touches files
+    const touchedFiles = extractFilePathsFromPayload(payload);
+    const actor = stripTerminalControls(
+      frame.agent_role ?? frame.correlation_id.slice(0, 8),
+    );
+    if (touchedFiles.length > 0) {
+      for (const filePath of touchedFiles) {
+        recordFileContention(filePath, actor);
+      }
+    }
 
     if (eventType === "AWAITING_HUMAN_ATTESTATION") {
       const rawQuestion =
@@ -370,6 +556,7 @@ export function createControlPlaneStore(
       if (added) {
         setState("status", "pending_gates_count", (count) => count + 1);
       }
+      setExecutionState("waiting_approval", `Approval needed (${role})`);
       setState("statusMessage", `Gate pending for ${frame.correlation_id.slice(0, 8)}`);
     } else if (
       eventType === "HUMAN_ATTESTATION_RECORDED" ||
@@ -391,6 +578,12 @@ export function createControlPlaneStore(
           Math.max(0, count - clearedCount),
         );
       }
+      if (
+        state.executionState === "waiting_approval" &&
+        state.status.pending_gates_count === 0
+      ) {
+        setExecutionState("executing", "Resuming after approval");
+      }
       setState("statusMessage", `Gate resolved for ${frame.correlation_id.slice(0, 8)}`);
     } else if (eventType === "TASK_REQUESTED") {
       const rawGoal =
@@ -399,14 +592,20 @@ export function createControlPlaneStore(
           : `Task ${frame.correlation_id.slice(0, 8)}`;
       const goal = stripTerminalControls(rawGoal);
       if (taskIdx === -1) {
-        setState("tasks", state.tasks.length, {
-          task_id: frame.correlation_id,
-          goal,
-          phase: "requested",
-          status: "active",
-          sub_agent_count: 0,
-          pending_questions: [],
-          updated_at: frame.recorded_at,
+        setState("tasks", (prev) => {
+          const next = [
+            ...prev,
+            {
+              task_id: frame.correlation_id,
+              goal,
+              phase: "requested",
+              status: "active",
+              sub_agent_count: 0,
+              pending_questions: [],
+              updated_at: frame.recorded_at,
+            },
+          ];
+          return next.length > MAX_TASKS ? next.slice(next.length - MAX_TASKS) : next;
         });
         setState("status", "active_tasks_count", (count) => count + 1);
       }
@@ -417,6 +616,18 @@ export function createControlPlaneStore(
           updated_at: frame.recorded_at,
         });
       }
+      const totalSteps = Array.isArray(payload.steps)
+        ? payload.steps.length
+        : typeof payload.plan_steps === "number"
+          ? payload.plan_steps
+          : undefined;
+      const completedSteps = Array.isArray(payload.completed_steps)
+        ? payload.completed_steps.length
+        : 0;
+      const percent =
+        totalSteps && totalSteps > 0
+          ? Math.min(100, Math.round((completedSteps / totalSteps) * 100))
+          : 25;
       setState("activeProgress", {
         taskId: frame.correlation_id,
         label: stripTerminalControls(
@@ -425,7 +636,35 @@ export function createControlPlaneStore(
             : `Plan compiled for ${frame.correlation_id.slice(0, 8)}`,
         ),
         phase: "planned",
-        percent: 25,
+        percent,
+        completedSteps,
+        totalSteps,
+      });
+    } else if (eventType === "STEP_COMPLETED") {
+      const prev = state.activeProgress;
+      const totalSteps =
+        typeof payload.total_steps === "number"
+          ? payload.total_steps
+          : prev?.totalSteps;
+      const completedSteps =
+        typeof payload.completed_steps === "number"
+          ? payload.completed_steps
+          : (prev?.completedSteps ?? 0) + 1;
+      const percent =
+        totalSteps && totalSteps > 0
+          ? Math.min(100, Math.round((completedSteps / totalSteps) * 100))
+          : prev?.percent ?? 0;
+      setState("activeProgress", {
+        taskId: frame.correlation_id,
+        label: stripTerminalControls(
+          typeof payload.summary === "string"
+            ? payload.summary
+            : prev?.label ?? `Running ${frame.correlation_id.slice(0, 8)}`,
+        ),
+        phase: "executing",
+        percent,
+        completedSteps,
+        totalSteps,
       });
     } else if (eventType === "MUTATION_COMMITTED") {
       if (taskIdx !== -1) {
@@ -440,6 +679,10 @@ export function createControlPlaneStore(
             Math.max(0, count - 1),
           );
         }
+      }
+      clearTaskContention(actor);
+      if (state.diffSnapshot !== null) {
+        setState("diffStale", true);
       }
       setState("activeProgress", null);
     } else if (eventType === "EXECUTION_FAILED") {
@@ -456,6 +699,7 @@ export function createControlPlaneStore(
           );
         }
       }
+      clearTaskContention(actor);
       setState("activeProgress", null);
       setState("statusMessage", `Execution failed: ${frame.correlation_id.slice(0, 8)}`);
     }
@@ -488,6 +732,9 @@ export function createControlPlaneStore(
         author: stripTerminalControls(frame.agent_role ?? "News AI"),
         content,
         timestamp: frame.recorded_at,
+        sequence_id: frame.sequence_id ?? undefined,
+        task_id: frame.correlation_id,
+        agent_id: frame.agent_role ? stripTerminalControls(frame.agent_role) : undefined,
       });
     }
   }
@@ -511,10 +758,17 @@ export function createControlPlaneStore(
   }
 
   function setExecutionState(execState: ExecutionState, detail?: string): void {
+    const wasBusy = isBusyExecutionState(state.executionState);
+    const nowBusy = isBusyExecutionState(execState);
     setState("executionState", execState);
+    if (nowBusy && !wasBusy) {
+      setState("executionStartedAt", Date.now());
+    } else if (!nowBusy && execState !== "waiting_approval") {
+      setState("executionStartedAt", null);
+    }
     if (detail !== undefined) {
       setState("executionDetail", detail);
-    } else if (execState === "ready") {
+    } else if (execState === "ready" || execState === "completed") {
       setState("executionDetail", "");
     }
   }
@@ -524,35 +778,23 @@ export function createControlPlaneStore(
   }
 
   function appendMessageDelta(id: string, delta: string): void {
-    setState("messages", (prev) => {
-      const idx = prev.findIndex((m) => m.id === id);
-      if (idx === -1) return prev;
-      const next = prev.slice();
-      const target = next[idx]!;
-      next[idx] = {
-        ...target,
-        content: target.content + delta,
-        streaming: true,
-      };
-      return next;
-    });
+    const idx = state.messages.findIndex((m) => m.id === id);
+    if (idx === -1) return;
+    setState("messages", idx, "content", (prev) => prev + delta);
+    if (!state.messages[idx]?.streaming) {
+      setState("messages", idx, "streaming", true);
+    }
   }
 
   function finalizeStreamingMessage(
     id: string,
     patch: Partial<TranscriptMessage>,
   ): void {
-    setState("messages", (prev) => {
-      const idx = prev.findIndex((m) => m.id === id);
-      if (idx === -1) return prev;
-      const next = prev.slice();
-      const target = next[idx]!;
-      next[idx] = {
-        ...target,
-        ...patch,
-        streaming: false,
-      };
-      return next;
+    const idx = state.messages.findIndex((m) => m.id === id);
+    if (idx === -1) return;
+    setState("messages", idx, {
+      ...patch,
+      streaming: false,
     });
   }
 
@@ -564,6 +806,7 @@ export function createControlPlaneStore(
 
   function setDiffSnapshot(snapshot: GitDiffSnapshot | null): void {
     setState("diffSnapshot", snapshot);
+    setState("diffStale", false);
   }
 
   function setDiffScope(scope: DiffScope): void {
@@ -579,9 +822,15 @@ export function createControlPlaneStore(
   }
 
   function toggleReviewedDiffPath(path: string): void {
-    setState("reviewedDiffPaths", (prev) =>
-      prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path],
-    );
+    setState("reviewedDiffPaths", (prev) => {
+      if (prev.includes(path)) {
+        return prev.filter((p) => p !== path);
+      }
+      const next = [...prev, path];
+      return next.length > MAX_REVIEWED_DIFF_PATHS
+        ? next.slice(next.length - MAX_REVIEWED_DIFF_PATHS)
+        : next;
+    });
   }
 
   function openMonitorView(): void {
@@ -612,14 +861,33 @@ export function createControlPlaneStore(
     title: string,
     detail?: string,
   ): NotificationItem {
+    const timestamp = new Date().toISOString().slice(11, 19);
+    const lastIdx = state.notifications.length - 1;
+    const last = lastIdx >= 0 ? state.notifications[lastIdx] : undefined;
+    if (
+      last &&
+      !last.read &&
+      last.level === level &&
+      last.title === title &&
+      last.detail === detail
+    ) {
+      const nextCount = (last.count ?? 1) + 1;
+      setState("notifications", lastIdx, {
+        count: nextCount,
+        timestamp,
+      });
+      return state.notifications[lastIdx]!;
+    }
+
     notifSeq += 1;
     const item: NotificationItem = {
       id: `notif-${Date.now()}-${notifSeq}`,
       level,
       title,
       detail,
-      timestamp: new Date().toISOString().slice(11, 19),
+      timestamp,
       read: false,
+      count: 1,
     };
     setState("notifications", (prev) => {
       const next = [...prev, item];
@@ -627,7 +895,22 @@ export function createControlPlaneStore(
         ? next.slice(next.length - MAX_NOTIFICATIONS)
         : next;
     });
+    if (level === "error") {
+      setState("errorNotificationHistory", (prev) => {
+        const next = [...prev, item];
+        return next.length > MAX_ERROR_HISTORY
+          ? next.slice(next.length - MAX_ERROR_HISTORY)
+          : next;
+      });
+    }
     return item;
+  }
+
+  function markNotificationRead(id: string): void {
+    const idx = state.notifications.findIndex((item) => item.id === id);
+    if (idx !== -1) {
+      setState("notifications", idx, "read", true);
+    }
   }
 
   function dismissNotification(id: string): void {
@@ -639,15 +922,31 @@ export function createControlPlaneStore(
   }
 
   let queueSeq = 0;
-  function enqueuePrompt(text: string): QueuedPromptItem {
+  function enqueuePrompt(
+    text: string,
+    attachments?: AttachmentItem[],
+  ): QueuedPromptItem {
     queueSeq += 1;
     const item: QueuedPromptItem = {
       id: `queue-${Date.now()}-${queueSeq}`,
       text,
       createdAt: new Date().toISOString().slice(11, 19),
+      attachments: attachments && attachments.length > 0 ? [...attachments] : undefined,
     };
-    setState("promptQueue", (prev) => [...prev, item]);
+    setState("promptQueue", (prev) => {
+      const next = [...prev, item];
+      return next.length > MAX_PROMPT_QUEUE
+        ? next.slice(next.length - MAX_PROMPT_QUEUE)
+        : next;
+    });
     return item;
+  }
+
+  function updateQueuedPrompt(id: string, text: string): void {
+    const idx = state.promptQueue.findIndex((item) => item.id === id);
+    if (idx !== -1) {
+      setState("promptQueue", idx, "text", text);
+    }
   }
 
   function removeQueuedPrompt(id: string): void {
@@ -683,6 +982,7 @@ export function createControlPlaneStore(
     state,
     setState,
     appendMessage,
+    setMessages,
     addAttachment,
     removeAttachment,
     clearAttachments,
@@ -696,6 +996,10 @@ export function createControlPlaneStore(
     setTheme,
     setCustomCommands,
     setSearchHighlightMessageId,
+    toggleBookmarkMessage,
+    setCompactMode,
+    setSidebarActiveTab,
+    setDiffStale,
     selectTask,
     selectSubAgent,
     setTaskLedger,
@@ -719,9 +1023,11 @@ export function createControlPlaneStore(
     setMonitoringError,
     setCompactingContext,
     pushNotification,
+    markNotificationRead,
     dismissNotification,
     clearNotifications,
     enqueuePrompt,
+    updateQueuedPrompt,
     removeQueuedPrompt,
     moveQueuedPrompt,
     popNextQueuedPrompt,

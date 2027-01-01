@@ -14,6 +14,7 @@ export interface NotificationItem {
   detail?: string;
   timestamp: string;
   read?: boolean;
+  count?: number;
 }
 
 export interface NotificationCenterProps {
