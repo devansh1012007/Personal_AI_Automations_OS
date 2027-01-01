@@ -2,14 +2,20 @@ import { createCliRenderer } from "@opentui/core";
 import { render } from "@opentui/solid";
 import { ControlPlaneClient } from "./bridge/client";
 import { App } from "./App";
-import { TERMINAL_RESTORE_SEQUENCE } from "./utils/terminal_caps";
+import {
+  detectTerminalCapabilities,
+  TERMINAL_RESTORE_SEQUENCE,
+} from "./utils/terminal_caps";
 
 let activeRenderer: Awaited<ReturnType<typeof createCliRenderer>> | undefined;
 let activeClient: ControlPlaneClient | undefined;
 let restored = false;
 let exiting = false;
 
-function restoreTerminalState(): void {
+export function restoreTerminalState(
+  stdout: { isTTY?: boolean; write: (chunk: string) => unknown } = process.stdout,
+  stdin: { isTTY?: boolean; setRawMode?: (mode: boolean) => unknown } = process.stdin,
+): void {
   if (restored) return;
   restored = true;
   try {
@@ -18,12 +24,33 @@ function restoreTerminalState(): void {
     // Best-effort cleanup during shutdown or crash recovery.
   }
   try {
-    if (process.stdout.isTTY) {
-      process.stdout.write(TERMINAL_RESTORE_SEQUENCE);
+    if (stdin?.isTTY && typeof stdin.setRawMode === "function") {
+      stdin.setRawMode(false);
+    }
+  } catch {
+    // Ignore raw-mode restoration errors if stdin is already closed.
+  }
+  try {
+    if (stdout?.isTTY) {
+      stdout.write(TERMINAL_RESTORE_SEQUENCE);
     }
   } catch {
     // Ignore write errors if stdout is already closed.
   }
+}
+
+function flushAndExit(code: number): void {
+  const done = () => process.exit(code);
+  try {
+    if (process.stdout.isTTY) {
+      process.stdout.write("", done);
+      setTimeout(done, 50).unref?.();
+      return;
+    }
+  } catch {
+    // Fall through to immediate exit.
+  }
+  done();
 }
 
 function handleExit(): void {
@@ -35,7 +62,8 @@ function handleExit(): void {
     // Best-effort disconnect on exit.
   }
   restoreTerminalState();
-  process.exit(0);
+  teardownProcessHandlers();
+  flushAndExit(0);
 }
 
 function handleFatalError(error: unknown): void {
@@ -47,18 +75,35 @@ function handleFatalError(error: unknown): void {
     // Best-effort disconnect on crash.
   }
   restoreTerminalState();
+  teardownProcessHandlers();
   console.error("Fatal TUI error:", error);
-  process.exit(1);
+  flushAndExit(1);
+}
+
+function handleProcessExit(): void {
+  restoreTerminalState();
+}
+
+export function teardownProcessHandlers(): void {
+  process.off("SIGINT", handleExit);
+  process.off("SIGTERM", handleExit);
+  process.off("SIGHUP", handleExit);
+  process.off("exit", handleProcessExit);
+  process.off("uncaughtException", handleFatalError);
+  process.off("unhandledRejection", handleFatalError);
 }
 
 process.on("SIGINT", handleExit);
 process.on("SIGTERM", handleExit);
+process.on("SIGHUP", handleExit);
+process.on("exit", handleProcessExit);
 process.on("uncaughtException", handleFatalError);
 process.on("unhandledRejection", handleFatalError);
 
 async function main(): Promise<void> {
   const baseUrl = process.env.PAA_CP_URL?.trim();
   const token = process.env.PAA_CP_TOKEN?.trim();
+  const caps = detectTerminalCapabilities();
 
   const client =
     baseUrl && token
@@ -66,9 +111,12 @@ async function main(): Promise<void> {
       : undefined;
   activeClient = client;
 
+  const screenMode =
+    caps.presentationMode === "fullscreen" ? "alternate-screen" : "main-screen";
   const renderer = await createCliRenderer({
     exitOnCtrlC: false,
-    useMouse: true,
+    useMouse: caps.presentationMode !== "plain",
+    screenMode,
     enableMouseMovement: false,
   });
   activeRenderer = renderer;
@@ -109,4 +157,6 @@ async function main(): Promise<void> {
   );
 }
 
-void main().catch(handleFatalError);
+if (import.meta.main) {
+  void main().catch(handleFatalError);
+}

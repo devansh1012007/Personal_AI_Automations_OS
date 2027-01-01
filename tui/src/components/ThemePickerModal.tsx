@@ -9,17 +9,15 @@ import {
 } from "solid-js";
 import { useKeyboard } from "@opentui/solid";
 import type { KeyEvent } from "@opentui/core";
-import { THEME } from "../theme/palette";
+import {
+  THEME,
+  THEMES,
+  listThemes,
+  type ThemeName,
+} from "../theme/palette";
 import { ModalShell } from "./ModalShell";
 
-export type ThemeId =
-  | "default"
-  | "light"
-  | "high-contrast"
-  | "paper"
-  | "dracula"
-  | "solarized-dark"
-  | "monochrome";
+export type ThemeId = ThemeName;
 
 export interface ThemePreviewPalette {
   id: ThemeId;
@@ -35,115 +33,36 @@ export interface ThemePreviewPalette {
   warning: string;
   error: string;
   codeFg: string;
+  syntaxKeyword: string;
+  syntaxString: string;
+  syntaxComment: string;
+  syntaxNumber: string;
 }
 
-export const THEME_OPTIONS: ReadonlyArray<ThemePreviewPalette> = [
-  {
-    id: "default",
-    label: "default",
-    description: "Dark slate terminal palette",
-    bg: "#0f1117",
-    surface: "#161922",
-    border: "#2c3347",
-    text: "#e6edf3",
-    textMuted: "#8b949e",
-    accent: "#6ea8fe",
-    success: "#3fb950",
-    warning: "#d29922",
-    error: "#f85149",
-    codeFg: "#79c0ff",
+export const THEME_OPTIONS: ReadonlyArray<ThemePreviewPalette> = listThemes().map(
+  (entry) => {
+    const p = THEMES[entry.name];
+    return {
+      id: entry.name,
+      label: entry.name,
+      description: entry.description,
+      bg: p.bg,
+      surface: p.surface,
+      border: p.border,
+      text: p.text,
+      textMuted: p.textMuted,
+      accent: p.accent,
+      success: p.success,
+      warning: p.warning,
+      error: p.error,
+      codeFg: p.syntaxString,
+      syntaxKeyword: p.syntaxKeyword,
+      syntaxString: p.syntaxString,
+      syntaxComment: p.syntaxComment,
+      syntaxNumber: p.syntaxNumber,
+    };
   },
-  {
-    id: "light",
-    label: "light",
-    description: "Clean bright daylight palette",
-    bg: "#f6f8fa",
-    surface: "#ffffff",
-    border: "#d0d7de",
-    text: "#1f2328",
-    textMuted: "#57606a",
-    accent: "#0969da",
-    success: "#1a7f37",
-    warning: "#9a6700",
-    error: "#cf222e",
-    codeFg: "#0550ae",
-  },
-  {
-    id: "high-contrast",
-    label: "high-contrast",
-    description: "Maximum legibility and stark borders",
-    bg: "#000000",
-    surface: "#0a0a0a",
-    border: "#ffffff",
-    text: "#ffffff",
-    textMuted: "#d0d0d0",
-    accent: "#00e5ff",
-    success: "#00ff6a",
-    warning: "#ffd600",
-    error: "#ff4d4d",
-    codeFg: "#7df9ff",
-  },
-  {
-    id: "paper",
-    label: "paper",
-    description: "Warm editorial paper tones",
-    bg: "#f5efe6",
-    surface: "#fcf9f2",
-    border: "#cfc5b4",
-    text: "#2c241b",
-    textMuted: "#6c5f50",
-    accent: "#2d5a88",
-    success: "#2e6f40",
-    warning: "#9c6b16",
-    error: "#a63232",
-    codeFg: "#3b5998",
-  },
-  {
-    id: "dracula",
-    label: "dracula",
-    description: "Classic vibrant dark vampire theme",
-    bg: "#282a36",
-    surface: "#343746",
-    border: "#6272a4",
-    text: "#f8f8f2",
-    textMuted: "#9aa5ce",
-    accent: "#bd93f9",
-    success: "#50fa7b",
-    warning: "#f1fa8c",
-    error: "#ff5555",
-    codeFg: "#8be9fd",
-  },
-  {
-    id: "solarized-dark",
-    label: "solarized-dark",
-    description: "Balanced low-glare Ethan Schoonover dark",
-    bg: "#002b36",
-    surface: "#073642",
-    border: "#586e75",
-    text: "#eee8d5",
-    textMuted: "#93a1a1",
-    accent: "#268bd2",
-    success: "#859900",
-    warning: "#b58900",
-    error: "#dc322f",
-    codeFg: "#2aa198",
-  },
-  {
-    id: "monochrome",
-    label: "monochrome",
-    description: "Zero-hue grayscale contrast theme",
-    bg: "#121212",
-    surface: "#1e1e1e",
-    border: "#6e6e6e",
-    text: "#f0f0f0",
-    textMuted: "#9e9e9e",
-    accent: "#ffffff",
-    success: "#d8d8d8",
-    warning: "#b8b8b8",
-    error: "#ffffff",
-    codeFg: "#e0e0e0",
-  },
-];
+);
 
 export interface ThemePickerModalProps {
   visible: boolean;
@@ -154,8 +73,8 @@ export interface ThemePickerModalProps {
 }
 
 /**
- * Interactive theme picker with live preview pane.
- * Up/Down previews immediately, Enter applies, Esc restores initial theme and closes.
+ * Interactive theme picker with live preview pane derived directly from THEMES.
+ * Up/Down/j/k previews immediately, Enter applies, Esc restores initial theme and closes.
  */
 export const ThemePickerModal: Component<ThemePickerModalProps> = (props) => {
   const [initialTheme, setInitialTheme] = createSignal<ThemeId>(
@@ -182,14 +101,19 @@ export const ThemePickerModal: Component<ThemePickerModalProps> = (props) => {
     () => THEME_OPTIONS[clampedIndex()] ?? THEME_OPTIONS[0]!,
   );
 
-  const moveSelection = (delta: number) => {
-    const len = THEME_OPTIONS.length;
-    const nextIdx = (clampedIndex() + delta + len) % len;
-    setSelectedIndex(nextIdx);
-    const next = THEME_OPTIONS[nextIdx];
+  const selectIndex = (nextIdx: number) => {
+    const clamped = Math.min(Math.max(nextIdx, 0), THEME_OPTIONS.length - 1);
+    setSelectedIndex(clamped);
+    const next = THEME_OPTIONS[clamped];
     if (next) {
       props.onPreviewTheme?.(next.id);
     }
+  };
+
+  const moveSelection = (delta: number) => {
+    const len = THEME_OPTIONS.length;
+    const nextIdx = (clampedIndex() + delta + len) % len;
+    selectIndex(nextIdx);
   };
 
   const applySelected = () => {
@@ -210,14 +134,24 @@ export const ThemePickerModal: Component<ThemePickerModalProps> = (props) => {
       cancelAndRestore();
       return;
     }
-    if (event.name === "down") {
+    if (event.name === "down" || event.name === "j") {
       event.preventDefault?.();
       moveSelection(1);
       return;
     }
-    if (event.name === "up") {
+    if (event.name === "up" || event.name === "k") {
       event.preventDefault?.();
       moveSelection(-1);
+      return;
+    }
+    if (event.name === "home") {
+      event.preventDefault?.();
+      selectIndex(0);
+      return;
+    }
+    if (event.name === "end") {
+      event.preventDefault?.();
+      selectIndex(THEME_OPTIONS.length - 1);
       return;
     }
     if (event.name === "return" || event.name === "enter") {
@@ -235,7 +169,7 @@ export const ThemePickerModal: Component<ThemePickerModalProps> = (props) => {
       subtitle={`Previewing: ${previewTheme().label}`}
       width="84%"
       maxWidth={96}
-      height={18}
+      height={19}
       footerLeft="↑/↓ Preview · Enter Apply"
       footerRight="Esc Restore & Close"
       zIndex={110}
@@ -351,14 +285,29 @@ export const ThemePickerModal: Component<ThemePickerModalProps> = (props) => {
               </text>
             </box>
             <box
+              flexDirection="column"
               width="100%"
               minWidth={0}
               backgroundColor={previewTheme().bg}
               paddingX={1}
             >
-              <text fg={previewTheme().codeFg} wrapMode="none">
-                const authenticated = true;
+              <text fg={previewTheme().syntaxComment} wrapMode="none">
+                {"// Verify session token"}
               </text>
+              <box flexDirection="row" gap={1} width="100%" minWidth={0}>
+                <text fg={previewTheme().syntaxKeyword} wrapMode="none">
+                  const
+                </text>
+                <text fg={previewTheme().text} wrapMode="none">
+                  retries =
+                </text>
+                <text fg={previewTheme().syntaxNumber} wrapMode="none">
+                  3
+                </text>
+                <text fg={previewTheme().syntaxString} wrapMode="none">
+                  {"\"ok\""}
+                </text>
+              </box>
             </box>
           </box>
         </box>
