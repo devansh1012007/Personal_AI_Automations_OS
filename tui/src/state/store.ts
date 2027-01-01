@@ -5,7 +5,9 @@ import type {
   ConnectionStatus,
   ControlPlaneStatus,
   DashboardTaskEntry,
+  DiffScope,
   ExecutionState,
+  GitDiffSnapshot,
   LedgerEventFrame,
   LedgerEventView,
   TranscriptMessage,
@@ -44,6 +46,11 @@ export interface ControlPlaneState {
   executionState: ExecutionState;
   executionDetail: string;
   lastFailedPrompt: string | null;
+  diffSnapshot: GitDiffSnapshot | null;
+  diffScope: DiffScope;
+  diffLoading: boolean;
+  diffError: string | null;
+  reviewedDiffPaths: string[];
 }
 
 const DEFAULT_STATUS: ControlPlaneStatus = {
@@ -96,6 +103,11 @@ function createDefaultState(): ControlPlaneState {
     executionState: "ready",
     executionDetail: "",
     lastFailedPrompt: null,
+    diffSnapshot: null,
+    diffScope: "all",
+    diffLoading: false,
+    diffError: null,
+    reviewedDiffPaths: [],
   };
 }
 
@@ -443,6 +455,34 @@ export function createControlPlaneStore(
     });
   }
 
+  function openDiffView(): void {
+    setState("viewTier", "diff");
+    setState("sessionTitle", "Diff Review");
+    setState("status", "active_agent", "Diff Reviewer");
+  }
+
+  function setDiffSnapshot(snapshot: GitDiffSnapshot | null): void {
+    setState("diffSnapshot", snapshot);
+  }
+
+  function setDiffScope(scope: DiffScope): void {
+    setState("diffScope", scope);
+  }
+
+  function setDiffLoading(loading: boolean): void {
+    setState("diffLoading", loading);
+  }
+
+  function setDiffError(error: string | null): void {
+    setState("diffError", error);
+  }
+
+  function toggleReviewedDiffPath(path: string): void {
+    setState("reviewedDiffPaths", (prev) =>
+      prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path],
+    );
+  }
+
   return {
     state,
     setState,
@@ -463,5 +503,11 @@ export function createControlPlaneStore(
     setLastFailedPrompt,
     appendMessageDelta,
     finalizeStreamingMessage,
+    openDiffView,
+    setDiffSnapshot,
+    setDiffScope,
+    setDiffLoading,
+    setDiffError,
+    toggleReviewedDiffPath,
   };
 }

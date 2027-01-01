@@ -1,10 +1,21 @@
+export type {
+  DiffScope,
+  DiffFilterTab,
+  DiffViewMode,
+  DiffHunkLine,
+  DiffHunk,
+  DiffFileEntry,
+  GitDiffSnapshot,
+  GitRevertFileResponse,
+} from "../utils/diff_format";
+
 export type ConnectionStatus =
   | "connecting"
   | "connected"
   | "reconnecting"
   | "disconnected";
 
-export type ViewTier = "news_ai" | "dashboard" | "task" | "sub_agent";
+export type ViewTier = "news_ai" | "dashboard" | "task" | "sub_agent" | "diff";
 
 export type ActiveModal =
   | "none"

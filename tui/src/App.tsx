@@ -19,6 +19,7 @@ import {
 import type { ControlPlaneClient } from "./bridge/client";
 import type {
   DashboardTaskEntry,
+  DiffScope,
   LedgerEventView,
   PlanStepItem,
   ProvidersCatalogResponse,
@@ -57,6 +58,7 @@ import { NewsAiView } from "./views/NewsAiView";
 import { DashboardView } from "./views/DashboardView";
 import { TaskPlannerView } from "./views/TaskPlannerView";
 import { SubAgentView } from "./views/SubAgentView";
+import { DiffViewerView } from "./views/DiffViewerView";
 
 export interface AppProps {
   initialState?: Partial<ControlPlaneState>;
@@ -508,6 +510,8 @@ export const App: Component<AppProps> = (props) => {
   let providersReqId = 0;
   let settingsReqId = 0;
   let statusReqId = 0;
+  let diffReqId = 0;
+  let diffBaseBranch: string | undefined = undefined;
   let pendingSessionPromise: Promise<string> | null = null;
   let activeTurnAbortController: AbortController | null = null;
   let activeStreamingMsgId: string | null = null;
@@ -559,6 +563,7 @@ export const App: Component<AppProps> = (props) => {
     providersReqId += 1;
     settingsReqId += 1;
     statusReqId += 1;
+    diffReqId += 1;
     if (activeTurnAbortController) {
       activeTurnAbortController.abort();
       activeTurnAbortController = null;
@@ -720,6 +725,51 @@ export const App: Component<AppProps> = (props) => {
         setSettingsLoading(false);
       }
     }
+  };
+
+  const refreshDiff = async (scope?: DiffScope, baseBranch?: string) => {
+    const targetScope = scope ?? state.diffScope;
+    const targetBaseBranch = baseBranch !== undefined ? baseBranch : diffBaseBranch;
+    if (scope !== undefined) {
+      store.setDiffScope(scope);
+    }
+    if (baseBranch !== undefined) {
+      diffBaseBranch = baseBranch || undefined;
+    }
+    if (!props.client) {
+      store.setDiffError("Offline mode: control plane not connected");
+      return;
+    }
+    const reqId = ++diffReqId;
+    store.setDiffLoading(true);
+    store.setDiffError(null);
+    try {
+      const snap = await props.client.getGitDiff(targetScope, targetBaseBranch);
+      if (reqId !== diffReqId) return;
+      store.setDiffSnapshot(snap);
+    } catch (err) {
+      if (reqId !== diffReqId) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      store.setDiffError(msg);
+      setState("statusMessage", `Failed to load diff: ${msg}`);
+    } finally {
+      if (reqId === diffReqId) {
+        store.setDiffLoading(false);
+      }
+    }
+  };
+
+  const handleRevertDiffFile = async (path: string) => {
+    if (!props.client) {
+      setState("statusMessage", "Offline mode: cannot revert file");
+      throw new Error("Offline mode: cannot revert file");
+    }
+    const res = await props.client.revertGitFile(path);
+    setState(
+      "statusMessage",
+      res.message || (res.reverted ? `Reverted ${path}` : `Could not revert ${path}`),
+    );
+    await refreshDiff();
   };
 
   const handleSelectModel = async (
@@ -1157,6 +1207,29 @@ export const App: Component<AppProps> = (props) => {
         setState("sessionTitle", "News AI");
         setState("statusMessage", "Switched to News AI");
         return;
+      case "/diff": {
+        const validScopes: readonly DiffScope[] = [
+          "all",
+          "unstaged",
+          "staged",
+          "last_turn",
+        ];
+        const rawFirst = args[0]?.trim() ?? "";
+        const rawFirstLower = rawFirst.toLowerCase();
+        let scope: DiffScope | undefined;
+        let baseBranch: string | undefined;
+        if (validScopes.includes(rawFirstLower as DiffScope)) {
+          scope = rawFirstLower as DiffScope;
+          baseBranch = args[1]?.trim() || undefined;
+        } else if (rawFirst) {
+          scope = "all";
+          baseBranch = rawFirst;
+        }
+        store.openDiffView();
+        setState("statusMessage", "Opened Diff Review");
+        void refreshDiff(scope, baseBranch);
+        return;
+      }
       case "/model":
         store.setActiveModal("model");
         setState("statusMessage", "Model selector opened");
@@ -1773,6 +1846,33 @@ export const App: Component<AppProps> = (props) => {
                 }
                 scrollBoxRef={(el) => {
                   scrollBoxEl = el;
+                }}
+              />
+            </Match>
+            <Match when={state.viewTier === "diff"}>
+              <DiffViewerView
+                snapshot={state.diffSnapshot}
+                loading={state.diffLoading}
+                error={state.diffError}
+                activeScope={state.diffScope}
+                reviewedPaths={new Set(state.reviewedDiffPaths)}
+                width={dimensions().width - (showSidebar() ? sidebarWidth() : 0)}
+                onChangeScope={(scope) => {
+                  store.setDiffScope(scope);
+                  void refreshDiff(scope);
+                }}
+                onRefresh={() => void refreshDiff()}
+                onToggleReviewed={(path) => store.toggleReviewedDiffPath(path)}
+                onRevertFile={handleRevertDiffFile}
+                onCopyText={(text, label) => {
+                  copyToClipboardOsc52(text);
+                  setState("statusMessage", `Copied ${label} (OSC-52)`);
+                }}
+                onBack={() => {
+                  store.setViewTier("news_ai");
+                  setState("status", "active_agent", "News AI");
+                  setState("sessionTitle", "News AI");
+                  setState("statusMessage", "Switched to News AI");
                 }}
               />
             </Match>
