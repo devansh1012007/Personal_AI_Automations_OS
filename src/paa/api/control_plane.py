@@ -61,6 +61,7 @@ from paa.api.settings_bridge import (
     SettingsPatchPreviewResponse,
     SettingsSchemaResponse,
     apply_settings_patch,
+    build_patched_settings,
     get_settings_schema,
     preview_settings_patch,
     reset_setting_key,
@@ -352,27 +353,10 @@ def _refresh_runtime_settings(runtime: Any) -> None:
     """Reload ``runtime.settings`` from environment/dotenv after a persisted mutation."""
     from paa.config import get_settings
 
-    with contextlib.suppress(Exception):
+    try:
         runtime.settings = get_settings()
-
-
-def _apply_in_memory_settings(runtime: Any, updates: dict[str, Any]) -> None:
-    """Validate and apply dotted setting updates onto ``runtime.settings`` in memory."""
-    current = runtime.settings
-    data = current.model_dump(exclude_unset=True)
-    for dotted_key, value in updates.items():
-        parts = dotted_key.split(".")
-        cursor: dict[str, Any] = data
-        for part in parts[:-1]:
-            nested = cursor.get(part)
-            if not isinstance(nested, dict):
-                nested = {}
-                cursor[part] = nested
-            cursor = nested
-        cursor[parts[-1]] = value
-    updated = type(current).model_validate(data)
-    with contextlib.suppress(Exception):
-        runtime.settings = updated
+    except Exception as exc:
+        log.warning("control_plane.settings_refresh_failed", error=redact(str(exc)))
 
 
 def _build_chat_service(runtime: Any) -> ChatService:
@@ -695,7 +679,7 @@ def create_control_plane_router(
             log.warning("control_plane.skills_registry_unavailable", error=redact(str(exc)))
 
         repo_root = _resolve_repo_root(runtime)
-        for entry in _discover_workspace_skills(repo_root):
+        for entry in await asyncio.to_thread(_discover_workspace_skills, repo_root):
             by_name.setdefault(entry.name, entry)
 
         return SkillsCatalogResponse(skills=sorted(by_name.values(), key=lambda s: s.name))
@@ -710,7 +694,7 @@ def create_control_plane_router(
     )
     async def settings_schema() -> SettingsSchemaResponse:
         runtime = app_state_getter()
-        return get_settings_schema(settings=runtime.settings)
+        return await asyncio.to_thread(get_settings_schema, settings=runtime.settings)
 
     @router.post(
         "/settings/preview",
@@ -729,22 +713,13 @@ def create_control_plane_router(
     async def settings_apply(body: SettingsPatchRequest) -> SettingsPatchApplyResponse:
         runtime = app_state_getter()
         if not body.persist:
-            preview = preview_settings_patch(body.updates, settings=runtime.settings)
-            if not preview.valid:
-                return SettingsPatchApplyResponse(
-                    applied=[],
-                    persisted=False,
-                    requires_restart=[],
-                    errors=preview.errors,
-                )
-            if body.updates:
-                _apply_in_memory_settings(runtime, body.updates)
-            return SettingsPatchApplyResponse(
-                applied=[diff.name for diff in preview.diffs],
-                persisted=False,
-                requires_restart=preview.requires_restart,
-                errors={},
-            )
+            patched, response = build_patched_settings(body.updates, settings=runtime.settings)
+            if not response.errors and response.applied:
+                try:
+                    runtime.settings = patched
+                except Exception as exc:
+                    log.warning("control_plane.settings_apply_failed", error=redact(str(exc)))
+            return response
         result = apply_settings_patch(body.updates, persist=True)
         if not result.errors and result.persisted:
             _refresh_runtime_settings(runtime)
@@ -775,7 +750,11 @@ def create_control_plane_router(
     )
     async def providers_catalog(probe_local: bool = False) -> ProvidersCatalogResponse:
         runtime = app_state_getter()
-        return list_providers_and_models(settings=runtime.settings, probe_local=probe_local)
+        return await asyncio.to_thread(
+            list_providers_and_models,
+            settings=runtime.settings,
+            probe_local=probe_local,
+        )
 
     @router.post(
         "/providers",

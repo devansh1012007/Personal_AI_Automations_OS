@@ -18,6 +18,7 @@ import re
 import stat
 import tempfile
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
@@ -156,6 +157,7 @@ def _target_env_path(env_path: Path | None) -> Path:
     return env_path if env_path is not None else (Path.cwd() / ".env")
 
 
+@lru_cache(maxsize=1)
 def _canonical_builtin_specs() -> dict[str, ProviderSpec]:
     specs: dict[str, ProviderSpec] = {}
     for spec in KNOWN_PROVIDERS.values():
