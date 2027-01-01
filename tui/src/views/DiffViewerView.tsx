@@ -7,14 +7,17 @@ import {
   createSignal,
   type Component,
 } from "solid-js";
-import type { InputRenderable } from "@opentui/core";
+import type { InputRenderable, ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard } from "@opentui/solid";
 import { THEME } from "../theme/palette";
 import {
   buildSplitRows,
   classifySyntaxTint,
+  computeHunkLineOffsets,
+  computeWordDiffSpans,
   filterDiffFiles,
   formatHunkForCopy,
+  formatStageBadge,
   formatVisibleWhitespace,
   summarizeDiffChanges,
   type DiffFileEntry,
@@ -34,6 +37,9 @@ export interface DiffViewerViewProps {
   activeScope: DiffScope;
   reviewedPaths: ReadonlySet<string>;
   width?: number;
+  focused?: boolean;
+  stale?: boolean;
+  verificationStatus?: "verified" | "agent_finished" | "unverified";
   onChangeScope: (scope: DiffScope) => void;
   onRefresh: () => void;
   onToggleReviewed: (path: string) => void;
@@ -49,10 +55,6 @@ const FILTER_TABS: ReadonlyArray<{ id: DiffFilterTab; label: string }> = [
   { id: "unreviewed", label: "Unreviewed" },
   { id: "last_turn", label: "Last Turn" },
 ];
-
-const ADD_LINE_BG = "#162b20";
-const DEL_LINE_BG = "#2f191d";
-const HUNK_HEADER_BG = "#1c2436";
 
 function normalizeStatusBadge(file: DiffFileEntry): {
   code: string;
@@ -83,29 +85,29 @@ function formatLineNumber(num: number | null): string {
 
 function syntaxTintColor(tint: SyntaxTint, kind: DiffHunkLine["kind"]): string {
   if (kind === "meta" || tint === "comment") {
-    return THEME.textMuted;
+    return THEME.syntaxComment;
   }
   if (tint === "string") {
-    return kind === "del" ? "#f2a29e" : "#a5d6ff";
+    return kind === "del" ? THEME.error : THEME.syntaxString;
   }
   if (tint === "keyword") {
-    return kind === "add" ? "#7ee787" : kind === "del" ? "#ff9492" : "#d2a8ff";
+    return kind === "add" ? THEME.success : kind === "del" ? THEME.error : THEME.syntaxKeyword;
   }
   if (kind === "add") {
-    return "#b4f1be";
+    return THEME.success;
   }
   if (kind === "del") {
-    return "#ffc1bf";
+    return THEME.error;
   }
   return THEME.text;
 }
 
 function lineBackground(kind: DiffHunkLine["kind"] | null): string {
   if (kind === "add") {
-    return ADD_LINE_BG;
+    return THEME.diffAddBg;
   }
   if (kind === "del") {
-    return DEL_LINE_BG;
+    return THEME.diffDelBg;
   }
   return "transparent";
 }
@@ -138,8 +140,16 @@ function renderSafeCode(content: string, showWhitespace: boolean): string {
   return formatVisibleWhitespace(clean, showWhitespace);
 }
 
+function formatSnapshotTime(iso?: string): string {
+  if (!iso) return "";
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return "";
+  return parsed.toTimeString().slice(0, 8);
+}
+
 export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
   let searchInputRef: InputRenderable | undefined;
+  let diffScrollRef: ScrollBoxRenderable | undefined;
 
   const [activeTab, setActiveTab] = createSignal<DiffFilterTab>(props.activeScope);
   const [searchQuery, setSearchQuery] = createSignal("");
@@ -201,6 +211,25 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
   });
 
   const isCompact = createMemo(() => (props.width ?? 120) < 100);
+  const effectiveViewMode = createMemo<DiffViewMode>(() =>
+    isCompact() ? "unified" : viewMode(),
+  );
+  const splitCoerced = createMemo(() => isCompact() && viewMode() === "split");
+
+  const hunkOffsets = createMemo(() => {
+    const file = selectedFile();
+    if (!file || file.hunks.length === 0) return [];
+    return computeHunkLineOffsets(file.hunks, effectiveViewMode());
+  });
+
+  // Scroll the diff pane to the active hunk whenever hunk index or file changes
+  createEffect(() => {
+    const idx = clampedHunkIndex();
+    const offsets = hunkOffsets();
+    const targetRow = offsets[idx] ?? 0;
+    diffScrollRef?.scrollTo?.(targetRow);
+  });
+
   const allReviewed = createMemo(
     () => summary().totalFiles > 0 && summary().reviewedCount >= summary().totalFiles,
   );
@@ -223,6 +252,12 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
       formatHunkForCopy(hunk),
       `hunk ${clampedHunkIndex() + 1}/${hunkCount()} of ${stripSingleLineControls(file.path)}`,
     );
+  };
+
+  const handleCopyFilePath = () => {
+    const file = selectedFile();
+    if (!file || !props.onCopyText) return;
+    props.onCopyText(file.path, `path ${stripSingleLineControls(file.path)}`);
   };
 
   const handleConfirmRevert = async () => {
@@ -264,6 +299,8 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
   };
 
   useKeyboard((event) => {
+    if (props.focused === false) return;
+
     if (event.name === "escape") {
       event.preventDefault?.();
       if (confirmRevertPath() !== null) {
@@ -332,6 +369,15 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
       }
       return;
     }
+    if (event.name === "c" && !event.ctrl && !event.meta) {
+      event.preventDefault?.();
+      if (event.shift || event.sequence === "C") {
+        handleCopyFilePath();
+      } else {
+        handleCopyActiveHunk();
+      }
+      return;
+    }
     if (event.name === "x") {
       if (selectedFile()) {
         event.preventDefault?.();
@@ -360,6 +406,8 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
     }
     return branch;
   });
+
+  const snapshotTime = createMemo(() => formatSnapshotTime(props.snapshot?.generated_at));
 
   return (
     <box
@@ -394,6 +442,11 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
           <text fg={THEME.textMuted} wrapMode="none">
             {branchLabel()}
           </text>
+          <Show when={snapshotTime().length > 0}>
+            <text fg={THEME.textMuted} wrapMode="none">
+              @{snapshotTime()}
+            </text>
+          </Show>
           <box backgroundColor={THEME.surfaceAlt} paddingX={1} flexShrink={0}>
             <text fg={THEME.text} wrapMode="none">
               {summary().totalFiles} files ·{" "}
@@ -414,18 +467,22 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
 
         <box flexDirection="row" alignItems="center" gap={1} flexShrink={0}>
           <box
-            backgroundColor={viewMode() === "unified" ? THEME.badgeModel : THEME.surfaceAlt}
+            backgroundColor={effectiveViewMode() === "unified" ? THEME.badgeModel : THEME.surfaceAlt}
             paddingX={1}
             onMouseDown={() => setViewMode("unified")}
           >
-            <text fg={viewMode() === "unified" ? THEME.text : THEME.textMuted}>[UNIFIED]</text>
+            <text fg={effectiveViewMode() === "unified" ? THEME.text : THEME.textMuted}>
+              [UNIFIED]
+            </text>
           </box>
           <box
-            backgroundColor={viewMode() === "split" ? THEME.badgeModel : THEME.surfaceAlt}
+            backgroundColor={effectiveViewMode() === "split" ? THEME.badgeModel : THEME.surfaceAlt}
             paddingX={1}
             onMouseDown={() => setViewMode("split")}
           >
-            <text fg={viewMode() === "split" ? THEME.text : THEME.textMuted}>[SPLIT]</text>
+            <text fg={effectiveViewMode() === "split" ? THEME.text : THEME.textMuted}>
+              {splitCoerced() ? "[SPLIT <100c]" : "[SPLIT]"}
+            </text>
           </box>
           <box
             backgroundColor={THEME.surfaceAlt}
@@ -443,6 +500,33 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
           </box>
         </box>
       </box>
+
+      {/* Stale snapshot banner */}
+      <Show when={props.stale}>
+        <box
+          flexDirection="row"
+          justifyContent="space-between"
+          alignItems="center"
+          width="100%"
+          backgroundColor={THEME.badgePerm}
+          border={["bottom"]}
+          borderStyle="single"
+          borderColor={THEME.warning}
+          paddingX={1}
+          flexShrink={0}
+        >
+          <text fg={THEME.warning} wrapMode="none">
+            [STALE] Workspace files changed since snapshot — press r to refresh.
+          </text>
+          <box
+            backgroundColor={THEME.surfaceAlt}
+            paddingX={1}
+            onMouseDown={() => props.onRefresh()}
+          >
+            <text fg={THEME.accent}>[Refresh (r)]</text>
+          </box>
+        </box>
+      </Show>
 
       {/* Filter & search bar */}
       <box
@@ -501,7 +585,7 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
             flexGrow={1}
             minWidth={0}
             value={searchQuery()}
-            placeholder="Filter changed files..."
+            placeholder="Filter path, ext:ts, status:M..."
             backgroundColor={THEME.surfaceAlt}
             textColor={THEME.text}
             focusedBackgroundColor={THEME.surfaceAlt}
@@ -537,7 +621,7 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
         {(err) => (
           <box
             width="100%"
-            backgroundColor={DEL_LINE_BG}
+            backgroundColor={THEME.diffDelBg}
             border={["bottom"]}
             borderStyle="single"
             borderColor={THEME.error}
@@ -607,6 +691,7 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
                   const selected = () => isFileSelected(idx());
                   const reviewed = () => props.reviewedPaths.has(file.path);
                   const badge = () => normalizeStatusBadge(file);
+                  const stageBadge = () => formatStageBadge(file);
                   return (
                     <box
                       flexDirection="row"
@@ -631,6 +716,9 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
                         <text fg={badge().color}>
                           <strong>{badge().code}</strong>
                         </text>
+                        <Show when={stageBadge().length > 0}>
+                          <text fg={THEME.textMuted}>{stageBadge()}</text>
+                        </Show>
                         <text
                           fg={selected() ? THEME.text : THEME.textMuted}
                           wrapMode="none"
@@ -684,6 +772,7 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
           >
             {(file) => {
               const badge = createMemo(() => normalizeStatusBadge(file()));
+              const stageBadge = createMemo(() => formatStageBadge(file()));
               const isReviewed = createMemo(() => props.reviewedPaths.has(file().path));
 
               return (
@@ -709,6 +798,11 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
                           <strong>{badge().label}</strong>
                         </text>
                       </box>
+                      <Show when={stageBadge().length > 0}>
+                        <box backgroundColor={THEME.surfaceAlt} paddingX={1} flexShrink={0}>
+                          <text fg={THEME.textMuted}>{stageBadge()}</text>
+                        </box>
+                      </Show>
                       <text fg={THEME.text} wrapMode="none">
                         <strong>{stripSingleLineControls(file().path)}</strong>
                       </text>
@@ -735,7 +829,16 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
                           paddingX={1}
                           onMouseDown={handleCopyActiveHunk}
                         >
-                          <text fg={THEME.accent}>[Copy Hunk]</text>
+                          <text fg={THEME.accent}>[Copy Hunk (c)]</text>
+                        </box>
+                      </Show>
+                      <Show when={props.onCopyText}>
+                        <box
+                          backgroundColor={THEME.surfaceAlt}
+                          paddingX={1}
+                          onMouseDown={handleCopyFilePath}
+                        >
+                          <text fg={THEME.textMuted}>[Path (C)]</text>
                         </box>
                       </Show>
                       <box
@@ -748,7 +851,7 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
                         </text>
                       </box>
                       <box
-                        backgroundColor={DEL_LINE_BG}
+                        backgroundColor={THEME.diffDelBg}
                         paddingX={1}
                         onMouseDown={openRevertConfirm}
                       >
@@ -763,7 +866,7 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
                       flexDirection="column"
                       width="100%"
                       minWidth={0}
-                      backgroundColor={DEL_LINE_BG}
+                      backgroundColor={THEME.diffDelBg}
                       border={["bottom"]}
                       borderStyle="single"
                       borderColor={THEME.error}
@@ -816,6 +919,9 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
 
                   {/* Scrollable diff hunks */}
                   <scrollbox
+                    ref={(el) => {
+                      diffScrollRef = el;
+                    }}
                     flexGrow={1}
                     width="100%"
                     scrollY={true}
@@ -846,7 +952,7 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
                             {(hunk, hIdx) => {
                               const isActiveHunk = () => hIdx() === clampedHunkIndex();
                               const splitRows = createMemo(() =>
-                                viewMode() === "split" ? buildSplitRows(hunk) : [],
+                                effectiveViewMode() === "split" ? buildSplitRows(hunk) : [],
                               );
 
                               return (
@@ -857,7 +963,7 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
                                     justifyContent="space-between"
                                     width="100%"
                                     minWidth={0}
-                                    backgroundColor={HUNK_HEADER_BG}
+                                    backgroundColor={THEME.diffHunkBg}
                                     border={isActiveHunk() ? ["left"] : undefined}
                                     borderColor={isActiveHunk() ? THEME.borderFocus : undefined}
                                     paddingX={1}
@@ -872,7 +978,7 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
                                   </box>
 
                                   {/* Unified mode */}
-                                  <Show when={viewMode() === "unified"}>
+                                  <Show when={effectiveViewMode() === "unified"}>
                                     <For each={hunk.lines}>
                                       {(line) => {
                                         const tint = classifySyntaxTint(line.text);
@@ -914,106 +1020,146 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
                                   </Show>
 
                                   {/* Split mode */}
-                                  <Show when={viewMode() === "split"}>
+                                  <Show when={effectiveViewMode() === "split"}>
                                     <For each={splitRows()}>
-                                      {(row) => (
-                                        <box flexDirection="row" width="100%" minWidth={0}>
-                                          {/* Left (old) column */}
-                                          <box
-                                            flexDirection="row"
-                                            flexBasis="50%"
-                                            flexGrow={1}
-                                            minWidth={0}
-                                            backgroundColor={lineBackground(row.left?.kind ?? null)}
-                                            border={["right"]}
-                                            borderStyle="single"
-                                            borderColor={THEME.border}
-                                            paddingX={1}
-                                            gap={1}
-                                          >
-                                            <text fg={THEME.textMuted} flexShrink={0} wrapMode="none">
-                                              {formatLineNumber(row.left?.old_line ?? null)}
-                                            </text>
-                                            <Show
-                                              when={row.left}
-                                              fallback={<text fg={THEME.textMuted}> </text>}
-                                            >
-                                              {(leftLine) => (
-                                                <>
-                                                  <text
-                                                    fg={linePrefixColor(leftLine().kind)}
-                                                    flexShrink={0}
-                                                    wrapMode="none"
-                                                  >
-                                                    {linePrefixChar(leftLine().kind)}
-                                                  </text>
-                                                  <text
-                                                    fg={syntaxTintColor(
-                                                      classifySyntaxTint(leftLine().text),
-                                                      leftLine().kind,
-                                                    )}
-                                                    selectable={true}
-                                                    wrapMode="none"
-                                                    flexGrow={1}
-                                                    minWidth={0}
-                                                  >
-                                                    {renderSafeCode(
-                                                      leftLine().text,
-                                                      showWhitespace(),
-                                                    )}
-                                                  </text>
-                                                </>
-                                              )}
-                                            </Show>
-                                          </box>
+                                      {(row) => {
+                                        const pairedWordDiff =
+                                          row.left?.kind === "del" && row.right?.kind === "add"
+                                            ? computeWordDiffSpans(
+                                                renderSafeCode(row.left.text, showWhitespace()),
+                                                renderSafeCode(row.right.text, showWhitespace()),
+                                              )
+                                            : null;
 
-                                          {/* Right (new) column */}
-                                          <box
-                                            flexDirection="row"
-                                            flexBasis="50%"
-                                            flexGrow={1}
-                                            minWidth={0}
-                                            backgroundColor={lineBackground(row.right?.kind ?? null)}
-                                            paddingX={1}
-                                            gap={1}
-                                          >
-                                            <text fg={THEME.textMuted} flexShrink={0} wrapMode="none">
-                                              {formatLineNumber(row.right?.new_line ?? null)}
-                                            </text>
-                                            <Show
-                                              when={row.right}
-                                              fallback={<text fg={THEME.textMuted}> </text>}
+                                        return (
+                                          <box flexDirection="row" width="100%" minWidth={0}>
+                                            {/* Left (old) column */}
+                                            <box
+                                              flexDirection="row"
+                                              flexBasis="50%"
+                                              flexGrow={1}
+                                              minWidth={0}
+                                              backgroundColor={lineBackground(row.left?.kind ?? null)}
+                                              border={["right"]}
+                                              borderStyle="single"
+                                              borderColor={THEME.border}
+                                              paddingX={1}
+                                              gap={1}
                                             >
-                                              {(rightLine) => (
-                                                <>
-                                                  <text
-                                                    fg={linePrefixColor(rightLine().kind)}
-                                                    flexShrink={0}
-                                                    wrapMode="none"
-                                                  >
-                                                    {linePrefixChar(rightLine().kind)}
-                                                  </text>
-                                                  <text
-                                                    fg={syntaxTintColor(
-                                                      classifySyntaxTint(rightLine().text),
-                                                      rightLine().kind,
-                                                    )}
-                                                    selectable={true}
-                                                    wrapMode="none"
-                                                    flexGrow={1}
-                                                    minWidth={0}
-                                                  >
-                                                    {renderSafeCode(
-                                                      rightLine().text,
-                                                      showWhitespace(),
-                                                    )}
-                                                  </text>
-                                                </>
-                                              )}
-                                            </Show>
+                                              <text fg={THEME.textMuted} flexShrink={0} wrapMode="none">
+                                                {formatLineNumber(row.left?.old_line ?? null)}
+                                              </text>
+                                              <Show
+                                                when={row.left}
+                                                fallback={<text fg={THEME.textMuted}> </text>}
+                                              >
+                                                {(leftLine) => (
+                                                  <>
+                                                    <text
+                                                      fg={linePrefixColor(leftLine().kind)}
+                                                      flexShrink={0}
+                                                      wrapMode="none"
+                                                    >
+                                                      {linePrefixChar(leftLine().kind)}
+                                                    </text>
+                                                    <text
+                                                      fg={syntaxTintColor(
+                                                        classifySyntaxTint(leftLine().text),
+                                                        leftLine().kind,
+                                                      )}
+                                                      selectable={true}
+                                                      wrapMode="none"
+                                                      flexGrow={1}
+                                                      minWidth={0}
+                                                    >
+                                                      <Show
+                                                        when={pairedWordDiff}
+                                                        fallback={renderSafeCode(
+                                                          leftLine().text,
+                                                          showWhitespace(),
+                                                        )}
+                                                      >
+                                                        {(wd) => (
+                                                          <For each={wd().oldSpans}>
+                                                            {(span) =>
+                                                              span.changed ? (
+                                                                <strong>{span.text}</strong>
+                                                              ) : (
+                                                                <span>{span.text}</span>
+                                                              )
+                                                            }
+                                                          </For>
+                                                        )}
+                                                      </Show>
+                                                    </text>
+                                                  </>
+                                                )}
+                                              </Show>
+                                            </box>
+
+                                            {/* Right (new) column */}
+                                            <box
+                                              flexDirection="row"
+                                              flexBasis="50%"
+                                              flexGrow={1}
+                                              minWidth={0}
+                                              backgroundColor={lineBackground(row.right?.kind ?? null)}
+                                              paddingX={1}
+                                              gap={1}
+                                            >
+                                              <text fg={THEME.textMuted} flexShrink={0} wrapMode="none">
+                                                {formatLineNumber(row.right?.new_line ?? null)}
+                                              </text>
+                                              <Show
+                                                when={row.right}
+                                                fallback={<text fg={THEME.textMuted}> </text>}
+                                              >
+                                                {(rightLine) => (
+                                                  <>
+                                                    <text
+                                                      fg={linePrefixColor(rightLine().kind)}
+                                                      flexShrink={0}
+                                                      wrapMode="none"
+                                                    >
+                                                      {linePrefixChar(rightLine().kind)}
+                                                    </text>
+                                                    <text
+                                                      fg={syntaxTintColor(
+                                                        classifySyntaxTint(rightLine().text),
+                                                        rightLine().kind,
+                                                      )}
+                                                      selectable={true}
+                                                      wrapMode="none"
+                                                      flexGrow={1}
+                                                      minWidth={0}
+                                                    >
+                                                      <Show
+                                                        when={pairedWordDiff}
+                                                        fallback={renderSafeCode(
+                                                          rightLine().text,
+                                                          showWhitespace(),
+                                                        )}
+                                                      >
+                                                        {(wd) => (
+                                                          <For each={wd().newSpans}>
+                                                            {(span) =>
+                                                              span.changed ? (
+                                                                <strong>{span.text}</strong>
+                                                              ) : (
+                                                                <span>{span.text}</span>
+                                                              )
+                                                            }
+                                                          </For>
+                                                        )}
+                                                      </Show>
+                                                    </text>
+                                                  </>
+                                                )}
+                                              </Show>
+                                            </box>
                                           </box>
-                                        </box>
-                                      )}
+                                        );
+                                      }}
                                     </For>
                                   </Show>
                                 </box>
@@ -1066,11 +1212,33 @@ export const DiffViewerView: Component<DiffViewerViewProps> = (props) => {
               {allReviewed() ? "ALL REVIEWED" : "PENDING REVIEW"}
             </text>
           </box>
+          <Show when={props.verificationStatus}>
+            {(status) => (
+              <box
+                backgroundColor={
+                  status() === "verified" ? THEME.badgeAgent : THEME.surfaceAlt
+                }
+                paddingX={1}
+                flexShrink={0}
+              >
+                <text
+                  fg={status() === "verified" ? THEME.success : THEME.textMuted}
+                  wrapMode="none"
+                >
+                  {status() === "verified"
+                    ? "VERIFIED"
+                    : status() === "agent_finished"
+                      ? "AGENT FINISHED"
+                      : "UNVERIFIED"}
+                </text>
+              </box>
+            )}
+          </Show>
         </box>
 
         <Show when={!isCompact()}>
           <text fg={THEME.textMuted} wrapMode="none">
-            ↑/↓ file · n/p hunk · v split · w ws · m review · x revert · r refresh · Esc back
+            ↑/↓ file · n/p hunk · v split · w ws · c/C copy · m review · x revert · r refresh · Esc back
           </text>
         </Show>
       </box>
