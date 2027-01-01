@@ -130,7 +130,18 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
   const [selectedIndex, setSelectedIndex] = createSignal(0);
   const [dismissedTriggerKey, setDismissedTriggerKey] = createSignal<string | null>(null);
   const [localVimMode, setLocalVimMode] = createSignal<VimMode>(engine.vimMode);
-  const [stashCount, setStashCount] = createSignal(engine.getStashes().length);
+  const [stashCount, setStashCount] = createSignal(engine.stashCount);
+
+  const normalizedFiles = createMemo(() =>
+    (props.workspaceFiles ?? []).map((path) => ({ path, lower: path.toLowerCase() })),
+  );
+  const normalizedSkills = createMemo(() =>
+    (props.skillsCatalog ?? []).map((skill) => ({
+      skill,
+      nameLower: skill.name.toLowerCase(),
+      descLower: (skill.description ?? "").toLowerCase(),
+    })),
+  );
 
   const effectiveVimMode = createMemo<VimMode>(() => props.vimMode ?? localVimMode());
 
@@ -184,36 +195,39 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
     }
 
     if (t.kind === "file") {
-      const files = props.workspaceFiles ?? [];
-      return files
-        .filter((f) => !q || f.toLowerCase().includes(q))
-        .slice(0, 20)
-        .map((filePath) => ({
-          id: `file:${filePath}`,
-          label: `@${filePath}`,
-          insertText: `@${filePath}`,
-          detail: "workspace file",
-          badge: "file",
-        }));
+      const files = normalizedFiles();
+      const matches: AutocompleteItem[] = [];
+      for (let i = 0; i < files.length && matches.length < 20; i++) {
+        const entry = files[i]!;
+        if (!q || entry.lower.includes(q)) {
+          matches.push({
+            id: `file:${entry.path}`,
+            label: `@${entry.path}`,
+            insertText: `@${entry.path}`,
+            detail: "workspace file",
+            badge: "file",
+          });
+        }
+      }
+      return matches;
     }
 
     if (t.kind === "skill") {
-      const skills = props.skillsCatalog ?? [];
-      return skills
-        .filter(
-          (s) =>
-            !q ||
-            s.name.toLowerCase().includes(q) ||
-            (s.description ?? "").toLowerCase().includes(q),
-        )
-        .slice(0, 20)
-        .map((skill) => ({
-          id: `skill:${skill.name}`,
-          label: `$${skill.name}`,
-          insertText: `$${skill.name}`,
-          detail: skill.description ?? "skill",
-          badge: "skill",
-        }));
+      const skills = normalizedSkills();
+      const matches: AutocompleteItem[] = [];
+      for (let i = 0; i < skills.length && matches.length < 20; i++) {
+        const entry = skills[i]!;
+        if (!q || entry.nameLower.includes(q) || entry.descLower.includes(q)) {
+          matches.push({
+            id: `skill:${entry.skill.name}`,
+            label: `$${entry.skill.name}`,
+            insertText: `$${entry.skill.name}`,
+            detail: entry.skill.description ?? "skill",
+            badge: "skill",
+          });
+        }
+      }
+      return matches;
     }
 
     if (t.kind === "note") {
@@ -259,7 +273,7 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
     setCursorPos(nextCursor);
     setSelectedIndex(0);
     setDismissedTriggerKey(null);
-    setStashCount(engine.getStashes().length);
+    setStashCount(engine.stashCount);
     if (textareaInstance && textareaInstance.plainText !== nextText) {
       textareaInstance.setText(nextText);
     }
@@ -274,7 +288,7 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
   };
 
   const handleSubmit = () => {
-    const current = textareaInstance?.plainText ?? currentText();
+    const current = sanitizeClipboardPaste(textareaInstance?.plainText ?? currentText());
     if (!current.trim() || props.disabled) return;
     engine.pushHistory(current);
     props.onSubmit?.(current);
@@ -292,7 +306,7 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
 
     // Autocomplete popup interactions take priority when open.
     if (autocompleteOpen()) {
-      if (name === "tab") {
+      if (name === "tab" || name === "return" || name === "enter") {
         event.preventDefault?.();
         const item = autocompleteItems()[clampedSelectedIndex()];
         if (item) {
@@ -343,7 +357,7 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
       const entry = engine.stashPush();
       if (entry) {
         syncBuffer("", 0);
-        props.onStatusMessage?.(`Stashed draft (${engine.getStashes().length} saved)`);
+        props.onStatusMessage?.(`Stashed draft (${engine.stashCount} saved)`);
       } else {
         props.onStatusMessage?.("Nothing to stash");
       }
@@ -529,13 +543,25 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
             const raw =
               typeof val === "string" ? val : (textareaInstance?.plainText ?? currentText());
             const sanitized = sanitizeClipboardPaste(raw);
-            engine.setText(sanitized, sanitized.length);
+            if (sanitized === currentText()) {
+              return;
+            }
+            if (sanitized !== raw) {
+              textareaInstance?.setText(sanitized);
+            }
+            const rawCursor = (textareaInstance as { cursorOffset?: number } | undefined)
+              ?.cursorOffset;
+            const nextCursor =
+              typeof rawCursor === "number"
+                ? Math.max(0, Math.min(rawCursor, sanitized.length))
+                : sanitized.length;
+            engine.setText(sanitized, nextCursor);
             internalUpdate = true;
             setInternalText(sanitized);
-            setCursorPos(sanitized.length);
+            setCursorPos(nextCursor);
             setSelectedIndex(0);
             setDismissedTriggerKey(null);
-            setStashCount(engine.getStashes().length);
+            setStashCount(engine.stashCount);
             props.onInput?.(sanitized);
           }}
           onKeyDown={handleKeyDown}

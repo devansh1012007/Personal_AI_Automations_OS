@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { testRender } from "@opentui/solid";
 import { App } from "../src/App";
+import { SLASH_COMMANDS } from "../src/commands/registry";
 import { ComposerShell } from "../src/components/ComposerShell";
 import type { ControlPlaneClient } from "../src/bridge/client";
 import type {
@@ -71,6 +72,18 @@ function createMockClient(
 }
 
 describe("Wave 3 integration", () => {
+  test("SLASH_COMMANDS includes /hierarchy and /inbox for paa --help parity", () => {
+    const names = SLASH_COMMANDS.map((cmd) => cmd.name);
+    expect(names).toContain("/hierarchy");
+    expect(names).toContain("/inbox");
+    const hierarchy = SLASH_COMMANDS.find((cmd) => cmd.name === "/hierarchy");
+    const inbox = SLASH_COMMANDS.find((cmd) => cmd.name === "/inbox");
+    expect(hierarchy?.category).toBe("cli_tasks");
+    expect(hierarchy?.cliArgv).toEqual(["hierarchy"]);
+    expect(inbox?.category).toBe("cli_tasks");
+    expect(inbox?.cliArgv).toEqual(["inbox"]);
+  });
+
   test("CommandPaletteModal renders when activeModal is palette and filters paa commands", async () => {
     const setup = await testRender(
       () => (
@@ -90,7 +103,7 @@ describe("Wave 3 integration", () => {
       const initialFrame = setup.captureCharFrame();
       expect(initialFrame).toContain("Command Palette");
       expect(initialFrame).toContain("/dashboard");
-      expect(initialFrame).toContain("43 cmds");
+      expect(initialFrame).toContain(`${SLASH_COMMANDS.length} cmds`);
 
       // Filter palette for `paa --help` command `doctor`.
       setup.mockInput.typeText("doc");
@@ -103,7 +116,7 @@ describe("Wave 3 integration", () => {
     }
   });
 
-  test("ComposerShell renders [! SHELL] badge on !ls", async () => {
+  test("ComposerShell renders [! SHELL] badge on !ls and leading-whitespace ' !ls'", async () => {
     const setup = await testRender(
       () => (
         <ComposerShell
@@ -117,10 +130,27 @@ describe("Wave 3 integration", () => {
 
     try {
       await setup.renderOnce();
-      const frame = setup.captureCharFrame();
-      expect(frame).toContain("[! SHELL]");
+      expect(setup.captureCharFrame()).toContain("[! SHELL]");
     } finally {
       await setup.dispose();
+    }
+
+    const setupSpaced = await testRender(
+      () => (
+        <ComposerShell
+          value=" !ls"
+          attachments={[]}
+          focused={true}
+        />
+      ),
+      { width: 100, height: 14 },
+    );
+
+    try {
+      await setupSpaced.renderOnce();
+      expect(setupSpaced.captureCharFrame()).toContain("[! SHELL]");
+    } finally {
+      await setupSpaced.dispose();
     }
   });
 
@@ -146,13 +176,21 @@ describe("Wave 3 integration", () => {
     }
   });
 
-  test("ComposerShell renders AutocompletePopup on /doc matching /doctor", async () => {
+  test("ComposerShell renders AutocompletePopup on /doc and Enter accepts selection", async () => {
+    let submitted: string | null = null;
+    let latestInput = "";
     const setup = await testRender(
       () => (
         <ComposerShell
           value="/doc"
           attachments={[]}
           focused={true}
+          onInput={(val) => {
+            latestInput = val;
+          }}
+          onSubmit={(val) => {
+            submitted = val;
+          }}
         />
       ),
       { width: 100, height: 18 },
@@ -164,6 +202,11 @@ describe("Wave 3 integration", () => {
       expect(frame).toContain("Commands (/)");
       expect(frame).toContain("/doctor");
       expect(frame).toContain("Tab / Enter to accept");
+
+      setup.mockInput.pressEnter();
+      await setup.renderOnce();
+      expect(latestInput).toBe("/doctor ");
+      expect(submitted).toBeNull();
     } finally {
       await setup.dispose();
     }
@@ -197,8 +240,10 @@ describe("Wave 3 integration", () => {
 
     try {
       await setup.renderOnce();
-      // Type "/doctor" and press Enter via the headless input mock.
+      // Type "/doctor", press Enter once to accept autocomplete, Enter again to submit.
       setup.mockInput.typeText("/doctor");
+      await setup.renderOnce();
+      setup.mockInput.pressEnter();
       await setup.renderOnce();
       setup.mockInput.pressEnter();
 

@@ -47,6 +47,12 @@ export interface AppProps {
 const SHELL_TIMEOUT_MS = 10_000;
 const SHELL_OUTPUT_LIMIT = 4_000;
 
+let idSeq = 0;
+function nextId(prefix: string): string {
+  idSeq += 1;
+  return `${prefix}-${idSeq}`;
+}
+
 function nowTimestamp(): string {
   return new Date().toISOString().slice(11, 19);
 }
@@ -117,7 +123,55 @@ function formatHelpMessage(): string {
   ].join("\n");
 }
 
-async function runShellCommand(command: string): Promise<{
+async function readStreamLimited(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  limit = SHELL_OUTPUT_LIMIT,
+): Promise<string> {
+  const decoder = new TextDecoder();
+  let collected = "";
+  let truncated = false;
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        const chunk = decoder.decode(value, { stream: true });
+        if (collected.length + chunk.length > limit) {
+          collected += chunk.slice(0, limit - collected.length);
+          truncated = true;
+          try {
+            await reader.cancel();
+          } catch {
+            // ignore
+          }
+          break;
+        }
+        collected += chunk;
+      }
+    }
+  } catch {
+    // Reader may be cancelled on timeout or cleanup.
+  }
+
+  const tail = decoder.decode();
+  if (!truncated && tail) {
+    if (collected.length + tail.length > limit) {
+      collected += tail.slice(0, limit - collected.length);
+      truncated = true;
+    } else {
+      collected += tail;
+    }
+  }
+
+  const trimmed = collected.trimEnd();
+  return truncated ? `${trimmed}\n... [output truncated at ${limit} chars]` : trimmed;
+}
+
+async function runShellCommand(
+  command: string,
+  activeProcs: Set<ReturnType<typeof Bun.spawn>>,
+): Promise<{
   exitCode: number;
   stdout: string;
   stderr: string;
@@ -129,32 +183,39 @@ async function runShellCommand(command: string): Promise<{
     stdout: "pipe",
     stderr: "pipe",
   });
+  activeProcs.add(proc);
+
+  const stdoutReader = proc.stdout.getReader();
+  const stderrReader = proc.stderr.getReader();
 
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
     try {
-      proc.kill();
+      proc.kill("SIGKILL");
     } catch {
       // ignore
     }
+    void stdoutReader.cancel().catch(() => {});
+    void stderrReader.cancel().catch(() => {});
   }, SHELL_TIMEOUT_MS);
 
   try {
-    const [stdoutRaw, stderrRaw, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
+    const [stdout, stderr, exitCode] = await Promise.all([
+      readStreamLimited(stdoutReader, SHELL_OUTPUT_LIMIT),
+      readStreamLimited(stderrReader, SHELL_OUTPUT_LIMIT),
       proc.exited,
     ]);
     return {
       exitCode: timedOut ? 124 : exitCode,
-      stdout: truncateOutput(stdoutRaw.trimEnd()),
-      stderr: truncateOutput(stderrRaw.trimEnd()),
+      stdout: truncateOutput(stdout),
+      stderr: truncateOutput(stderr),
       durationMs: Date.now() - started,
       timedOut,
     };
   } finally {
     clearTimeout(timer);
+    activeProcs.delete(proc);
   }
 }
 
@@ -171,6 +232,7 @@ export const App: Component<AppProps> = (props) => {
   const breakpoint = createMemo(() => computeBreakpoint(dimensions().width));
 
   const composerEngine = new ComposerEngine();
+  const activeShellProcs = new Set<ReturnType<typeof Bun.spawn>>();
   const [composerValue, setComposerValue] = createSignal("");
   const [vimMode, setVimMode] = createSignal<VimMode>(composerEngine.vimMode);
   const [workspaceFiles, setWorkspaceFiles] = createSignal<string[]>([]);
@@ -178,6 +240,17 @@ export const App: Component<AppProps> = (props) => {
 
   let scrollBoxEl: ScrollBoxRenderable | undefined;
   let textareaEl: TextareaRenderable | undefined;
+
+  onCleanup(() => {
+    for (const proc of activeShellProcs) {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+    }
+    activeShellProcs.clear();
+  });
 
   const showSidebar = createMemo(
     () => breakpoint() !== "compact" && state.sidebarVisible,
@@ -217,8 +290,12 @@ export const App: Component<AppProps> = (props) => {
 
     if (!action) return;
 
-    // Let active modal handle Tab navigation (e.g., palette category tabs).
-    if (state.activeModal !== "none" && action === "cycle_focus") {
+    // Ignore all global actions except close_modal and open_palette while a modal is open.
+    if (
+      state.activeModal !== "none" &&
+      action !== "close_modal" &&
+      action !== "open_palette"
+    ) {
       return;
     }
 
@@ -335,14 +412,14 @@ export const App: Component<AppProps> = (props) => {
 
     if (!props.client) {
       store.appendMessage({
-        id: `cli-offline-${Date.now()}`,
+        id: nextId("cli-offline"),
         role: "system",
         author: "CLI",
         content: `Offline mode: cannot dispatch \`${displayCmd}\` (no control-plane client connected).`,
         timestamp: nowTimestamp(),
         tool_cards: [
           {
-            id: `cli-card-${Date.now()}`,
+            id: nextId("cli-card"),
             tool_name: displayCmd,
             status: "error",
             summary: "offline (no control-plane client)",
@@ -365,14 +442,14 @@ export const App: Component<AppProps> = (props) => {
       const truncatedNote = res.truncated ? " [truncated]" : "";
 
       store.appendMessage({
-        id: `cli-${Date.now()}`,
+        id: nextId("cli"),
         role: "system",
         author: "CLI",
         content: `$ ${displayCmd} (${exitLabel}, ${res.duration_ms}ms)${truncatedNote}\n${body}`,
         timestamp: nowTimestamp(),
         tool_cards: [
           {
-            id: `cli-card-${Date.now()}`,
+            id: nextId("cli-card"),
             tool_name: displayCmd,
             status: res.exit_code === 0 ? "success" : "error",
             summary: `${exitLabel} · ${body.slice(0, 120)}`,
@@ -385,14 +462,14 @@ export const App: Component<AppProps> = (props) => {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       store.appendMessage({
-        id: `cli-err-${Date.now()}`,
+        id: nextId("cli-err"),
         role: "system",
         author: "CLI",
         content: `CLI dispatch error for \`${displayCmd}\`: ${msg}`,
         timestamp: nowTimestamp(),
         tool_cards: [
           {
-            id: `cli-card-${Date.now()}`,
+            id: nextId("cli-card"),
             tool_name: displayCmd,
             status: "error",
             summary: msg,
@@ -436,7 +513,7 @@ export const App: Component<AppProps> = (props) => {
         return;
       case "/help":
         store.appendMessage({
-          id: `help-${Date.now()}`,
+          id: nextId("help"),
           role: "system",
           author: "HELP",
           content: formatHelpMessage(),
@@ -461,7 +538,7 @@ export const App: Component<AppProps> = (props) => {
         const entry = composerEngine.stashPush();
         if (entry) {
           setComposerValue("");
-          setState("statusMessage", `Stashed draft (${composerEngine.getStashes().length})`);
+          setState("statusMessage", `Stashed draft (${composerEngine.stashCount})`);
         } else {
           setState("statusMessage", "Nothing to stash");
         }
@@ -492,7 +569,7 @@ export const App: Component<AppProps> = (props) => {
           const path = args[0];
           const label = path.split("/").pop() ?? path;
           store.addAttachment({
-            id: `att-${Date.now()}`,
+            id: nextId("att"),
             label,
             path,
             kind: "file",
@@ -526,7 +603,7 @@ export const App: Component<AppProps> = (props) => {
     }
 
     store.appendMessage({
-      id: `user-sh-${Date.now()}`,
+      id: nextId("user-sh"),
       role: "user",
       author: "YOU",
       content: `!${shellCmd}`,
@@ -535,7 +612,7 @@ export const App: Component<AppProps> = (props) => {
 
     setState("statusMessage", `Running !${shellCmd}...`);
     try {
-      const result = await runShellCommand(shellCmd);
+      const result = await runShellCommand(shellCmd, activeShellProcs);
       const outputParts: string[] = [];
       if (result.stdout) outputParts.push(result.stdout);
       if (result.stderr) outputParts.push(`[stderr]\n${result.stderr}`);
@@ -545,14 +622,14 @@ export const App: Component<AppProps> = (props) => {
         : `exit=${result.exitCode}`;
 
       store.appendMessage({
-        id: `sh-${Date.now()}`,
+        id: nextId("sh"),
         role: "system",
         author: "SHELL",
         content: `$ ${shellCmd} (${statusLabel}, ${result.durationMs}ms)\n${body}`,
         timestamp: nowTimestamp(),
         tool_cards: [
           {
-            id: `sh-card-${Date.now()}`,
+            id: nextId("sh-card"),
             tool_name: `! ${shellCmd}`,
             status: result.exitCode === 0 ? "success" : "error",
             summary: `${statusLabel} · ${body.slice(0, 120)}`,
@@ -565,14 +642,14 @@ export const App: Component<AppProps> = (props) => {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       store.appendMessage({
-        id: `sh-err-${Date.now()}`,
+        id: nextId("sh-err"),
         role: "system",
         author: "SHELL",
         content: `Shell execution failed: ${msg}`,
         timestamp: nowTimestamp(),
         tool_cards: [
           {
-            id: `sh-card-${Date.now()}`,
+            id: nextId("sh-card"),
             tool_name: `! ${shellCmd}`,
             status: "error",
             summary: msg,
@@ -608,7 +685,7 @@ export const App: Component<AppProps> = (props) => {
         store.setViewTier("task");
         setState("statusMessage", `Switched to task: ${taskSlug}`);
         store.appendMessage({
-          id: `task-route-${Date.now()}`,
+          id: nextId("task-route"),
           role: "system",
           author: "ROUTER",
           content: `Routed to task view: ${taskSlug}`,
@@ -619,7 +696,7 @@ export const App: Component<AppProps> = (props) => {
     }
 
     store.appendMessage({
-      id: `user-${Date.now()}`,
+      id: nextId("user"),
       role: "user",
       author: "YOU",
       content: trimmed,
@@ -660,7 +737,8 @@ export const App: Component<AppProps> = (props) => {
 
   const handlePaletteExecute = (cmd: SlashCommandDef, rawQuery: string) => {
     store.setActiveModal("none");
-    const parsed = parseSlashInput(rawQuery.startsWith("/") ? rawQuery : "");
+    const trimmed = rawQuery.trimStart();
+    const parsed = parseSlashInput(trimmed.startsWith("/") ? trimmed : `/${trimmed}`);
     const args = parsed.matchedDef?.name === cmd.name ? parsed.args : [];
     void executeSlashCommand(cmd, args);
   };

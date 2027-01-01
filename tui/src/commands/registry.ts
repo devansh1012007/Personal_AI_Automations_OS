@@ -219,6 +219,22 @@ export const SLASH_COMMANDS: ReadonlyArray<SlashCommandDef> = [
     actionType: "cli_dispatch",
     cliArgv: ["pipeline"],
   },
+  {
+    name: "/hierarchy",
+    category: "cli_tasks",
+    description: "Inspect task hierarchy and parent-child tree",
+    usage: "/hierarchy [args...]",
+    actionType: "cli_dispatch",
+    cliArgv: ["hierarchy"],
+  },
+  {
+    name: "/inbox",
+    category: "cli_tasks",
+    description: "Show pending inbox items and triage queue",
+    usage: "/inbox [args...]",
+    actionType: "cli_dispatch",
+    cliArgv: ["inbox"],
+  },
 
   // --- CLI Quick Commands: Runtime ---
   {
@@ -422,13 +438,44 @@ function fuzzySubsequenceScore(needle: string, haystack: string): number {
   return nIdx === needle.length ? score : 0;
 }
 
-function scoreCommand(cmd: SlashCommandDef, query: string): number {
-  const q = query.toLowerCase();
-  const bareName = cmd.name.slice(1).toLowerCase();
+interface IndexedCommand {
+  cmd: SlashCommandDef;
+  index: number;
+  fullName: string;
+  bareName: string;
+  aliases: string[];
+  bareAliases: string[];
+  desc: string;
+}
+
+const INDEXED_COMMANDS: IndexedCommand[] = SLASH_COMMANDS.map((cmd, index) => {
   const fullName = cmd.name.toLowerCase();
+  const bareName = fullName.slice(1);
   const aliases = (cmd.aliases ?? []).map((a) => normalizeAlias(a));
   const bareAliases = aliases.map((a) => a.slice(1));
-  const desc = cmd.description.toLowerCase();
+  return {
+    cmd,
+    index,
+    fullName,
+    bareName,
+    aliases,
+    bareAliases,
+    desc: cmd.description.toLowerCase(),
+  };
+});
+
+const COMMAND_BY_TOKEN = new Map<string, SlashCommandDef>();
+for (const entry of INDEXED_COMMANDS) {
+  COMMAND_BY_TOKEN.set(entry.fullName, entry.cmd);
+  for (const alias of entry.aliases) {
+    if (!COMMAND_BY_TOKEN.has(alias)) {
+      COMMAND_BY_TOKEN.set(alias, entry.cmd);
+    }
+  }
+}
+
+function scoreCommand(entry: IndexedCommand, q: string): number {
+  const { bareName, fullName, aliases, bareAliases, desc } = entry;
 
   if (bareName === q || fullName === q) return 1000;
   if (bareAliases.includes(q) || aliases.includes(q)) return 900;
@@ -482,20 +529,20 @@ export function searchCommands(
 ): SlashCommandDef[] {
   const pool =
     !category || category === "all"
-      ? SLASH_COMMANDS
-      : SLASH_COMMANDS.filter((cmd) => cmd.category === category);
+      ? INDEXED_COMMANDS
+      : INDEXED_COMMANDS.filter((entry) => entry.cmd.category === category);
 
-  const normalized = query.trim().replace(/^\/+/, "");
+  const normalized = query.trim().replace(/^\/+/, "").toLowerCase();
   if (!normalized) {
-    return [...pool];
+    return pool.map((entry) => entry.cmd);
   }
 
   const scored: Array<{ cmd: SlashCommandDef; score: number; index: number }> = [];
   for (let i = 0; i < pool.length; i++) {
-    const cmd = pool[i]!;
-    const score = scoreCommand(cmd, normalized);
+    const entry = pool[i]!;
+    const score = scoreCommand(entry, normalized);
     if (score > 0) {
-      scored.push({ cmd, score, index: i });
+      scored.push({ cmd: entry.cmd, score, index: entry.index });
     }
   }
 
@@ -576,12 +623,7 @@ export function parseSlashInput(input: string): {
   const rawCommand = tokens[0]!.toLowerCase();
   const args = tokens.slice(1);
 
-  const matchedDef =
-    SLASH_COMMANDS.find(
-      (cmd) =>
-        cmd.name.toLowerCase() === rawCommand ||
-        (cmd.aliases ?? []).some((alias) => normalizeAlias(alias) === rawCommand),
-    ) ?? null;
+  const matchedDef = COMMAND_BY_TOKEN.get(rawCommand) ?? null;
 
   const isTaskRoute =
     matchedDef === null && rawCommand.length > 1 && TASK_SLUG_PATTERN.test(rawCommand);

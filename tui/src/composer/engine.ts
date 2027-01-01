@@ -17,9 +17,13 @@ export interface StashEntry {
 }
 
 const MAX_UNDO_STACK = 100;
+const MAX_HISTORY = 200;
+const MAX_STASHES = 50;
+const MAX_DRAFTS = 50;
 
-// Matches bracketed paste delimiters, CSI/OSC/2-byte ANSI escapes, and C0/C1
+// Matches \r, bracketed paste delimiters, CSI/OSC/2-byte ANSI escapes, and C0/C1
 // control characters other than newline (\x0a) and tab (\x09).
+const FAST_SANITIZE_CHECK_RE = /[\r\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/;
 const BRACKETED_PASTE_RE = /\x1b\[20[01]~/g;
 const ANSI_CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
 const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
@@ -54,6 +58,9 @@ export function computeComposerHeight(
  * escape sequences, and unsafe control characters (preserving `\n` and `\t`).
  */
 export function sanitizeClipboardPaste(raw: string): string {
+  if (!FAST_SANITIZE_CHECK_RE.test(raw)) {
+    return raw;
+  }
   return raw
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
@@ -83,7 +90,7 @@ export function launchExternalEditor(
   const tempFile = join(tempDir, "draft.txt");
 
   try {
-    writeFileSync(tempFile, initialText, "utf8");
+    writeFileSync(tempFile, initialText, { encoding: "utf8", mode: 0o600 });
     const spawn = spawnSyncFn ?? Bun.spawnSync;
     const proc = spawn([...editorArgs, tempFile], {
       stdin: "inherit",
@@ -99,7 +106,7 @@ export function launchExternalEditor(
       };
     }
 
-    const updated = readFileSync(tempFile, "utf8");
+    const updated = sanitizeClipboardPaste(readFileSync(tempFile, "utf8"));
     return { ok: true, text: updated };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -295,6 +302,7 @@ export class ComposerEngine {
     this.text = nextText;
     this.cursor = targetCursor;
     this.selectionAnchor = null;
+    this.historyIndex = -1;
   }
 
   // --- 2. Auto-Resizing ---
@@ -309,6 +317,9 @@ export class ComposerEngine {
     if (entry.trim().length === 0) return;
     if (this.history[this.history.length - 1] !== entry) {
       this.history.push(entry);
+      if (this.history.length > MAX_HISTORY) {
+        this.history.shift();
+      }
     }
     this.historyIndex = -1;
     this.unsentDraft = "";
@@ -684,7 +695,16 @@ export class ComposerEngine {
   // --- 10. Draft Preservation ---
 
   saveDraft(contextKey: string): void {
+    if (this.drafts.has(contextKey)) {
+      this.drafts.delete(contextKey);
+    }
     this.drafts.set(contextKey, this.snapshot());
+    if (this.drafts.size > MAX_DRAFTS) {
+      const oldestKey = this.drafts.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.drafts.delete(oldestKey);
+      }
+    }
   }
 
   restoreDraft(contextKey: string): boolean {
@@ -697,6 +717,10 @@ export class ComposerEngine {
 
   // --- 11. Prompt Stashing ---
 
+  get stashCount(): number {
+    return this.stashes.length;
+  }
+
   stashPush(): StashEntry | null {
     if (this.text.length === 0) return null;
     this.stashSeq += 1;
@@ -706,6 +730,9 @@ export class ComposerEngine {
       createdAt: new Date().toISOString(),
     };
     this.stashes.push(entry);
+    if (this.stashes.length > MAX_STASHES) {
+      this.stashes.shift();
+    }
     this.clear();
     return entry;
   }

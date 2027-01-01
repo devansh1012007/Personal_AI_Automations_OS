@@ -27,11 +27,13 @@ const NONE_TRIGGER = (cursor: number): ActiveTrigger => ({
 export function detectTrigger(text: string, cursor: number): ActiveTrigger {
   const clampedCursor = Math.max(0, Math.min(cursor, text.length));
 
-  if (text.startsWith("!")) {
+  const trimmedStart = text.trimStart();
+  if (trimmedStart.startsWith("!")) {
+    const bangIndex = text.length - trimmedStart.length;
     return {
       kind: "shell",
-      query: text.slice(1),
-      startIndex: 0,
+      query: text.slice(bangIndex + 1),
+      startIndex: bangIndex,
       endIndex: text.length,
       rawPrefix: "!",
     };
