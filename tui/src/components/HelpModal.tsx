@@ -6,7 +6,7 @@ import {
   createSignal,
   type Component,
 } from "solid-js";
-import type { InputRenderable, KeyEvent } from "@opentui/core";
+import type { InputRenderable, KeyEvent, ScrollBoxRenderable } from "@opentui/core";
 import { THEME } from "../theme/palette";
 import { stripTerminalControls } from "../utils/sanitize";
 import { ModalShell } from "./ModalShell";
@@ -26,20 +26,21 @@ export const HELP_SECTIONS: ReadonlyArray<ShortcutSection> = [
     title: "Navigation",
     items: [
       { key: "↑ / ↓", description: "Move selection or scroll list" },
-      { key: "PgUp / PgDn", description: "Scroll transcript page" },
+      { key: "PgUp / PgDn", description: "Scroll transcript or help page" },
       { key: "Tab / Shift+Tab", description: "Cycle focus between panes or tabs" },
       { key: "Enter", description: "Open or confirm highlighted item" },
-      { key: "Esc", description: "Close active modal or return to prior view" },
+      { key: "Esc", description: "Close active modal, cancel turn, or return to prior view" },
     ],
   },
   {
     title: "Composer",
     items: [
-      { key: "Enter", description: "Send prompt" },
+      { key: "Enter", description: "Send prompt (or queue when agent is busy)" },
       { key: "Shift+Enter", description: "Insert newline in composer" },
       { key: "/", description: "Open slash command autocomplete" },
-      { key: "@", description: "Attach file, directory, note, or skill" },
-      { key: "Ctrl+C", description: "Cancel active turn or quit when idle" },
+      { key: "@", description: "Attach file (@path:L1-L2), directory, note, or skill" },
+      { key: "Ctrl+S / Ctrl+G", description: "Stash draft / Open external $EDITOR" },
+      { key: "Ctrl+C", description: "Cancel active turn, clear draft, or exit when idle" },
     ],
   },
   {
@@ -47,18 +48,21 @@ export const HELP_SECTIONS: ReadonlyArray<ShortcutSection> = [
     items: [
       { key: "Ctrl+K", description: "Open Command Palette" },
       { key: "Ctrl+F", description: "Search transcript messages and tools" },
-      { key: "Ctrl+S", description: "Open Sessions picker" },
-      { key: "?", description: "Open Help & shortcut reference" },
+      { key: "Ctrl+O", description: "Open Sessions picker" },
+      { key: "Ctrl+M", description: "Open Model & Provider picker" },
       { key: "Ctrl+,", description: "Open Settings modal" },
+      { key: "Ctrl+D / Ctrl+L", description: "Open Dashboard / Toggle Sidebar" },
+      { key: "F1 / ?", description: "Open Help & shortcut reference" },
     ],
   },
   {
     title: "Diff Review",
     items: [
       { key: "j / k", description: "Next / previous changed file" },
-      { key: "Tab", description: "Switch diff scope or filter tab" },
-      { key: "v", description: "Toggle unified / split diff view" },
-      { key: "r", description: "Revert selected file (with confirmation)" },
+      { key: "n / p", description: "Next / previous diff hunk" },
+      { key: "v / w", description: "Toggle unified/split view · Toggle whitespace" },
+      { key: "c / C", description: "Copy active hunk / Copy selected file path" },
+      { key: "m / x / r", description: "Mark reviewed · Revert file · Refresh diff" },
     ],
   },
   {
@@ -66,6 +70,7 @@ export const HELP_SECTIONS: ReadonlyArray<ShortcutSection> = [
     items: [
       { key: "Ctrl+X s", description: "Sessions picker" },
       { key: "Ctrl+X d", description: "Diff viewer" },
+      { key: "Ctrl+X a", description: "Agent monitor" },
       { key: "Ctrl+X m", description: "Model & provider picker" },
       { key: "Ctrl+X p", description: "Settings modal" },
       { key: "Ctrl+X t", description: "Theme picker" },
@@ -84,16 +89,18 @@ export interface HelpModalProps {
 
 /**
  * Contextual keyboard shortcut and command reference dialog (?).
- * Supports live filtering across sections, keys, and descriptions.
+ * Supports live filtering across sections, keys, and descriptions, plus PgUp/PgDn scrolling.
  */
 export const HelpModal: Component<HelpModalProps> = (props) => {
   const [query, setQuery] = createSignal("");
 
   let inputRef: InputRenderable | undefined;
+  let scrollRef: ScrollBoxRenderable | undefined;
 
   createEffect(() => {
     if (props.visible) {
       setQuery("");
+      scrollRef?.scrollTo?.(0);
     }
   });
 
@@ -127,6 +134,16 @@ export const HelpModal: Component<HelpModalProps> = (props) => {
     if (event.name === "escape") {
       event.preventDefault?.();
       props.onClose();
+      return;
+    }
+    if (event.name === "pagedown" || event.name === "page_down") {
+      event.preventDefault?.();
+      scrollRef?.scrollBy?.(8);
+      return;
+    }
+    if (event.name === "pageup" || event.name === "page_up") {
+      event.preventDefault?.();
+      scrollRef?.scrollBy?.(-8);
     }
   };
 
@@ -138,7 +155,7 @@ export const HelpModal: Component<HelpModalProps> = (props) => {
       width="84%"
       maxWidth={96}
       height={22}
-      hints="Type to filter · Scroll with mouse/PgUp/PgDn · Esc Close"
+      hints="Type to filter · PgUp/PgDn Scroll · Esc Close"
       zIndex={110}
       onClose={props.onClose}
     >
@@ -191,7 +208,15 @@ export const HelpModal: Component<HelpModalProps> = (props) => {
           </box>
         }
       >
-        <scrollbox flexGrow={1} width="100%" scrollY={true} scrollX={false}>
+        <scrollbox
+          ref={(el) => {
+            scrollRef = el;
+          }}
+          flexGrow={1}
+          width="100%"
+          scrollY={true}
+          scrollX={false}
+        >
           <box flexDirection="column" width="100%" minWidth={0} gap={1} paddingY={0}>
             <For each={filteredSections()}>
               {(section) => (

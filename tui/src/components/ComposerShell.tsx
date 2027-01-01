@@ -26,10 +26,11 @@ import {
 import {
   applyTriggerCompletion,
   detectTrigger,
+  parseFileLineRange,
   type TriggerKind,
 } from "../composer/triggers";
 import { COMMAND_HINTS } from "../keymap/bindings";
-import { THEME } from "../theme/palette";
+import { listThemes, THEME } from "../theme/palette";
 import { AutocompletePopup } from "./AutocompletePopup";
 
 export interface SkillCatalogEntry {
@@ -42,6 +43,8 @@ export interface ComposerShellProps {
   attachments: AttachmentItem[];
   focused?: boolean;
   disabled?: boolean;
+  busy?: boolean;
+  compactChrome?: boolean;
   placeholder?: string;
   workspaceFiles?: string[];
   skillsCatalog?: SkillCatalogEntry[];
@@ -67,6 +70,25 @@ const NOTE_TAG_SUGGESTIONS: ReadonlyArray<{
   { tag: "#constraint", detail: "Document a hard requirement or boundary" },
   { tag: "#context", detail: "Attach background context or reference" },
 ];
+
+const BUILTIN_ARG_COMPLETIONS: Readonly<Record<string, ReadonlyArray<string>>> = {
+  "/verbosity": ["compact", "normal", "detailed", "debug"],
+  "/v": ["compact", "normal", "detailed", "debug"],
+  "/diff": ["all", "unstaged", "staged", "last_turn"],
+  "/changes": ["all", "unstaged", "staged", "last_turn"],
+  "/stash": ["push", "pop", "list", "clear"],
+  "/theme": listThemes().map((t) => t.name),
+};
+
+function isOnFirstLine(text: string, cursor: number): boolean {
+  const clamped = Math.max(0, Math.min(cursor, text.length));
+  return !text.slice(0, clamped).includes("\n");
+}
+
+function isOnLastLine(text: string, cursor: number): boolean {
+  const clamped = Math.max(0, Math.min(cursor, text.length));
+  return !text.slice(clamped).includes("\n");
+}
 
 function triggerHintBadge(kind: TriggerKind): string | null {
   switch (kind) {
@@ -118,8 +140,8 @@ function vimBadgeLabel(mode: VimMode): string | null {
 /**
  * ComposerShell renders Chrome Elements 11–13:
  * (11) Full Composer multiline input area (auto-resize, Vim, undo/redo, stash,
- *      external editor, history, clipboard sanitization, triggers + autocomplete)
- * (12) Attachment & live mode badge bar (chips, mode badges, [+ Attach] trigger)
+ *      external editor, line-aware history, clipboard sanitization, triggers + autocomplete)
+ * (12) Attachment & live mode badge bar (chips, mode badges, paste summary, [+ Attach] trigger)
  * (13) Command hint strip (key shortcuts from COMMAND_HINTS)
  */
 export const ComposerShell: Component<ComposerShellProps> = (props) => {
@@ -141,6 +163,9 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
   const normalizedFiles = createMemo(() =>
     (props.workspaceFiles ?? []).map((path) => ({ path, lower: path.toLowerCase() })),
   );
+  const attachedPaths = createMemo(
+    () => new Set(props.attachments.map((a) => a.path ?? a.label)),
+  );
   const normalizedSkills = createMemo(() =>
     (props.skillsCatalog ?? []).map((skill) => ({
       skill,
@@ -154,6 +179,7 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
   // Keep internal state synced with controlled props.value updates from parent.
   createEffect(() => {
     const incoming = props.value;
+    setStashCount(engine.stashCount);
     if (internalUpdate) {
       internalUpdate = false;
       return;
@@ -178,39 +204,79 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
   });
 
   const currentText = createMemo(() => internalText());
-  const composerHeight = createMemo(() => computeComposerHeight(currentText(), 2, 6));
+  const maxComposerRows = createMemo(() => (props.compactChrome ? 4 : 6));
+  const composerHeight = createMemo(() =>
+    computeComposerHeight(currentText(), 2, maxComposerRows()),
+  );
   const activeTrigger = createMemo(() => detectTrigger(currentText(), cursorPos()));
+
+  const largePasteBadge = createMemo(() => {
+    const text = currentText();
+    const lines = text.split("\n").length;
+    if (lines >= 8 || text.length >= 800) {
+      return `[PASTE:${lines}L·${text.length}ch]`;
+    }
+    return null;
+  });
 
   const triggerKey = createMemo(() => {
     const t = activeTrigger();
     return `${t.kind}:${t.startIndex}:${t.query}`;
   });
 
-  const customArgContext = createMemo(() => {
+  const commandArgContext = createMemo(() => {
     const text = currentText();
     if (!text.startsWith("/")) return null;
     const spaceIdx = text.indexOf(" ");
     if (spaceIdx <= 1) return null;
     const cmdToken = text.slice(0, spaceIdx);
-    const parsed = parseSlashInput(cmdToken, props.customCommands);
-    const customCmd = parsed.matchedDef?.customCommand;
-    if (!customCmd) return null;
     const afterCmd = text.slice(spaceIdx + 1);
     const partialArg = afterCmd.split(/\s+/).pop() ?? "";
-    const completions = getCustomCommandArgCompletions(customCmd, partialArg);
-    if (completions.length === 0) return null;
-    return { customCmd, partialArg, completions, cmdToken };
+    const partialLower = partialArg.toLowerCase();
+
+    // Check custom command arg completions first
+    const parsed = parseSlashInput(cmdToken, props.customCommands);
+    const customCmd = parsed.matchedDef?.customCommand;
+    if (customCmd) {
+      const completions = getCustomCommandArgCompletions(customCmd, partialArg);
+      if (completions.length > 0) {
+        return {
+          cmdName: customCmd.name,
+          partialArg,
+          completions,
+          badge: `[${customCmd.scope}]`,
+        };
+      }
+    }
+
+    // Built-in command arg completions
+    const builtinChoices = BUILTIN_ARG_COMPLETIONS[cmdToken.toLowerCase()];
+    if (builtinChoices) {
+      const matches = builtinChoices.filter(
+        (c) => !partialLower || c.toLowerCase().includes(partialLower),
+      );
+      if (matches.length > 0 && !matches.includes(partialLower)) {
+        return {
+          cmdName: cmdToken,
+          partialArg,
+          completions: matches,
+          badge: "arg",
+        };
+      }
+    }
+
+    return null;
   });
 
   const autocompleteItems = createMemo<AutocompleteItem[]>(() => {
-    const argCtx = customArgContext();
+    const argCtx = commandArgContext();
     if (argCtx) {
       return argCtx.completions.map((choice) => ({
-        id: `carg:${argCtx.customCmd.name}:${choice}`,
+        id: `carg:${argCtx.cmdName}:${choice}`,
         label: choice,
         insertText: choice,
-        detail: `arg for ${argCtx.customCmd.name}`,
-        badge: `[${argCtx.customCmd.scope}]`,
+        detail: `arg for ${argCtx.cmdName}`,
+        badge: argCtx.badge,
       }));
     }
 
@@ -228,17 +294,21 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
     }
 
     if (t.kind === "file") {
+      const { pathQuery, lineRange } = parseFileLineRange(t.query.trim());
+      const pathLower = pathQuery.toLowerCase();
       const files = normalizedFiles();
+      const attached = attachedPaths();
       const matches: AutocompleteItem[] = [];
       for (let i = 0; i < files.length && matches.length < 20; i++) {
         const entry = files[i]!;
-        if (!q || entry.lower.includes(q)) {
+        if (!pathLower || entry.lower.includes(pathLower)) {
+          const isAttached = attached.has(entry.path);
           matches.push({
             id: `file:${entry.path}`,
-            label: `@${entry.path}`,
-            insertText: `@${entry.path}`,
-            detail: "workspace file",
-            badge: "file",
+            label: `@${entry.path}${lineRange}`,
+            insertText: `@${entry.path}${lineRange}`,
+            detail: isAttached ? "already attached" : "workspace file",
+            badge: isAttached ? "attached" : "file",
           });
         }
       }
@@ -279,7 +349,7 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
   });
 
   const isTriggerPopupKind = createMemo(() => {
-    if (customArgContext() !== null) return true;
+    if (commandArgContext() !== null) return true;
     const kind = activeTrigger().kind;
     return kind === "slash" || kind === "file" || kind === "skill" || kind === "note";
   });
@@ -311,11 +381,21 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
     if (textareaInstance && textareaInstance.plainText !== nextText) {
       textareaInstance.setText(nextText);
     }
+    if (textareaInstance && "cursorOffset" in textareaInstance) {
+      try {
+        (textareaInstance as { cursorOffset: number }).cursorOffset = Math.max(
+          0,
+          Math.min(nextCursor, nextText.length),
+        );
+      } catch {
+        // Ignore if cursorOffset is getter-only in this OpenTUI version
+      }
+    }
     props.onInput?.(nextText);
   };
 
   const acceptAutocompleteItem = (item: AutocompleteItem) => {
-    const argCtx = customArgContext();
+    const argCtx = commandArgContext();
     if (argCtx) {
       const text = currentText();
       const replaceStart = Math.max(0, text.length - argCtx.partialArg.length);
@@ -342,6 +422,7 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
     setCursorPos(0);
     setSelectedIndex(0);
     setDismissedTriggerKey(null);
+    setStashCount(engine.stashCount);
     textareaInstance?.clear();
   };
 
@@ -433,16 +514,27 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
       }
     }
 
-    // History navigation when autocomplete popup is closed
+    // History navigation when autocomplete popup is closed — only at first/last line
+    // so multiline drafts retain normal vertical cursor movement.
     if (name === "up" && !event.ctrl && !event.meta && !event.shift) {
-      if (engine.historyUp()) {
+      const text = textareaInstance?.plainText ?? currentText();
+      const cur =
+        textareaInstance && "cursorOffset" in textareaInstance && typeof textareaInstance.cursorOffset === "number"
+          ? textareaInstance.cursorOffset
+          : cursorPos();
+      if (isOnFirstLine(text, cur) && engine.historyUp()) {
         event.preventDefault?.();
         syncBuffer(engine.getValue(), engine.getCursor());
       }
       return;
     }
     if (name === "down" && !event.ctrl && !event.meta && !event.shift) {
-      if (engine.historyDown()) {
+      const text = textareaInstance?.plainText ?? currentText();
+      const cur =
+        textareaInstance && "cursorOffset" in textareaInstance && typeof textareaInstance.cursorOffset === "number"
+          ? textareaInstance.cursorOffset
+          : cursorPos();
+      if (isOnLastLine(text, cur) && engine.historyDown()) {
         event.preventDefault?.();
         syncBuffer(engine.getValue(), engine.getCursor());
       }
@@ -461,31 +553,62 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
 
   const modeBadgeVim = createMemo(() => vimBadgeLabel(effectiveVimMode()));
   const modeBadgeTrigger = createMemo(() => triggerHintBadge(activeTrigger().kind));
+  const effectivePlaceholder = createMemo(() => {
+    if (activeTrigger().kind === "shell") {
+      return "Run local shell command... (Enter to execute)";
+    }
+    if (props.busy) {
+      return "Agent busy — Enter queues follow-up prompt (Esc to stop)";
+    }
+    return props.placeholder ?? "Ask PAA anything... (Enter to send, Shift+Enter newline)";
+  });
 
   return (
     <box
       flexDirection="column"
       width="100%"
+      minWidth={0}
       backgroundColor={THEME.surface}
-      border={["top"]}
-      borderStyle="single"
-      borderColor={props.focused ? THEME.borderFocus : THEME.border}
+      border={props.compactChrome ? [] : ["top"]}
+      borderStyle={props.compactChrome ? undefined : "single"}
+      borderColor={
+        props.compactChrome
+          ? undefined
+          : props.focused
+            ? THEME.borderFocus
+            : THEME.border
+      }
       paddingX={1}
       flexShrink={0}
       gap={0}
     >
       {/* Element 12: Attachment control bar + live mode badges */}
+      <Show
+        when={
+          !props.compactChrome ||
+          props.attachments.length > 0 ||
+          Boolean(largePasteBadge()) ||
+          Boolean(modeBadgeVim()) ||
+          Boolean(modeBadgeTrigger()) ||
+          stashCount() > 0
+        }
+      >
       <box
         flexDirection="row"
         justifyContent="space-between"
         alignItems="center"
         width="100%"
+        minWidth={0}
         gap={1}
       >
-        <box flexDirection="row" gap={1} flexShrink={1}>
+        <box flexDirection="row" gap={1} flexShrink={1} minWidth={0}>
           <Show
             when={props.attachments.length > 0}
-            fallback={<text fg={THEME.textMuted}>No attachments</text>}
+            fallback={
+              <text fg={THEME.textMuted} wrapMode="none">
+                {props.busy ? "Queue mode active · No attachments" : "No attachments"}
+              </text>
+            }
           >
             <For each={props.attachments}>
               {(item) => (
@@ -504,6 +627,13 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
           </Show>
         </box>
         <box flexDirection="row" gap={1} alignItems="center" flexShrink={0}>
+          <Show when={largePasteBadge()}>
+            {(badge) => (
+              <box backgroundColor={THEME.surfaceAlt} paddingX={1} flexShrink={0}>
+                <text fg={THEME.warning}>{badge()}</text>
+              </box>
+            )}
+          </Show>
           <Show when={modeBadgeVim()}>
             <box backgroundColor={THEME.badgeAgent} paddingX={1} flexShrink={0}>
               <text fg={THEME.text}>{modeBadgeVim()}</text>
@@ -537,6 +667,7 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
           </box>
         </box>
       </box>
+      </Show>
 
       {/* Autocomplete popup rendered directly above the composer input */}
       <AutocompletePopup
@@ -552,8 +683,9 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
       <box
         flexDirection="row"
         width="100%"
+        minWidth={0}
         minHeight={composerHeight()}
-        maxHeight={6}
+        maxHeight={maxComposerRows()}
         backgroundColor={THEME.surfaceAlt}
         paddingX={1}
         border={true}
@@ -573,9 +705,7 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
           ref={setTextareaRef}
           flexGrow={1}
           initialValue={props.value}
-          placeholder={
-            props.placeholder ?? "Ask PAA anything... (Enter to send, Shift+Enter newline)"
-          }
+          placeholder={effectivePlaceholder()}
           backgroundColor={THEME.surfaceAlt}
           textColor={THEME.text}
           focusedBackgroundColor={THEME.surfaceAlt}
@@ -614,17 +744,19 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
         />
       </box>
 
-      {/* Element 13: Command hint strip */}
-      <box flexDirection="row" gap={2} width="100%" height={1} overflow="hidden">
-        <For each={COMMAND_HINTS}>
-          {(hint) => (
-            <box flexDirection="row" gap={0} flexShrink={0}>
-              <text fg={THEME.accent}>{hint.keys}</text>
-              <text fg={THEME.textMuted}> {hint.label}</text>
-            </box>
-          )}
-        </For>
-      </box>
+      {/* Element 13: Command hint strip (hidden on ultra-short viewports to preserve transcript space) */}
+      <Show when={!props.compactChrome}>
+        <box flexDirection="row" gap={2} width="100%" height={1} overflow="hidden">
+          <For each={COMMAND_HINTS}>
+            {(hint) => (
+              <box flexDirection="row" gap={0} flexShrink={0}>
+                <text fg={THEME.accent}>{hint.keys}</text>
+                <text fg={THEME.textMuted}> {hint.label}</text>
+              </box>
+            )}
+          </For>
+        </box>
+      </Show>
     </box>
   );
 };

@@ -1,16 +1,36 @@
 /**
  * Zero-dependency Unicode display-width utilities and OSC-8 hyperlink helper
  * for terminal cell-accurate layout (UX Engineering Handbook Section 1.4).
+ *
+ * Uses Intl.Segmenter grapheme clustering so ZWJ emoji sequences, skin-tone
+ * modifiers, keycap sequences, regional-indicator flags, and Indic/Arabic
+ * combining marks are measured and truncated without splitting clusters.
  */
 
 const SAFE_OSC8_PROTOCOLS = ["http://", "https://", "file://"] as const;
 const OSC8_UNSAFE_CTRL_RE = /[\x00-\x1f\x7f-\x9f]/;
+const ANSI_STRIP_RE =
+  /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-Z\\-_]/g;
+
+const EXTENDED_PICTOGRAPHIC_RE = /\p{Extended_Pictographic}/u;
+const COMBINING_MARK_RE = /\p{M}/u;
+const REGIONAL_INDICATOR_PAIR_RE = /^[\u{1F1E6}-\u{1F1FF}]{2}$/u;
+const KEYCAP_SEQ_RE = /^[0-9#*]\uFE0F?\u20E3$/u;
+
+const graphemeSegmenter: Intl.Segmenter | null =
+  typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null;
+
+function isSkinToneModifier(cp: number): boolean {
+  return cp >= 0x1f3fb && cp <= 0x1f3ff;
+}
 
 /**
- * Returns the terminal column width (0, 1, or 2) for a Unicode code point.
+ * Returns the terminal column width (0, 1, or 2) for a single Unicode code point.
  *
- * - Returns `0` for control characters, combining diacritical marks,
- *   variation selectors, zero-width joiners/spaces, and bidi formatting chars.
+ * - Returns `0` for control characters, combining diacritical/Indic/Arabic marks,
+ *   variation selectors, skin-tone modifiers, zero-width joiners/spaces, and bidi marks.
  * - Returns `2` for East Asian Wide/Fullwidth ranges (CJK Unified Ideographs,
  *   Hangul Syllables, Hiragana/Katakana, Fullwidth Forms) and common emoji blocks.
  * - Returns `1` otherwise.
@@ -33,7 +53,12 @@ export function charDisplayWidth(codePoint: number): number {
     return 0;
   }
 
-  // Combining diacritical marks & half marks
+  // Skin-tone modifiers attach to the preceding emoji and add 0 columns
+  if (isSkinToneModifier(codePoint)) {
+    return 0;
+  }
+
+  // Combining diacritical marks & half marks + Unicode General Category M
   if (
     (codePoint >= 0x0300 && codePoint <= 0x036f) ||
     (codePoint >= 0x1ab0 && codePoint <= 0x1aff) ||
@@ -49,6 +74,11 @@ export function charDisplayWidth(codePoint: number): number {
     (codePoint >= 0xfe00 && codePoint <= 0xfe0f) ||
     (codePoint >= 0xe0100 && codePoint <= 0xe01ef)
   ) {
+    return 0;
+  }
+
+  // Combining marks in Indic, Arabic, Hebrew, Thai, etc.
+  if (COMBINING_MARK_RE.test(String.fromCodePoint(codePoint))) {
     return 0;
   }
 
@@ -90,41 +120,95 @@ export function charDisplayWidth(codePoint: number): number {
 }
 
 /**
- * Computes the total terminal display width of a string by iterating over
- * Unicode code points (safe for surrogate pairs, CJK, and emoji).
+ * Splits a string into user-perceived grapheme clusters.
  */
-export function stringDisplayWidth(str: string): number {
-  let width = 0;
-  for (const ch of str) {
-    const cp = ch.codePointAt(0);
-    if (cp !== undefined) {
-      width += charDisplayWidth(cp);
+export function splitGraphemes(str: string): string[] {
+  if (!str) return [];
+  if (graphemeSegmenter) {
+    const out: string[] = [];
+    for (const seg of graphemeSegmenter.segment(str)) {
+      out.push(seg.segment);
     }
+    return out;
+  }
+  return Array.from(str);
+}
+
+/**
+ * Computes the terminal column width of a single grapheme cluster.
+ */
+export function graphemeDisplayWidth(
+  grapheme: string,
+  tabWidth = 4,
+): number {
+  if (!grapheme) return 0;
+  if (grapheme === "\t") return Math.max(1, tabWidth);
+
+  // Keycap sequences (e.g. "1️⃣") and regional-indicator flags (e.g. "🇮🇳")
+  if (KEYCAP_SEQ_RE.test(grapheme) || REGIONAL_INDICATOR_PAIR_RE.test(grapheme)) {
+    return 2;
+  }
+
+  // ZWJ sequences or Extended_Pictographic emoji clusters occupy 2 cells
+  if (
+    grapheme.includes("\u200d") ||
+    grapheme.includes("\ufe0f") ||
+    EXTENDED_PICTOGRAPHIC_RE.test(grapheme)
+  ) {
+    // Only treat as 2-cell emoji if it actually contains a pictographic base
+    // or emoji presentation selector (VS16) on a symbol/emoji.
+    if (EXTENDED_PICTOGRAPHIC_RE.test(grapheme) || grapheme.includes("\ufe0f")) {
+      return 2;
+    }
+  }
+
+  // Default: take width of the base (first non-zero-width) code point
+  for (const ch of grapheme) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined) continue;
+    const w = charDisplayWidth(cp);
+    if (w > 0) return w;
+  }
+  return 0;
+}
+
+/**
+ * Computes the total terminal display width of a string, stripping any
+ * ANSI CSI/OSC escape sequences and measuring grapheme clusters accurately.
+ */
+export function stringDisplayWidth(str: string, tabWidth = 4): number {
+  if (!str) return 0;
+  const clean = str.includes("\x1b") ? str.replace(ANSI_STRIP_RE, "") : str;
+  let width = 0;
+  for (const g of splitGraphemes(clean)) {
+    width += graphemeDisplayWidth(g, tabWidth);
   }
   return width;
 }
 
 /**
  * Truncates a string so its terminal display width does not exceed `maxCols`.
- * Never splits UTF-16 surrogate pairs and accounts for wide CJK/emoji cells.
+ * Never splits UTF-16 surrogate pairs or grapheme clusters (ZWJ emoji, flags,
+ * skin tones, combining marks).
  */
 export function truncateByWidth(
   str: string,
   maxCols: number,
   ellipsis = "…",
+  tabWidth = 4,
 ): string {
   if (maxCols <= 0 || str.length === 0) return "";
-  if (stringDisplayWidth(str) <= maxCols) return str;
+  const clean = str.includes("\x1b") ? str.replace(ANSI_STRIP_RE, "") : str;
+  if (stringDisplayWidth(clean, tabWidth) <= maxCols) return clean;
 
-  const ellipsisWidth = stringDisplayWidth(ellipsis);
+  const ellipsisWidth = stringDisplayWidth(ellipsis, tabWidth);
   if (ellipsisWidth >= maxCols) {
     let out = "";
     let used = 0;
-    for (const ch of ellipsis) {
-      const cp = ch.codePointAt(0);
-      const w = cp !== undefined ? charDisplayWidth(cp) : 0;
+    for (const g of splitGraphemes(ellipsis)) {
+      const w = graphemeDisplayWidth(g, tabWidth);
       if (used + w > maxCols) break;
-      out += ch;
+      out += g;
       used += w;
     }
     return out;
@@ -134,17 +218,10 @@ export function truncateByWidth(
   let out = "";
   let used = 0;
 
-  for (const ch of str) {
-    const cp = ch.codePointAt(0);
-    const w = cp !== undefined ? charDisplayWidth(cp) : 0;
-    if (w === 0) {
-      if (used <= budget && out.length > 0) {
-        out += ch;
-      }
-      continue;
-    }
+  for (const g of splitGraphemes(clean)) {
+    const w = graphemeDisplayWidth(g, tabWidth);
     if (used + w > budget) break;
-    out += ch;
+    out += g;
     used += w;
   }
 
@@ -158,11 +235,21 @@ export function padToWidth(
   str: string,
   targetCols: number,
   align: "left" | "right" = "left",
+  tabWidth = 4,
 ): string {
-  const current = stringDisplayWidth(str);
+  const current = stringDisplayWidth(str, tabWidth);
   if (current >= targetCols) return str;
   const padding = " ".repeat(targetCols - current);
   return align === "right" ? `${padding}${str}` : `${str}${padding}`;
+}
+
+/**
+ * Wraps untrusted or RTL-containing text in Unicode First-Strong Isolate
+ * (FSI U+2068 ... PDI U+2069) so RTL runs do not reorder surrounding delimiters.
+ */
+export function wrapBidiIsolate(text: string): string {
+  if (!text) return text;
+  return `\u2068${text}\u2069`;
 }
 
 function isSafeOsc8Url(url: string): boolean {

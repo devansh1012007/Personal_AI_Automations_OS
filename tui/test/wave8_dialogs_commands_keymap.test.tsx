@@ -56,6 +56,7 @@ const ALL_THEMES: ThemeName[] = [
   "dracula",
   "solarized-dark",
   "monochrome",
+  "colorblind-safe",
 ];
 
 describe("palette.ts (Wave 8A)", () => {
@@ -63,7 +64,7 @@ describe("palette.ts (Wave 8A)", () => {
     setActiveTheme("default");
   });
 
-  test("exposes all 7 themes with complete hex token sets", () => {
+  test("exposes all 8 themes with complete hex token sets", () => {
     expect(Object.keys(THEMES).sort()).toEqual([...ALL_THEMES].sort());
     expect(listThemes().map((t) => t.name).sort()).toEqual([...ALL_THEMES].sort());
     for (const name of ALL_THEMES) {
@@ -522,7 +523,7 @@ describe("Wave 8B modal components", () => {
     }
   });
 
-  test("ThemePickerModal lists all 7 themes and restores initial theme on Esc", async () => {
+  test("ThemePickerModal lists all 8 themes and restores initial theme on Esc", async () => {
     const previews: string[] = [];
     let closed = 0;
     const setup = await testRender(
@@ -542,7 +543,7 @@ describe("Wave 8B modal components", () => {
     try {
       await setup.renderOnce();
       const frame = setup.captureCharFrame();
-      expect(THEME_OPTIONS.length).toBe(7);
+      expect(THEME_OPTIONS.length).toBe(8);
       expect(frame).toContain("Theme Picker");
       expect(frame).toContain("default");
       expect(frame).toContain("dracula");

@@ -1,3 +1,5 @@
+import type { ErrorDetails } from "../utils/errors";
+
 export type {
   DiffScope,
   DiffFilterTab,
@@ -38,18 +40,39 @@ export type ActiveModal =
 
 export type LayoutBreakpoint = "compact" | "standard" | "wide";
 
+export type SidebarTab = "overview" | "plan" | "agents" | "gates";
+
 export type TranscriptVerbosity = "compact" | "normal" | "detailed" | "debug";
 
 export type ExecutionState =
   | "ready"
   | "connecting"
+  | "queued"
+  | "planning"
   | "thinking"
   | "calling_tool"
   | "executing"
   | "waiting_approval"
+  | "waiting_agent"
   | "retrying"
+  | "recovering"
+  | "completed"
   | "failed"
   | "cancelled";
+
+export function isBusyExecutionState(state: ExecutionState): boolean {
+  return (
+    state === "connecting" ||
+    state === "queued" ||
+    state === "planning" ||
+    state === "thinking" ||
+    state === "calling_tool" ||
+    state === "executing" ||
+    state === "waiting_agent" ||
+    state === "retrying" ||
+    state === "recovering"
+  );
+}
 
 export interface ControlPlaneStatus {
   app_name: string;
@@ -90,6 +113,10 @@ export interface TranscriptMessage {
   retryPrompt?: string;
   severity?: "error" | "warning";
   sequence_id?: number;
+  task_id?: string;
+  agent_id?: string;
+  errorDetails?: ErrorDetails;
+  bookmarked?: boolean;
 }
 
 export interface AttachmentItem {

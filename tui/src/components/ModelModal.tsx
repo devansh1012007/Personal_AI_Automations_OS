@@ -10,6 +10,7 @@ import {
 import { useKeyboard } from "@opentui/solid";
 import type { InputRenderable, KeyEvent } from "@opentui/core";
 import { THEME } from "../theme/palette";
+import { truncateByWidth } from "../utils/unicode";
 import { maskSecret, stripTerminalControls } from "../utils/sanitize";
 
 export type ProviderUpsertKind =
@@ -130,11 +131,7 @@ function isValidKind(value: string): value is ProviderUpsertKind {
   return (PROVIDER_KINDS as ReadonlyArray<string>).includes(value);
 }
 
-function truncateText(text: string, maxLen: number): string {
-  if (text.length <= maxLen) return text;
-  if (maxLen <= 1) return "…";
-  return `${text.slice(0, maxLen - 1)}…`;
-}
+const truncateText = truncateByWidth;
 
 function formatLatency(ms: number): string {
   if (!Number.isFinite(ms)) return "?ms";

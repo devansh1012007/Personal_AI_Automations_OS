@@ -9,6 +9,24 @@ export interface ActiveTrigger {
 }
 
 const WHITESPACE_RE = /\s/;
+const FILE_LINE_RANGE_RE = /^(.*?)(:L?\d+(?:-\d+)?)$/i;
+
+/**
+ * Splits an `@file` query into its base path query and optional `:L1-L2` / `:10-20` suffix.
+ */
+export function parseFileLineRange(query: string): {
+  pathQuery: string;
+  lineRange: string;
+} {
+  const match = FILE_LINE_RANGE_RE.exec(query);
+  if (!match) {
+    return { pathQuery: query, lineRange: "" };
+  }
+  return {
+    pathQuery: match[1] ?? "",
+    lineRange: match[2] ?? "",
+  };
+}
 
 const NONE_TRIGGER = (cursor: number): ActiveTrigger => ({
   kind: "none",

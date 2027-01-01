@@ -59,6 +59,11 @@ export interface SplitDiffRow {
   right: DiffHunkLine | null;
 }
 
+export interface WordDiffSpan {
+  text: string;
+  changed: boolean;
+}
+
 export interface DiffChangeSummary {
   created: number;
   modified: number;
@@ -117,6 +122,77 @@ export function buildSplitRows(hunk: DiffHunk): SplitDiffRow[] {
 }
 
 /**
+ * Computes intra-line word/character spans for paired deleted and added lines.
+ * Uses fast common-prefix + common-suffix trimming so modified regions stand out cleanly.
+ */
+export function computeWordDiffSpans(
+  oldText: string,
+  newText: string,
+): { oldSpans: WordDiffSpan[]; newSpans: WordDiffSpan[] } {
+  if (oldText === newText) {
+    return {
+      oldSpans: oldText ? [{ text: oldText, changed: false }] : [],
+      newSpans: newText ? [{ text: newText, changed: false }] : [],
+    };
+  }
+
+  let prefixLen = 0;
+  const maxPrefix = Math.min(oldText.length, newText.length);
+  while (prefixLen < maxPrefix && oldText[prefixLen] === newText[prefixLen]) {
+    prefixLen += 1;
+  }
+
+  let suffixLen = 0;
+  const maxSuffix = Math.min(oldText.length - prefixLen, newText.length - prefixLen);
+  while (
+    suffixLen < maxSuffix &&
+    oldText[oldText.length - 1 - suffixLen] === newText[newText.length - 1 - suffixLen]
+  ) {
+    suffixLen += 1;
+  }
+
+  const buildSpans = (text: string): WordDiffSpan[] => {
+    const spans: WordDiffSpan[] = [];
+    const prefix = text.slice(0, prefixLen);
+    const middle = text.slice(prefixLen, text.length - suffixLen);
+    const suffix = suffixLen > 0 ? text.slice(text.length - suffixLen) : "";
+    if (prefix) spans.push({ text: prefix, changed: false });
+    if (middle) spans.push({ text: middle, changed: true });
+    if (suffix) spans.push({ text: suffix, changed: false });
+    return spans;
+  };
+
+  return {
+    oldSpans: buildSpans(oldText),
+    newSpans: buildSpans(newText),
+  };
+}
+
+/**
+ * Returns a compact staged/unstaged badge: "SU" (both), "S" (staged), "U" (unstaged), or "".
+ */
+export function formatStageBadge(file: DiffFileEntry): "SU" | "S" | "U" | "" {
+  if (file.staged && file.unstaged) return "SU";
+  if (file.staged) return "S";
+  if (file.unstaged || file.status === "?") return "U";
+  return "";
+}
+
+/**
+ * Computes the vertical row offset of each hunk header within the diff scrollbox.
+ */
+export function computeHunkLineOffsets(hunks: DiffHunk[], viewMode: DiffViewMode): number[] {
+  const offsets: number[] = [];
+  let row = 0;
+  for (const hunk of hunks) {
+    offsets.push(row);
+    const bodyRows = viewMode === "split" ? buildSplitRows(hunk).length : hunk.lines.length;
+    row += 1 + bodyRows; // 1 header row + body rows
+  }
+  return offsets;
+}
+
+/**
  * Lightweight syntax classification for readable diff line tinting.
  */
 export function classifySyntaxTint(lineText: string): SyntaxTint {
@@ -147,7 +223,9 @@ export function formatVisibleWhitespace(text: string, showWhitespace: boolean): 
 }
 
 /**
- * Filters diff file entries by active review tab and case-insensitive path query.
+ * Filters diff file entries by active review tab and query.
+ * Supports structured tokens: `ext:<extension>` (e.g. `ext:ts`), `status:<M|A|D|R|?>`,
+ * plus case-insensitive path substrings.
  */
 export function filterDiffFiles(
   files: DiffFileEntry[],
@@ -155,7 +233,10 @@ export function filterDiffFiles(
   reviewedPaths: ReadonlySet<string>,
   query: string,
 ): DiffFileEntry[] {
-  const needle = query.trim().toLowerCase();
+  const rawTokens = query
+    .trim()
+    .split(/\s+/)
+    .filter((token) => token.length > 0);
 
   return files.filter((file) => {
     if (tab === "unstaged" && !file.unstaged && file.status !== "?") {
@@ -167,8 +248,27 @@ export function filterDiffFiles(
     if (tab === "unreviewed" && reviewedPaths.has(file.path)) {
       return false;
     }
-    if (needle.length > 0 && !file.path.toLowerCase().includes(needle)) {
-      return false;
+
+    const lowerPath = file.path.toLowerCase();
+    for (const token of rawTokens) {
+      const lowerToken = token.toLowerCase();
+      if (lowerToken.startsWith("ext:")) {
+        const ext = lowerToken.slice(4).replace(/^\./, "");
+        if (ext && !lowerPath.endsWith(`.${ext}`)) {
+          return false;
+        }
+        continue;
+      }
+      if (lowerToken.startsWith("status:")) {
+        const statusFilter = token.slice(7).toUpperCase();
+        if (statusFilter && file.status.toUpperCase() !== statusFilter) {
+          return false;
+        }
+        continue;
+      }
+      if (!lowerPath.includes(lowerToken)) {
+        return false;
+      }
     }
     return true;
   });

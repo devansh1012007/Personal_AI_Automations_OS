@@ -16,6 +16,8 @@ import {
 } from "../utils/sanitize";
 import { ModalShell } from "./ModalShell";
 
+export const MAX_SEARCH_RESULTS = 200;
+
 export interface SearchMatch {
   msgId: string;
   author: string;
@@ -48,8 +50,8 @@ function buildSnippet(text: string, queryLower: string, maxLen = 68): string {
 
 /**
  * In-transcript search dialog (Ctrl+F). Matches across message content and
- * tool summaries, displays match count and active index (K/N), and jumps to
- * the selected message.
+ * tool summaries (bounded at MAX_SEARCH_RESULTS), displays match count and
+ * active index (K/N), and jumps to the selected message.
  */
 export const SearchModal: Component<SearchModalProps> = (props) => {
   const [query, setQuery] = createSignal("");
@@ -66,11 +68,16 @@ export const SearchModal: Component<SearchModalProps> = (props) => {
     }
   });
 
-  const matches = createMemo<SearchMatch[]>(() => {
+  const searchResult = createMemo<{ items: SearchMatch[]; capped: boolean }>(() => {
     const q = query().trim().toLowerCase();
-    if (!q) return [];
+    if (!q) return { items: [], capped: false };
     const results: SearchMatch[] = [];
+    let capped = false;
     for (const msg of props.messages) {
+      if (results.length >= MAX_SEARCH_RESULTS) {
+        capped = true;
+        break;
+      }
       if (msg.content && msg.content.toLowerCase().includes(q)) {
         results.push({
           msgId: msg.id,
@@ -83,6 +90,10 @@ export const SearchModal: Component<SearchModalProps> = (props) => {
       }
       if (msg.tool_cards && msg.tool_cards.length > 0) {
         for (const card of msg.tool_cards) {
+          if (results.length >= MAX_SEARCH_RESULTS) {
+            capped = true;
+            break;
+          }
           const combined = `${card.tool_name}: ${card.summary}`;
           if (combined.toLowerCase().includes(q)) {
             results.push({
@@ -97,8 +108,10 @@ export const SearchModal: Component<SearchModalProps> = (props) => {
         }
       }
     }
-    return results;
+    return { items: results, capped };
   });
+
+  const matches = createMemo(() => searchResult().items);
 
   const clampedIndex = createMemo(() => {
     const len = matches().length;
@@ -110,9 +123,10 @@ export const SearchModal: Component<SearchModalProps> = (props) => {
 
   const matchCounterText = createMemo(() => {
     const total = matches().length;
-    const matchWord = total === 1 ? "match" : "matches";
-    const position = total > 0 ? `${clampedIndex() + 1}/${total}` : "0/0";
-    return `${total} ${matchWord} (${position})`;
+    const suffix = searchResult().capped ? "+" : "";
+    const matchWord = total === 1 && !suffix ? "match" : "matches";
+    const position = total > 0 ? `${clampedIndex() + 1}/${total}${suffix}` : "0/0";
+    return `${total}${suffix} ${matchWord} (${position})`;
   });
 
   const nextMatch = () => {
@@ -152,6 +166,17 @@ export const SearchModal: Component<SearchModalProps> = (props) => {
     if (event.name === "up" || (event.ctrl && event.name === "p")) {
       event.preventDefault?.();
       prevMatch();
+      return;
+    }
+    if (event.name === "home") {
+      event.preventDefault?.();
+      setActiveIndex(0);
+      return;
+    }
+    if (event.name === "end") {
+      event.preventDefault?.();
+      const len = matches().length;
+      if (len > 0) setActiveIndex(len - 1);
       return;
     }
     if (event.name === "return" || event.name === "enter") {

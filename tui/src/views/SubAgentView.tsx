@@ -1,4 +1,5 @@
 import { For, Show, createMemo, createSignal, type Component } from "solid-js";
+import { useKeyboard } from "@opentui/solid";
 import type { ScrollBoxRenderable } from "@opentui/core";
 import type {
   DashboardTaskEntry,
@@ -157,6 +158,28 @@ export const SubAgentView: Component<SubAgentViewProps> = (props) => {
   const agentBadge = createMemo(() =>
     props.subAgent ? subAgentStatusBadge(props.subAgent.status) : null,
   );
+
+  useKeyboard((event) => {
+    if (!props.focused) return;
+    if (event.name === "escape") {
+      event.preventDefault?.();
+      props.onBackToPlanner?.();
+      return;
+    }
+    if (event.name === "s" && !event.ctrl && !event.meta) {
+      event.preventDefault?.();
+      props.onSwitchSubAgent?.();
+      return;
+    }
+    if (event.name === "e" && !event.ctrl && !event.meta) {
+      event.preventDefault?.();
+      const cards = allToolCards();
+      const anyCollapsed = cards.some((c) => !isCardExpanded(c));
+      const next: Record<string, boolean> = {};
+      for (const c of cards) next[c.id] = anyCollapsed;
+      setExpandedCards(next);
+    }
+  });
 
   return (
     <box

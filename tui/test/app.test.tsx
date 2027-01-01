@@ -128,7 +128,8 @@ describe("App 15-element chrome shell", () => {
       // (15) Footer / status line
       expect(frame).toContain("gates:2");
       expect(frame).toContain("tasks:3");
-      expect(frame).toContain("[wide]");
+      expect(frame).toContain("verb:normal");
+      expect(frame).not.toContain("[wide]");
 
       // SidebarPane visible at wide width
       expect(frame).toContain("VIEWS");

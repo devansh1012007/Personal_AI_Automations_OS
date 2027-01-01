@@ -4,6 +4,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  onCleanup,
   type Component,
 } from "solid-js";
 import { useKeyboard } from "@opentui/solid";
@@ -88,11 +89,12 @@ function agentStatusBadge(status: string): {
   if (
     normalized.includes("await") ||
     normalized.includes("approv") ||
-    normalized.includes("wait") ||
-    normalized.includes("gate") ||
-    normalized.includes("pend")
+    normalized.includes("gate")
   ) {
     return { label: "⚠ AWAITING APPROVAL", color: THEME.warning };
+  }
+  if (normalized.includes("wait") || normalized.includes("pend")) {
+    return { label: "◐ PENDING", color: THEME.warning };
   }
   if (
     normalized.includes("run") ||
@@ -224,14 +226,14 @@ export const AgentMonitorView: Component<AgentMonitorViewProps> = (props) => {
       cycleTab(1);
       return;
     }
-    if (name === "up") {
+    if (name === "up" || name === "k") {
       const count = activeRowCount();
       if (count > 0) {
         setSelectedIndex((prev) => (prev > 0 ? prev - 1 : count - 1));
       }
       return;
     }
-    if (name === "down") {
+    if (name === "down" || name === "j") {
       const count = activeRowCount();
       if (count > 0) {
         setSelectedIndex((prev) => (prev < count - 1 ? prev + 1 : 0));
@@ -252,6 +254,11 @@ export const AgentMonitorView: Component<AgentMonitorViewProps> = (props) => {
     }
   });
 
+  let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => {
+    if (copyResetTimer) clearTimeout(copyResetTimer);
+  });
+
   const handleCopy = (ev: MonitorEventEntry) => {
     const parts = [
       ev.title ? stripTerminalControls(ev.title) : "",
@@ -260,6 +267,8 @@ export const AgentMonitorView: Component<AgentMonitorViewProps> = (props) => {
     ].filter(Boolean);
     props.onCopyEvent?.(parts.join("\n"));
     setCopiedId(ev.id);
+    if (copyResetTimer) clearTimeout(copyResetTimer);
+    copyResetTimer = setTimeout(() => setCopiedId(null), 2000);
   };
 
   const tabButton = (tab: MonitorTab, label: string, count: number) => {
@@ -355,7 +364,7 @@ export const AgentMonitorView: Component<AgentMonitorViewProps> = (props) => {
 
       {/* Main body: optional ContextCostPanel header/side card + active tab scrollbox */}
       <box
-        flexDirection={showSideContext() ? "column" : "column"}
+        flexDirection="column"
         flexGrow={1}
         width="100%"
         minWidth={0}

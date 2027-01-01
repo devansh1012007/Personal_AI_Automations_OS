@@ -14,35 +14,39 @@ export interface NotificationItem {
   detail?: string;
   timestamp: string;
   read?: boolean;
+  count?: number;
 }
 
 export interface NotificationCenterProps {
   notifications: NotificationItem[];
   mode?: "inline" | "drawer";
   maxVisible?: number;
+  compact?: boolean;
   onDismiss: (id: string) => void;
   onClearAll: () => void;
 }
 
 function levelStyle(level: NotificationLevel): {
   glyph: string;
+  tag: string;
   color: string;
 } {
   switch (level) {
     case "success":
-      return { glyph: "✓", color: THEME.success };
+      return { glyph: "✓", tag: "OK", color: THEME.success };
     case "warning":
-      return { glyph: "⚠", color: THEME.warning };
+      return { glyph: "⚠", tag: "WARN", color: THEME.warning };
     case "error":
-      return { glyph: "✕", color: THEME.error };
+      return { glyph: "✕", tag: "ERR", color: THEME.error };
     case "info":
     default:
-      return { glyph: "ℹ", color: THEME.info };
+      return { glyph: "ℹ", tag: "INFO", color: THEME.info };
   }
 }
 
 const NotificationRow: Component<{
   item: NotificationItem;
+  compact?: boolean;
   onDismiss: (id: string) => void;
 }> = (props) => {
   const style = createMemo(() => levelStyle(props.item.level));
@@ -51,6 +55,9 @@ const NotificationRow: Component<{
     props.item.detail ? stripTerminalControls(props.item.detail) : "",
   );
   const safeTime = createMemo(() => stripSingleLineControls(props.item.timestamp));
+  const repeatCount = createMemo(() =>
+    props.item.count && props.item.count > 1 ? props.item.count : 0,
+  );
 
   return (
     <box
@@ -58,8 +65,8 @@ const NotificationRow: Component<{
       width="100%"
       minWidth={0}
       backgroundColor={THEME.surfaceAlt}
-      border={true}
-      borderStyle="rounded"
+      border={props.compact ? undefined : true}
+      borderStyle={props.compact ? undefined : "rounded"}
       borderColor={props.item.read ? THEME.border : style().color}
       paddingX={1}
       gap={0}
@@ -74,11 +81,16 @@ const NotificationRow: Component<{
       >
         <box flexDirection="row" gap={1} alignItems="center" flexShrink={1} minWidth={0}>
           <text fg={style().color} flexShrink={0}>
-            <strong>{style().glyph}</strong>
+            <strong>{style().glyph} [{style().tag}]</strong>
           </text>
           <text fg={props.item.read ? THEME.textMuted : THEME.text} wrapMode="none">
             <strong>{safeTitle()}</strong>
           </text>
+          <Show when={repeatCount() > 0}>
+            <text fg={THEME.warning} flexShrink={0} wrapMode="none">
+              ×{repeatCount()}
+            </text>
+          </Show>
         </box>
         <box flexDirection="row" gap={1} alignItems="center" flexShrink={0}>
           <Show when={safeTime()}>
@@ -93,7 +105,7 @@ const NotificationRow: Component<{
           </box>
         </box>
       </box>
-      <Show when={safeDetail()}>
+      <Show when={!props.compact && safeDetail()}>
         <text fg={THEME.textMuted} wrapMode="word">
           {safeDetail()}
         </text>
@@ -178,7 +190,11 @@ export const NotificationCenter: Component<NotificationCenterProps> = (props) =>
             <box flexDirection="column" width="100%" minWidth={0} gap={0}>
               <For each={visibleItems()}>
                 {(item) => (
-                  <NotificationRow item={item} onDismiss={props.onDismiss} />
+                  <NotificationRow
+                    item={item}
+                    compact={props.compact}
+                    onDismiss={props.onDismiss}
+                  />
                 )}
               </For>
             </box>
@@ -201,7 +217,11 @@ export const NotificationCenter: Component<NotificationCenterProps> = (props) =>
               <box flexDirection="column" width="100%" minWidth={0} gap={0}>
                 <For each={visibleItems()}>
                   {(item) => (
-                    <NotificationRow item={item} onDismiss={props.onDismiss} />
+                    <NotificationRow
+                      item={item}
+                      compact={props.compact}
+                      onDismiss={props.onDismiss}
+                    />
                   )}
                 </For>
               </box>

@@ -1,11 +1,13 @@
 import { For, Show, createMemo, type Component } from "solid-js";
 import { THEME } from "../theme/palette";
 import { collapseToSingleLine } from "../utils/sanitize";
+import type { AttachmentItem } from "../bridge/types";
 
 export interface QueuedPromptItem {
   id: string;
   text: string;
   createdAt: string;
+  attachments?: AttachmentItem[];
 }
 
 export interface PromptQueueBarProps {
@@ -14,6 +16,7 @@ export interface PromptQueueBarProps {
   maxPreviewLen?: number;
   onMoveUp: (id: string) => void;
   onMoveDown: (id: string) => void;
+  onEdit?: (id: string) => void;
   onRemove: (id: string) => void;
   onSteerNow: (id: string) => void;
   onClearQueue: () => void;
@@ -73,6 +76,7 @@ export const PromptQueueBar: Component<PromptQueueBarProps> = (props) => {
             const isFirst = () => index() === 0;
             const isLast = () => index() === props.queue.length - 1;
             const preview = () => collapseToSingleLine(item.text, previewLen());
+            const attCount = () => item.attachments?.length ?? 0;
 
             return (
               <box
@@ -89,6 +93,11 @@ export const PromptQueueBar: Component<PromptQueueBarProps> = (props) => {
                   <text fg={THEME.textDim} flexShrink={0} wrapMode="none">
                     #{index() + 1}
                   </text>
+                  <Show when={attCount() > 0}>
+                    <text fg={THEME.accent} flexShrink={0} wrapMode="none">
+                      📎{attCount()}
+                    </text>
+                  </Show>
                   <text fg={THEME.text} wrapMode="none">
                     {preview()}
                   </text>
@@ -104,6 +113,13 @@ export const PromptQueueBar: Component<PromptQueueBarProps> = (props) => {
                       [↓]
                     </text>
                   </box>
+                  <Show when={props.onEdit}>
+                    <box onMouseDown={() => props.onEdit?.(item.id)}>
+                      <text fg={THEME.text} wrapMode="none">
+                        [Edit]
+                      </text>
+                    </box>
+                  </Show>
                   <box onMouseDown={() => props.onSteerNow(item.id)}>
                     <text fg={THEME.accent} wrapMode="none">
                       <strong>[Steer]</strong>

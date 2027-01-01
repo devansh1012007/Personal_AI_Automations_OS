@@ -17,20 +17,21 @@ import {
   useTerminalDimensions,
 } from "@opentui/solid";
 import type { ControlPlaneClient } from "./bridge/client";
-import type {
-  ActiveModal,
-  DashboardTaskEntry,
-  DiffScope,
-  LedgerEventView,
-  PlanStepItem,
-  ProvidersCatalogResponse,
-  ProviderUpsertRequest,
-  SendTurnResponse,
-  SettingsSchemaResponse,
-  SubAgentSummary,
-  TranscriptMessage,
-  TranscriptVerbosity,
-  ViewTier,
+import {
+  isBusyExecutionState,
+  type ActiveModal,
+  type DashboardTaskEntry,
+  type DiffScope,
+  type LedgerEventView,
+  type PlanStepItem,
+  type ProvidersCatalogResponse,
+  type ProviderUpsertRequest,
+  type SendTurnResponse,
+  type SettingsSchemaResponse,
+  type SubAgentSummary,
+  type TranscriptMessage,
+  type TranscriptVerbosity,
+  type ViewTier,
 } from "./bridge/types";
 import {
   expandCustomCommandTemplate,
@@ -50,13 +51,15 @@ import {
 } from "./state/store";
 import {
   computeBreakpoint,
+  computeResponsiveTier,
   listThemes,
   setActiveTheme,
   THEME,
   type ThemeName,
 } from "./theme/palette";
+import { classifyError } from "./utils/errors";
 import { stripTerminalControls } from "./utils/sanitize";
-import { setTerminalTitle } from "./utils/terminal_caps";
+import { copyWithFeedback, detectTerminalCapabilities, resetTerminalTitle, setTerminalTitle } from "./utils/terminal_caps";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import { ComposerShell, type SkillCatalogEntry } from "./components/ComposerShell";
 import { ConfirmModal } from "./components/ConfirmModal";
@@ -80,7 +83,6 @@ import { SidebarPane } from "./components/SidebarPane";
 import { StatusFooter } from "./components/StatusFooter";
 import { SubAgentPickerModal } from "./components/SubAgentPickerModal";
 import { ThemePickerModal } from "./components/ThemePickerModal";
-import { copyToClipboardOsc52 } from "./components/TranscriptPane";
 import { WhichKeyOverlay, type WhichKeyId } from "./components/WhichKeyOverlay";
 import { NewsAiView } from "./views/NewsAiView";
 import { DashboardView } from "./views/DashboardView";
@@ -358,21 +360,8 @@ function extractSubAgentsFromLedger(
     byId.set(rawId, existing);
   }
 
-  if (byId.size === 0 && task && task.sub_agent_count > 0) {
-    for (let i = 0; i < task.sub_agent_count; i++) {
-      const id = `sub-agent-${i + 1}`;
-      byId.set(id, {
-        id,
-        role: `worker-${i + 1}`,
-        status: task.status === "completed" ? "completed" : "running",
-        summary: `Assigned to ${task.goal}`,
-        stepsCompleted: task.status === "completed" ? 1 : 0,
-        totalSteps: 1,
-        lastUpdated: task.updated_at ?? undefined,
-      });
-    }
-  }
-
+  // Do not fabricate placeholder worker-1..N entries when the ledger has no real sub-agent events.
+  void task;
   return Array.from(byId.values());
 }
 
@@ -532,8 +521,15 @@ export const App: Component<AppProps> = (props) => {
   const store = createControlPlaneStore(props.initialState);
   const { state, setState } = store;
 
+  const terminalCaps = detectTerminalCapabilities();
   const dimensions = useTerminalDimensions();
   const breakpoint = createMemo(() => computeBreakpoint(dimensions().width));
+  const responsiveTier = createMemo(() =>
+    computeResponsiveTier(dimensions().width, dimensions().height),
+  );
+  const compactChrome = createMemo(
+    () => responsiveTier().heightTier === "minimal" || responsiveTier().heightTier === "compact" || responsiveTier().widthTier === "emergency",
+  );
 
   const composerEngine = new ComposerEngine();
   const activeShellProcs = new Set<ReturnType<typeof Bun.spawn>>();
@@ -626,6 +622,31 @@ export const App: Component<AppProps> = (props) => {
   let activeTurnAbortController: AbortController | null = null;
   let activeStreamingMsgId: string | null = null;
   let activeTurnPrompt: string | null = null;
+  let pendingDeltaBuffer = "";
+  let pendingDeltaMsgId: string | null = null;
+  let deltaFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const flushPendingDelta = (targetMsgId?: string | null) => {
+    if (deltaFlushTimer !== null) {
+      clearTimeout(deltaFlushTimer);
+      deltaFlushTimer = null;
+    }
+    const msgId = targetMsgId ?? pendingDeltaMsgId;
+    if (pendingDeltaBuffer && msgId) {
+      const chunk = pendingDeltaBuffer;
+      pendingDeltaBuffer = "";
+      store.appendMessageDelta(msgId, chunk);
+    } else {
+      pendingDeltaBuffer = "";
+    }
+    pendingDeltaMsgId = null;
+  };
+
+  const restoreDraftIfEmpty = (prompt: string) => {
+    if (composerValue().trim().length === 0) {
+      setComposerValue(prompt);
+    }
+  };
 
   const killActiveShellProcs = () => {
     for (const proc of activeShellProcs) {
@@ -656,6 +677,7 @@ export const App: Component<AppProps> = (props) => {
       }
       if (activeStreamingMsgId) {
         const msgId = activeStreamingMsgId;
+        flushPendingDelta(msgId);
         activeStreamingMsgId = null;
         store.finalizeStreamingMessage(msgId, {
           content: "Turn cancelled by user.",
@@ -670,20 +692,38 @@ export const App: Component<AppProps> = (props) => {
   };
 
   onCleanup(() => {
+    dashboardReqId += 1;
+    taskLedgerReqId += 1;
     providersReqId += 1;
     settingsReqId += 1;
     statusReqId += 1;
     diffReqId += 1;
+    sessionsReqId += 1;
+    monitorReqId += 1;
+    if (deltaFlushTimer !== null) {
+      clearTimeout(deltaFlushTimer);
+      deltaFlushTimer = null;
+    }
+    pendingDeltaBuffer = "";
+    pendingDeltaMsgId = null;
     if (activeTurnAbortController) {
       activeTurnAbortController.abort();
       activeTurnAbortController = null;
     }
     killActiveShellProcs();
+    resetTerminalTitle(process.stdout, terminalCaps);
   });
 
   const showSidebar = createMemo(
     () => breakpoint() !== "compact" && state.sidebarVisible,
   );
+
+  // Prevent dangling focus on hidden SidebarPane when terminal shrinks to compact.
+  createEffect(() => {
+    if (!showSidebar() && state.focusedPane === "sidebar") {
+      setState("focusedPane", "composer");
+    }
+  });
   const sidebarWidth = createMemo(() => (breakpoint() === "wide" ? 36 : 28));
 
   const activeTask = createMemo<DashboardTaskEntry | null>(
@@ -716,12 +756,13 @@ export const App: Component<AppProps> = (props) => {
     if (!sa) return [];
     const target = sa.id.toLowerCase();
     const role = sa.role.toLowerCase();
-    return activeTaskMessages().filter(
-      (msg) =>
-        msg.author.toLowerCase() === target ||
-        msg.author.toLowerCase() === role ||
-        msg.content.toLowerCase().includes(target),
-    );
+    return activeTaskMessages().filter((msg) => {
+      if (msg.agent_id) {
+        return msg.agent_id.toLowerCase() === target;
+      }
+      const author = msg.author.toLowerCase();
+      return author === target || author === role;
+    });
   });
 
   const refreshDashboard = async () => {
@@ -789,6 +830,15 @@ export const App: Component<AppProps> = (props) => {
       await refreshDashboard();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      const isConflict = /409|already resolved|conflict/i.test(msg);
+      if (isConflict) {
+        setState(
+          "statusMessage",
+          `Gate for ${taskId.slice(0, 8)} was already resolved — refreshed dashboard`,
+        );
+        void refreshDashboard();
+        return;
+      }
       setState("statusMessage", `Gate error: ${msg}`);
       throw err;
     } finally {
@@ -882,10 +932,12 @@ export const App: Component<AppProps> = (props) => {
       throw new Error("Offline mode: cannot revert file");
     }
     const res = await props.client.revertGitFile(path);
-    setState(
-      "statusMessage",
-      res.message || (res.reverted ? `Reverted ${path}` : `Could not revert ${path}`),
-    );
+    if (!res.reverted) {
+      const errMsg = res.message || `Could not revert ${path}`;
+      setState("statusMessage", errMsg);
+      throw new Error(errMsg);
+    }
+    setState("statusMessage", res.message || `Reverted ${path}`);
     await refreshDiff();
   };
 
@@ -893,10 +945,7 @@ export const App: Component<AppProps> = (props) => {
 
   const isTurnBusy = (): boolean =>
     activeTurnAbortController !== null ||
-    state.executionState === "connecting" ||
-    state.executionState === "thinking" ||
-    state.executionState === "calling_tool" ||
-    state.executionState === "executing";
+    isBusyExecutionState(state.executionState);
 
   const refreshMonitoring = async () => {
     if (!props.client) {
@@ -1273,6 +1322,9 @@ export const App: Component<AppProps> = (props) => {
 
   const handleSelectSession = async (sessionId: string) => {
     store.closeModal();
+    if (isTurnBusy()) {
+      abortActiveTurn();
+    }
     if (!props.client) {
       setState("sessionId", sessionId);
       setState("statusMessage", `Selected session ${sessionId.slice(0, 8)}`);
@@ -1312,7 +1364,7 @@ export const App: Component<AppProps> = (props) => {
       });
       setState("sessionId", detail.session.session_id);
       setState("sessionTitle", detail.session.name || detail.session.session_id.slice(0, 12));
-      setState("messages", mapped);
+      store.setMessages(mapped);
       store.clearAttachments();
       store.setLastFailedPrompt(null);
       store.setViewTier("news_ai");
@@ -1325,9 +1377,12 @@ export const App: Component<AppProps> = (props) => {
 
   const handleNewSession = () => {
     store.closeModal();
+    if (isTurnBusy()) {
+      abortActiveTurn();
+    }
     setState("sessionId", null);
     setState("sessionTitle", "News AI");
-    setState("messages", []);
+    store.setMessages([]);
     store.clearAttachments();
     store.setLastFailedPrompt(null);
     store.setSearchHighlightMessageId(null);
@@ -1422,8 +1477,8 @@ export const App: Component<AppProps> = (props) => {
   useSelectionHandler((selection) => {
     const text = selection.getSelectedText();
     if (text) {
-      copyToClipboardOsc52(text);
-      setState("statusMessage", "Copied selection (OSC-52)");
+      const result = copyWithFeedback(text);
+      setState("statusMessage", result.ok ? result.message : "Copy failed");
     }
   });
 
@@ -1431,6 +1486,20 @@ export const App: Component<AppProps> = (props) => {
   useKeyboard((key) => {
     if (key.defaultPrevented) return;
     if (key.ctrl && key.name === "c") {
+      if (state.activeModal !== "none") {
+        store.closeModal();
+        setState("statusMessage", "Closed modal");
+        return;
+      }
+      if (activeTurnAbortController !== null || activeShellProcs.size > 0) {
+        abortActiveTurn();
+        return;
+      }
+      if (composerValue().trim().length > 0) {
+        setComposerValue("");
+        setState("statusMessage", "Cleared draft — press Ctrl+C again to exit");
+        return;
+      }
       props.client?.disconnect();
       props.onExit?.();
       return;
@@ -1462,11 +1531,11 @@ export const App: Component<AppProps> = (props) => {
 
     if (!action) return;
 
-    // Ignore all global actions except close_modal and open_palette while a modal is open.
+    // Ignore all global actions except close_modal (and open_palette when not in confirm dialog).
     if (
       state.activeModal !== "none" &&
       action !== "close_modal" &&
-      action !== "open_palette"
+      !(action === "open_palette" && state.activeModal !== "confirm")
     ) {
       return;
     }
@@ -1937,7 +2006,7 @@ export const App: Component<AppProps> = (props) => {
           return;
         }
         store.setExecutionState("retrying", "Retrying last prompt...");
-        await handleSubmitTurn(prompt);
+        await handleSubmitTurn(prompt, { bypassQueue: true });
         return;
       }
       case "/task":
@@ -2215,7 +2284,13 @@ export const App: Component<AppProps> = (props) => {
                 break;
               case "turn.delta":
                 store.setExecutionState("executing", "Streaming response...");
-                store.appendMessageDelta(streamingMsgId, stripTerminalControls(ev.delta));
+                pendingDeltaMsgId = streamingMsgId;
+                pendingDeltaBuffer += stripTerminalControls(ev.delta);
+                if (deltaFlushTimer === null) {
+                  deltaFlushTimer = setTimeout(() => {
+                    flushPendingDelta(streamingMsgId);
+                  }, 32);
+                }
                 break;
               case "turn.completed":
                 break;
@@ -2234,6 +2309,8 @@ export const App: Component<AppProps> = (props) => {
         );
       }
 
+      flushPendingDelta(streamingMsgId);
+
       if (abortController.signal.aborted) {
         return;
       }
@@ -2244,13 +2321,14 @@ export const App: Component<AppProps> = (props) => {
       );
       if (res.status === "failed" || (res.error && !res.reply)) {
         store.setLastFailedPrompt(trimmed);
-        setComposerValue(trimmed);
+        restoreDraftIfEmpty(trimmed);
         store.finalizeStreamingMessage(streamingMsgId, {
           id: `assistant-${res.turn_id}`,
           content: finalContent,
           duration_ms: elapsedMs,
           failed: true,
           severity: "error",
+          errorDetails: classifyError(res.error ?? finalContent, "chat_turn"),
           retryPrompt: trimmed,
         });
         store.setExecutionState("failed", res.error ?? "Turn failed");
@@ -2287,9 +2365,10 @@ export const App: Component<AppProps> = (props) => {
       const isAbort =
         abortController.signal.aborted ||
         (err instanceof Error && err.name === "AbortError");
+      flushPendingDelta(streamingMsgId);
       if (isAbort) {
         store.setLastFailedPrompt(trimmed);
-        setComposerValue(trimmed);
+        restoreDraftIfEmpty(trimmed);
         if (activeStreamingMsgId === streamingMsgId) {
           store.finalizeStreamingMessage(streamingMsgId, {
             content: "Turn cancelled by user.",
@@ -2302,14 +2381,16 @@ export const App: Component<AppProps> = (props) => {
         setState("statusMessage", "Cancelled");
       } else {
         const msg = err instanceof Error ? err.message : String(err);
+        const classified = classifyError(msg, "chat_turn");
         store.setLastFailedPrompt(trimmed);
-        setComposerValue(trimmed);
+        restoreDraftIfEmpty(trimmed);
         const existingStreaming = state.messages.some((m) => m.id === streamingMsgId);
         if (existingStreaming) {
           store.finalizeStreamingMessage(streamingMsgId, {
             content: msg,
             failed: true,
             severity: "error",
+            errorDetails: classified,
             retryPrompt: trimmed,
           });
         } else {
@@ -2321,6 +2402,7 @@ export const App: Component<AppProps> = (props) => {
             timestamp: nowTimestamp(),
             failed: true,
             severity: "error",
+            errorDetails: classified,
             retryPrompt: trimmed,
           });
         }
@@ -2390,6 +2472,12 @@ export const App: Component<AppProps> = (props) => {
         agent={state.status.active_agent}
         permission={state.status.permission_policy}
         breakpoint={breakpoint()}
+        compactChrome={compactChrome()}
+        onOpenModel={() => {
+          store.openModal("model");
+          setState("statusMessage", "Model selector opened");
+        }}
+        onToggleSidebar={() => store.toggleSidebar()}
       />
 
       {/* Middle Multi-Pane Region: Four-Tier Control-Plane Router + optional SidebarPane */}
@@ -2400,6 +2488,7 @@ export const App: Component<AppProps> = (props) => {
               <NewsAiView
                 messages={state.messages}
                 tasks={state.tasks}
+                activeTasksCount={state.status.active_tasks_count}
                 pendingGatesCount={state.status.pending_gates_count}
                 onOpenDashboard={() => handleSelectTier("dashboard")}
                 onSelectTask={(taskId) => void openTask(taskId)}
@@ -2409,9 +2498,16 @@ export const App: Component<AppProps> = (props) => {
                 }
                 autoFollow={state.autoFollow}
                 verbosity={state.transcriptVerbosity}
+                searchHighlightMessageId={state.searchHighlightMessageId}
+                compactChrome={compactChrome()}
+                osc8Enabled={terminalCaps.supportsOsc8}
                 onRetryPrompt={(prompt) => {
                   store.setExecutionState("retrying", "Retrying prompt...");
-                  void handleSubmitTurn(prompt);
+                  void handleSubmitTurn(prompt, { bypassQueue: true });
+                }}
+                onSwitchModel={() => {
+                  store.openModal("model");
+                  setState("statusMessage", "Model selector opened");
                 }}
                 onCopyMessage={() => setState("statusMessage", "Copied message (OSC-52)")}
                 scrollBoxRef={(el) => {
@@ -2494,6 +2590,8 @@ export const App: Component<AppProps> = (props) => {
                 activeScope={state.diffScope}
                 reviewedPaths={new Set(state.reviewedDiffPaths)}
                 width={dimensions().width - (showSidebar() ? sidebarWidth() : 0)}
+                focused={state.activeModal === "none"}
+                stale={state.diffStale}
                 onChangeScope={(scope) => {
                   store.setDiffScope(scope);
                   void refreshDiff(scope);
@@ -2502,8 +2600,8 @@ export const App: Component<AppProps> = (props) => {
                 onToggleReviewed={(path) => store.toggleReviewedDiffPath(path)}
                 onRevertFile={handleRevertDiffFile}
                 onCopyText={(text, label) => {
-                  copyToClipboardOsc52(text);
-                  setState("statusMessage", `Copied ${label} (OSC-52)`);
+                  const res = copyWithFeedback(text);
+                  setState("statusMessage", res.ok ? `Copied ${label} (${res.lines}L)` : `Failed to copy ${label}`);
                 }}
                 onBack={() => {
                   store.setViewTier("news_ai");
@@ -2528,8 +2626,8 @@ export const App: Component<AppProps> = (props) => {
                 onCompactContext={() => void handleCompactContext()}
                 onOpenTask={(taskId) => void openTask(taskId)}
                 onCopyEvent={(text) => {
-                  copyToClipboardOsc52(text);
-                  setState("statusMessage", "Copied event (OSC-52)");
+                  const res = copyWithFeedback(text);
+                  setState("statusMessage", res.ok ? res.message : "Failed to copy event");
                 }}
                 onBack={() => {
                   store.setViewTier("news_ai");
@@ -2552,6 +2650,12 @@ export const App: Component<AppProps> = (props) => {
             activeTaskId={state.activeTaskId}
             tasks={state.tasks}
             pendingGatesCount={state.status.pending_gates_count}
+            focused={
+              state.focusedPane === "sidebar" && state.activeModal === "none"
+            }
+            activeTab={state.sidebarActiveTab}
+            fileContentionCount={Object.keys(state.fileContentionMap).length}
+            onSelectTab={(tab) => store.setSidebarActiveTab(tab)}
             onSelectTier={handleSelectTier}
             onSelectTask={(taskId) => void openTask(taskId)}
           />
@@ -2587,6 +2691,7 @@ export const App: Component<AppProps> = (props) => {
         <NotificationCenter
           notifications={state.notifications}
           mode="inline"
+          compact={compactChrome()}
           onDismiss={(id) => store.dismissNotification(id)}
           onClearAll={() => store.clearNotifications()}
         />
@@ -2598,6 +2703,9 @@ export const App: Component<AppProps> = (props) => {
         activeTask={state.activeProgress?.label}
         phase={state.activeProgress?.phase}
         percent={state.activeProgress?.percent}
+        completedSteps={state.activeProgress?.completedSteps}
+        totalSteps={state.activeProgress?.totalSteps}
+        hideWhenIdle={compactChrome()}
       />
 
       {/* Queued follow-up prompts bar */}
@@ -2608,6 +2716,14 @@ export const App: Component<AppProps> = (props) => {
           onMoveUp={(id) => store.moveQueuedPrompt(id, "up")}
           onMoveDown={(id) => store.moveQueuedPrompt(id, "down")}
           onRemove={(id) => store.removeQueuedPrompt(id)}
+          onEdit={(id) => {
+            const item = state.promptQueue.find((q) => q.id === id);
+            if (!item) return;
+            store.removeQueuedPrompt(id);
+            setComposerValue(item.text);
+            setState("focusedPane", "composer");
+            setState("statusMessage", "Loaded queued prompt into composer");
+          }}
           onSteerNow={handleSteerQueuedPrompt}
           onClearQueue={() => store.clearPromptQueue()}
         />
@@ -2618,6 +2734,8 @@ export const App: Component<AppProps> = (props) => {
         value={composerValue()}
         attachments={state.attachments}
         focused={state.focusedPane === "composer" && state.activeModal === "none"}
+        busy={isTurnBusy()}
+        compactChrome={compactChrome()}
         workspaceFiles={workspaceFiles()}
         skillsCatalog={skillsCatalog()}
         customCommands={state.customCommands}
@@ -2645,7 +2763,11 @@ export const App: Component<AppProps> = (props) => {
         runtimeLabel="opentui/solid"
         executionState={state.executionState}
         executionDetail={state.executionDetail}
+        executionStartedAt={state.executionStartedAt}
         verbosity={state.transcriptVerbosity}
+        compactChrome={compactChrome()}
+        queuedCount={state.promptQueue.length}
+        onOpenGates={() => handleSelectTier("dashboard")}
         onStop={abortActiveTurn}
         onCycleVerbosity={() => {
           const next = store.cycleTranscriptVerbosity();
@@ -2656,6 +2778,19 @@ export const App: Component<AppProps> = (props) => {
       {/* Ctrl+K Interactive Command Palette */}
       <CommandPaletteModal
         visible={state.activeModal === "palette"}
+        disabledReasons={{
+          ...(!props.client
+            ? {
+                "/diff": "offline",
+                "/monitor": "offline",
+                "/compact": "offline",
+                "/model": "offline",
+                "/settings": "offline",
+                "/sessions": "offline",
+              }
+            : {}),
+          ...(!state.lastFailedPrompt ? { "/retry": "nothing to retry" } : {}),
+        }}
         onExecute={handlePaletteExecute}
         onClose={() => store.closeModal()}
       />
