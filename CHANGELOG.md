@@ -116,6 +116,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
 
 ### Fixed
 
+- `paa agent --list-tools` no longer suggests resuming a session that was never
+  saved (#589).
 - In chat, Esc on a tool confirmation now declines the request and closes the dialog
   without cancelling the turn (#316).
 - Cancelling a run while it awaits an in-process (internal) subagent now stops the run: the

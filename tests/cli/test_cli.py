@@ -991,6 +991,16 @@ class TestAgentSessions:
     question with no context to answer it from.
     """
 
+    def test_list_tools_has_no_session_to_resume(self, tmp_path: Path) -> None:
+        result = runner.invoke(app, ["agent", "--list-tools"])
+
+        assert result.exit_code == 0
+        assert "list_tasks" in result.stdout
+        assert not any(line.startswith("session ") for line in result.stdout.splitlines())
+        assert "paa agent --resume" not in result.stdout
+        assert "paa agent --continue" not in result.stdout
+        assert not list((tmp_path / "home" / "sessions").glob("*.jsonl"))
+
     def test_continue_without_a_previous_session_fails_cleanly(self) -> None:
         result = runner.invoke(app, ["agent", "--continue", "hello"])
 

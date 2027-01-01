@@ -24,8 +24,8 @@ the registry row, which declares ``openrouter`` as
 :class:`~paa.models.base.ModelTier.FRONTIER`, so the privacy accounting and the
 ``leaves_machine`` flag in any escalation record stay truthful.
 
-**Sessions are the operator's memory.** Every run ends by printing the session
-id and the two ways to pick that session up again — ``--resume <id>`` and
+**Sessions are the operator's memory.** Except for ``--list-tools``, each run
+prints the session id and two ways to pick it up again — ``--resume <id>`` and
 ``--continue`` (the most recent transcript, by the timestamp of its last turn).
 Without that line a conversation is a one-shot: the next invocation starts a
 fresh session with a fresh id and the model has no idea the last one happened.
@@ -503,18 +503,14 @@ def register_agent(app: typer.Typer) -> None:
                 _render_error(exc, floor=settings.models.escalate_at_or_above.value)
                 raise typer.Exit(1) from exc
             finally:
-                # Printed from the ``finally`` so it appears on the failure path
-                # too: a run that died still had a session, and the id is how
-                # the operator picks that transcript up again.
-                #
-                # One command per line, each with the real id: the id is a
-                # 32-char uuid an operator copies, and a single long line
-                # wraps — which splits the id across two lines and leaves them
-                # pasting half an id and a resume that finds nothing.
-                session_id = built.session.session_id
-                console.print(f"[dim]session {session_id}[/dim]")
-                console.print(f"[dim]  resume:   paa agent --resume {session_id}[/dim]")
-                console.print("[dim]  continue: paa agent --continue[/dim]")
+                # Keep recovery hints on failure, too. Listing tools runs no
+                # turn, so its fresh session id has no transcript to resume.
+                if not list_tools:
+                    # One command per line so the id stays copyable.
+                    session_id = built.session.session_id
+                    console.print(f"[dim]session {session_id}[/dim]")
+                    console.print(f"[dim]  resume:   paa agent --resume {session_id}[/dim]")
+                    console.print("[dim]  continue: paa agent --continue[/dim]")
                 await built.close()
 
         asyncio.run(_do())

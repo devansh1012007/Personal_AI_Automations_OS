@@ -124,21 +124,21 @@ it is an error *before* the runtime is built.
 ## Sessions
 
 A session is a JSON Lines transcript under `$PAA_HOME/sessions`, and it is the
-agent's memory of a conversation. Every run ends by printing the session id
-and both ways to pick that transcript up again:
+agent's memory of a conversation. Listing tools with `--list-tools` skips
+the session footer. After a conversation, the footer shows the session id
+and two commands for picking up the transcript.
 
+```text
+session 5c26dc48101d4d039facb90aaab1033c
+  resume:   paa agent --resume 5c26dc48101d4d039facb90aaab1033c
+  continue: paa agent --continue
 ```
-session 5c26dc48101d4d039facb90aaab1033c  —  paa agent --resume 5c26dc48101d4d039facb90aaab1033c  |  paa agent --continue
-```
 
-`--continue` resolves to the transcript with the newest mtime
-(`Session.latest_session`). It is *not* the last session id alphabetically:
-ids are UUID hex, so the lexicographic order of `Session.list_sessions` is
-random with respect to time. `--continue` with no transcript to continue is a
-clean message and exit 1, not a traceback.
-
-Without that line each invocation was a one-shot: a fresh session id, an empty
-window, and no memory of the previous conversation.
+Copy either command starting at `paa` and append your next prompt. Use
+`--resume` for a specific session. `--continue` picks the most recent
+transcript by the timestamp of its last turn, falling back to the file's
+modification time when the timestamp is unavailable. With no transcript
+to continue, it prints a message and exits with status 1.
 
 ## Escalation and `--modality`
 
