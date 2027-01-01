@@ -52,3 +52,8 @@ docs/agent-ops/**/*.gz
 # 20261215-p1-make-undo-real/gates/ was untracked; the written gate report
 # (gates/gate-*.md) stays tracked.
 docs/agent-ops/**/*.log
+
+# OpenTUI workspace build artifacts
+tui/node_modules/
+tui/dist/
+tui/.bun-cache/
