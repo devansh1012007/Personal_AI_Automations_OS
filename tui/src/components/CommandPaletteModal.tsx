@@ -57,6 +57,8 @@ function categoryBadge(category: CommandCategory): string {
       return "mem";
     case "cli_attest_eval":
       return "eval";
+    case "custom":
+      return "custom";
   }
 }
 

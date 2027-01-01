@@ -15,8 +15,24 @@ import type {
   ViewTier,
 } from "../bridge/types.ts";
 import { stripTerminalControls } from "../utils/sanitize";
+import type { CustomSlashCommand } from "../commands/custom_loader";
+import {
+  detectInitialTheme,
+  setActiveTheme,
+  type ThemeName,
+} from "../theme/palette";
 
 export type FocusedPane = "transcript" | "composer" | "sidebar";
+
+export interface ConfirmDialogState {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+  onConfirm: () => void;
+  onCancel?: () => void;
+}
 
 export interface ControlPlaneState {
   status: ControlPlaneStatus;
@@ -37,6 +53,11 @@ export interface ControlPlaneState {
   taskLedgers: Record<string, LedgerEventView[]>;
   viewTier: ViewTier;
   activeModal: ActiveModal;
+  modalStack: ActiveModal[];
+  confirmDialog: ConfirmDialogState | null;
+  activeTheme: ThemeName;
+  customCommands: CustomSlashCommand[];
+  searchHighlightMessageId: string | null;
   focusedPane: FocusedPane;
   sidebarVisible: boolean;
   autoFollow: boolean;
@@ -94,6 +115,11 @@ function createDefaultState(): ControlPlaneState {
     taskLedgers: {},
     viewTier: "news_ai",
     activeModal: "none",
+    modalStack: [],
+    confirmDialog: null,
+    activeTheme: detectInitialTheme(),
+    customCommands: [],
+    searchHighlightMessageId: null,
     focusedPane: "composer",
     sidebarVisible: true,
     autoFollow: true,
@@ -151,12 +177,66 @@ export function createControlPlaneStore(
     setState("attachments", (prev) => prev.filter((item) => item.id !== id));
   }
 
+  function clearAttachments(): void {
+    setState("attachments", []);
+  }
+
   function setViewTier(tier: ViewTier): void {
     setState("viewTier", tier);
   }
 
   function setActiveModal(modal: ActiveModal): void {
     setState("activeModal", modal);
+  }
+
+  function clearModals(): void {
+    setState("activeModal", "none");
+    setState("modalStack", []);
+    setState("confirmDialog", null);
+  }
+
+  function openModal(modal: ActiveModal): void {
+    if (modal === "none") {
+      clearModals();
+      return;
+    }
+    const current = state.activeModal;
+    if (current !== "none" && current !== modal) {
+      setState("modalStack", (prev) => [...prev, current]);
+    }
+    setState("activeModal", modal);
+  }
+
+  function closeModal(): void {
+    if (state.activeModal === "confirm") {
+      setState("confirmDialog", null);
+    }
+    const stack = state.modalStack;
+    if (stack.length > 0) {
+      const prev = stack[stack.length - 1] ?? "none";
+      setState("modalStack", stack.slice(0, -1));
+      setState("activeModal", prev);
+    } else {
+      setState("activeModal", "none");
+    }
+  }
+
+  function openConfirm(dialog: ConfirmDialogState): void {
+    setState("confirmDialog", dialog);
+    openModal("confirm");
+  }
+
+  function setTheme(name: ThemeName): void {
+    setActiveTheme(name);
+    setState("activeTheme", name);
+  }
+
+  function setCustomCommands(commands: CustomSlashCommand[]): void {
+    setState("customCommands", commands);
+  }
+
+  function setSearchHighlightMessageId(id: string | null): void {
+    setState("searchHighlightMessageId", id);
   }
 
   function selectTask(taskId: string | null): void {
@@ -489,9 +569,17 @@ export function createControlPlaneStore(
     appendMessage,
     addAttachment,
     removeAttachment,
+    clearAttachments,
     applyLedgerEvent,
     setViewTier,
     setActiveModal,
+    openModal,
+    closeModal,
+    clearModals,
+    openConfirm,
+    setTheme,
+    setCustomCommands,
+    setSearchHighlightMessageId,
     selectTask,
     selectSubAgent,
     setTaskLedger,

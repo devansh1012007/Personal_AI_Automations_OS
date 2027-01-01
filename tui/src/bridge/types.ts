@@ -22,7 +22,13 @@ export type ActiveModal =
   | "model"
   | "settings"
   | "palette"
-  | "sub_agent_picker";
+  | "sub_agent_picker"
+  | "sessions"
+  | "search"
+  | "help"
+  | "theme"
+  | "which-key"
+  | "confirm";
 
 export type LayoutBreakpoint = "compact" | "standard" | "wide";
 

@@ -80,7 +80,7 @@ export const ConfirmModal: Component<ConfirmModalProps> = (props) => {
       borderColor={isDestructive() ? THEME.error : THEME.borderFocus}
       width="68%"
       maxWidth={68}
-      height={12}
+      height={14}
       hints="←/→/Tab Toggle · Enter Execute · Esc Cancel"
       zIndex={130}
       onClose={props.onCancel}
@@ -91,13 +91,14 @@ export const ConfirmModal: Component<ConfirmModalProps> = (props) => {
         flexGrow={1}
         width="100%"
         minWidth={0}
-        paddingY={1}
+        paddingY={0}
         gap={1}
       >
         <box
           flexDirection="column"
           width="100%"
           minWidth={0}
+          minHeight={2}
           paddingX={1}
           flexGrow={1}
           justifyContent="center"

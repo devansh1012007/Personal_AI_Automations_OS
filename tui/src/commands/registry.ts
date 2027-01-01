@@ -1,17 +1,21 @@
+import type { CustomSlashCommand } from "./custom_loader.ts";
+
 export type CommandCategory =
   | "control_plane"
   | "composer"
   | "cli_tasks"
   | "cli_runtime"
   | "cli_memory_skills"
-  | "cli_attest_eval";
+  | "cli_attest_eval"
+  | "custom";
 
 export type CommandActionType =
   | "view"
   | "modal"
   | "composer"
   | "cli_dispatch"
-  | "task_route";
+  | "task_route"
+  | "custom_template";
 
 export interface SlashCommandDef {
   name: string;
@@ -20,8 +24,10 @@ export interface SlashCommandDef {
   description: string;
   usage: string;
   shortcut?: string;
+  badge?: string;
   actionType: CommandActionType;
   cliArgv?: string[];
+  customCommand?: CustomSlashCommand;
 }
 
 export interface AutocompleteItem {
@@ -94,12 +100,38 @@ export const SLASH_COMMANDS: ReadonlyArray<SlashCommandDef> = [
     actionType: "task_route",
   },
   {
-    name: "/help",
-    aliases: ["/?"],
+    name: "/sessions",
+    aliases: ["/resume"],
     category: "control_plane",
-    description: "Print control-plane commands, CLI quick commands, and shortcuts",
+    description: "Open the session picker to switch or resume a conversation",
+    usage: "/sessions",
+    shortcut: "Ctrl+O",
+    actionType: "modal",
+  },
+  {
+    name: "/search",
+    aliases: ["/find"],
+    category: "control_plane",
+    description: "Search messages and tool outputs in the current transcript",
+    usage: "/search",
+    shortcut: "Ctrl+F",
+    actionType: "modal",
+  },
+  {
+    name: "/theme",
+    category: "control_plane",
+    description: "Open the theme picker or switch directly to a named theme",
+    usage: "/theme [name]",
+    actionType: "modal",
+  },
+  {
+    name: "/help",
+    aliases: ["/?", "/shortcuts"],
+    category: "control_plane",
+    description: "Open keyboard shortcuts and command reference modal",
     usage: "/help [command]",
-    actionType: "composer",
+    shortcut: "F1",
+    actionType: "modal",
   },
   {
     name: "/clear",
@@ -545,14 +577,100 @@ function scoreCommand(entry: IndexedCommand, q: string): number {
   return 0;
 }
 
+let registeredCustomCommands: CustomSlashCommand[] = [];
+let registeredCustomIndexed: IndexedCommand[] = [];
+const CUSTOM_COMMAND_BY_TOKEN = new Map<string, SlashCommandDef>();
+
+function toCustomSlashCommandDef(cmd: CustomSlashCommand): SlashCommandDef {
+  return {
+    name: cmd.name.startsWith("/") ? cmd.name : `/${cmd.name}`,
+    aliases: cmd.aliases,
+    category: "custom",
+    description: cmd.description,
+    usage: cmd.usage,
+    badge: `[${cmd.scope}]`,
+    actionType: "custom_template",
+    customCommand: cmd,
+  };
+}
+
+function buildIndexedList(commands: ReadonlyArray<SlashCommandDef>, offset = 0): IndexedCommand[] {
+  return commands.map((cmd, i) => {
+    const fullName = cmd.name.toLowerCase();
+    const bareName = fullName.slice(1);
+    const aliases = (cmd.aliases ?? []).map((a) => normalizeAlias(a));
+    const bareAliases = aliases.map((a) => a.slice(1));
+    return {
+      cmd,
+      index: offset + i,
+      fullName,
+      bareName,
+      aliases,
+      bareAliases,
+      desc: cmd.description.toLowerCase(),
+    };
+  });
+}
+
+export function setCustomCommands(commands: ReadonlyArray<CustomSlashCommand>): void {
+  registeredCustomCommands = commands.slice();
+  const defs = registeredCustomCommands.map(toCustomSlashCommandDef);
+  registeredCustomIndexed = buildIndexedList(defs, INDEXED_COMMANDS.length);
+  CUSTOM_COMMAND_BY_TOKEN.clear();
+  for (const entry of registeredCustomIndexed) {
+    CUSTOM_COMMAND_BY_TOKEN.set(entry.fullName, entry.cmd);
+    for (const alias of entry.aliases) {
+      if (!CUSTOM_COMMAND_BY_TOKEN.has(alias)) {
+        CUSTOM_COMMAND_BY_TOKEN.set(alias, entry.cmd);
+      }
+    }
+  }
+}
+
+export function getCustomCommands(): CustomSlashCommand[] {
+  return registeredCustomCommands.slice();
+}
+
+export function getCustomCommandByToken(
+  token: string,
+  customCommands?: ReadonlyArray<CustomSlashCommand>,
+): CustomSlashCommand | undefined {
+  const norm = normalizeAlias(token.trim());
+  if (customCommands) {
+    for (const cmd of customCommands) {
+      const cmdName = normalizeAlias(cmd.name);
+      if (cmdName === norm) return cmd;
+      if (cmd.aliases.some((a) => normalizeAlias(a) === norm)) return cmd;
+    }
+    return undefined;
+  }
+  return CUSTOM_COMMAND_BY_TOKEN.get(norm)?.customCommand;
+}
+
+export function getAllCommands(
+  customCommands?: ReadonlyArray<CustomSlashCommand>,
+): SlashCommandDef[] {
+  const customDefs = (customCommands ?? registeredCustomCommands).map(
+    toCustomSlashCommandDef,
+  );
+  return [...SLASH_COMMANDS, ...customDefs];
+}
+
 export function searchCommands(
   query: string,
   category?: CommandCategory | "all",
+  customCommands?: ReadonlyArray<CustomSlashCommand>,
 ): SlashCommandDef[] {
+  const customPool = customCommands
+    ? buildIndexedList(customCommands.map(toCustomSlashCommandDef), INDEXED_COMMANDS.length)
+    : registeredCustomIndexed;
+  const combined =
+    customPool.length > 0 ? [...INDEXED_COMMANDS, ...customPool] : INDEXED_COMMANDS;
+
   const pool =
     !category || category === "all"
-      ? INDEXED_COMMANDS
-      : INDEXED_COMMANDS.filter((entry) => entry.cmd.category === category);
+      ? combined
+      : combined.filter((entry) => entry.cmd.category === category);
 
   const normalized = query.trim().replace(/^\/+/, "").toLowerCase();
   if (!normalized) {
@@ -626,7 +744,10 @@ function tokenizeQuoted(input: string): string[] {
 
 const TASK_SLUG_PATTERN = /^\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 
-export function parseSlashInput(input: string): {
+export function parseSlashInput(
+  input: string,
+  customCommands?: ReadonlyArray<CustomSlashCommand>,
+): {
   command: string;
   args: string[];
   matchedDef: SlashCommandDef | null;
@@ -645,7 +766,17 @@ export function parseSlashInput(input: string): {
   const rawCommand = tokens[0]!.toLowerCase();
   const args = tokens.slice(1);
 
-  const matchedDef = COMMAND_BY_TOKEN.get(rawCommand) ?? null;
+  let matchedDef: SlashCommandDef | null = COMMAND_BY_TOKEN.get(rawCommand) ?? null;
+  if (!matchedDef) {
+    if (customCommands) {
+      const custom = getCustomCommandByToken(rawCommand, customCommands);
+      if (custom) {
+        matchedDef = toCustomSlashCommandDef(custom);
+      }
+    } else {
+      matchedDef = CUSTOM_COMMAND_BY_TOKEN.get(rawCommand) ?? null;
+    }
+  }
 
   const isTaskRoute =
     matchedDef === null && rawCommand.length > 1 && TASK_SLUG_PATTERN.test(rawCommand);
