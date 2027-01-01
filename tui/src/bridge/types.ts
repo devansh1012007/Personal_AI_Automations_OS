@@ -1,17 +1,34 @@
+export type {
+  DiffScope,
+  DiffFilterTab,
+  DiffViewMode,
+  DiffHunkLine,
+  DiffHunk,
+  DiffFileEntry,
+  GitDiffSnapshot,
+  GitRevertFileResponse,
+} from "../utils/diff_format";
+
 export type ConnectionStatus =
   | "connecting"
   | "connected"
   | "reconnecting"
   | "disconnected";
 
-export type ViewTier = "news_ai" | "dashboard" | "task" | "sub_agent";
+export type ViewTier = "news_ai" | "dashboard" | "task" | "sub_agent" | "diff";
 
 export type ActiveModal =
   | "none"
   | "model"
   | "settings"
   | "palette"
-  | "sub_agent_picker";
+  | "sub_agent_picker"
+  | "sessions"
+  | "search"
+  | "help"
+  | "theme"
+  | "which-key"
+  | "confirm";
 
 export type LayoutBreakpoint = "compact" | "standard" | "wide";
 

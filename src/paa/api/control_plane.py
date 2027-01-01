@@ -17,12 +17,19 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import structlog
 from pydantic import Field
 
 from paa import __version__
+from paa.api.git_diff_bridge import (
+    GitDiffSnapshot,
+    GitRevertFileRequest,
+    GitRevertFileResponse,
+    collect_git_diff,
+    revert_git_file,
+)
 from paa.api.listing import list_open_gates, list_open_tasks
 from paa.api.providers_bridge import (
     ProviderProbeResponse,
@@ -1059,6 +1066,42 @@ def create_control_plane_router(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         _refresh_runtime_settings(runtime)
         return selected
+
+    # -- git diff & file revert routes ------------------------------------
+
+    @router.get(
+        "/git/diff",
+        response_model=GitDiffSnapshot,
+        dependencies=auth_deps,
+    )
+    async def git_diff(
+        scope: Literal["all", "unstaged", "staged", "last_turn"] = "all",
+        base_branch: str | None = None,
+    ) -> GitDiffSnapshot:
+        runtime = app_state_getter()
+        repo_root = _resolve_repo_root(runtime)
+        try:
+            return await asyncio.to_thread(
+                collect_git_diff,
+                repo_root,
+                scope=scope,
+                base_branch=base_branch,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post(
+        "/git/revert-file",
+        response_model=GitRevertFileResponse,
+        dependencies=auth_deps,
+    )
+    async def git_revert_file(body: GitRevertFileRequest) -> GitRevertFileResponse:
+        runtime = app_state_getter()
+        repo_root = _resolve_repo_root(runtime)
+        try:
+            return await asyncio.to_thread(revert_git_file, repo_root, body.path)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # -- websocket control-plane stream -----------------------------------
 

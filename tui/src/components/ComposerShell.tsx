@@ -9,6 +9,11 @@ import {
 import type { KeyEvent, TextareaRenderable } from "@opentui/core";
 import type { AttachmentItem } from "../bridge/types";
 import {
+  getCustomCommandArgCompletions,
+  type CustomSlashCommand,
+} from "../commands/custom_loader";
+import {
+  parseSlashInput,
   searchCommands,
   type AutocompleteItem,
 } from "../commands/registry";
@@ -40,6 +45,7 @@ export interface ComposerShellProps {
   placeholder?: string;
   workspaceFiles?: string[];
   skillsCatalog?: SkillCatalogEntry[];
+  customCommands?: CustomSlashCommand[];
   engine?: ComposerEngine;
   vimMode?: VimMode;
   onVimModeChange?: (mode: VimMode) => void;
@@ -180,17 +186,44 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
     return `${t.kind}:${t.startIndex}:${t.query}`;
   });
 
+  const customArgContext = createMemo(() => {
+    const text = currentText();
+    if (!text.startsWith("/")) return null;
+    const spaceIdx = text.indexOf(" ");
+    if (spaceIdx <= 1) return null;
+    const cmdToken = text.slice(0, spaceIdx);
+    const parsed = parseSlashInput(cmdToken, props.customCommands);
+    const customCmd = parsed.matchedDef?.customCommand;
+    if (!customCmd) return null;
+    const afterCmd = text.slice(spaceIdx + 1);
+    const partialArg = afterCmd.split(/\s+/).pop() ?? "";
+    const completions = getCustomCommandArgCompletions(customCmd, partialArg);
+    if (completions.length === 0) return null;
+    return { customCmd, partialArg, completions, cmdToken };
+  });
+
   const autocompleteItems = createMemo<AutocompleteItem[]>(() => {
+    const argCtx = customArgContext();
+    if (argCtx) {
+      return argCtx.completions.map((choice) => ({
+        id: `carg:${argCtx.customCmd.name}:${choice}`,
+        label: choice,
+        insertText: choice,
+        detail: `arg for ${argCtx.customCmd.name}`,
+        badge: `[${argCtx.customCmd.scope}]`,
+      }));
+    }
+
     const t = activeTrigger();
     const q = t.query.trim().toLowerCase();
 
     if (t.kind === "slash") {
-      return searchCommands(t.query).map((cmd) => ({
+      return searchCommands(t.query, undefined, props.customCommands).map((cmd) => ({
         id: `cmd:${cmd.name}`,
         label: cmd.name,
         insertText: cmd.name,
         detail: cmd.description,
-        badge: cmd.actionType === "cli_dispatch" ? "cli" : cmd.shortcut,
+        badge: cmd.badge ?? (cmd.actionType === "cli_dispatch" ? "cli" : cmd.shortcut),
       }));
     }
 
@@ -246,6 +279,7 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
   });
 
   const isTriggerPopupKind = createMemo(() => {
+    if (customArgContext() !== null) return true;
     const kind = activeTrigger().kind;
     return kind === "slash" || kind === "file" || kind === "skill" || kind === "note";
   });
@@ -281,6 +315,16 @@ export const ComposerShell: Component<ComposerShellProps> = (props) => {
   };
 
   const acceptAutocompleteItem = (item: AutocompleteItem) => {
+    const argCtx = customArgContext();
+    if (argCtx) {
+      const text = currentText();
+      const replaceStart = Math.max(0, text.length - argCtx.partialArg.length);
+      const nextText = `${text.slice(0, replaceStart)}${item.insertText} `;
+      engine.setText(nextText, nextText.length);
+      syncBuffer(nextText, nextText.length);
+      textareaInstance?.focus();
+      return;
+    }
     const completed = applyTriggerCompletion(currentText(), activeTrigger(), item.insertText);
     engine.setText(completed.text, completed.cursor);
     syncBuffer(completed.text, completed.cursor);
