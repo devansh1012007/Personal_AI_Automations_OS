@@ -127,6 +127,16 @@ class TestSimpleCommands:
         result = runner.invoke(app, ["mode", "nonsense"])
         assert result.exit_code == 1
 
+    def test_mode_bare_shows_current_and_valid_values(self) -> None:
+        result = runner.invoke(app, ["mode"])
+        assert result.exit_code == 0
+        assert "Current permission mode:" in result.stdout
+        assert (
+            "Valid values: ask|auto|supervised|lockdown|safe|high_risk|read_only"
+            in result.stdout
+        )
+        assert "PAA_POLICY__MODE=" in result.stdout
+
 
 @pytest.mark.slow
 class TestTaskLifecycle:

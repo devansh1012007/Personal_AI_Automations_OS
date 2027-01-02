@@ -7,6 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Add user-visible
 
 ### Added
 
+- `paa mode` with no argument now prints the current permission mode, the valid values and how to set the mode, instead of exiting with a missing-argument usage error (#592).
 - Chat task-tools door (#306), opt-in with `PAA_CHAT__TASK_TOOLS_ENABLED=true`: a chat turn can
   submit a task parked for human approval (`pending_approval` on `POST /tasks`, refused together with
   `run=true`), read a task's status, swap a thread's harness and record a steering message for its

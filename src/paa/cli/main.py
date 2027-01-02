@@ -1394,11 +1394,25 @@ def serve(
 
 @app.command()
 def mode(
-    new_mode: str = typer.Argument(
-        ..., help="ask|auto|supervised|lockdown|safe|high_risk|read_only"
+    new_mode: str | None = typer.Argument(
+        None, help="ask|auto|supervised|lockdown|safe|high_risk|read_only"
     ),
 ) -> None:
-    """Show how to set the permission mode (persisted via env/.env)."""
+    """Show or set the permission mode (persisted via env/.env)."""
+    if new_mode is None:
+        from paa.config import get_settings
+
+        current = get_settings().policy.mode
+        console.print(
+            f"Current permission mode: [bold]{current.value.lower()}[/bold] "
+            f"(PAA_POLICY__MODE={current.value})"
+        )
+        console.print(
+            "Valid values: ask|auto|supervised|lockdown|safe|high_risk|read_only. "
+            "Set one with `paa mode <value>`, or put PAA_POLICY__MODE=<VALUE> in "
+            "your environment or .env."
+        )
+        return
     try:
         resolved = PermissionMode(new_mode.upper())
     except ValueError:
